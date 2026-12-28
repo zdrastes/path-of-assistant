@@ -64,8 +64,8 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
-async function visibleHistory(link, signal) {
-  const tabs = await chrome.tabs.query({url:modernPages});
+async function visibleHistory(link, signal, temporary = null) {
+  const tabs = temporary ? [temporary] : await chrome.tabs.query({url:modernPages});
   let error = "tab";
   for (const tab of tabs) {
     if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
@@ -76,47 +76,96 @@ async function visibleHistory(link, signal) {
     if ((await storage.get("link")).link?.key !== link.key) return;
     const result = await send(link,signal,{account,league,history:true,partial:true,listings:[],sales:info.sales});
     signal.throwIfAborted();
-    await storage.set({status:"page",lastHistory:Date.now(),added:result.added});
+    await storage.set({status:"page",lastHistory:Date.now(),added:result.added,
+      ...(temporary ? {lastTab:Date.now()} : {})});
     return {status:"page"};
   }
   return {status:error};
 }
 
+const historyUrl = poe2 + "/trade/history";
+async function temporaryHistory(link, signal) {
+  const now = Date.now();
+  await storage.set({pageAt:now + 20*minute});
+  signal.throwIfAborted();
+  const tab = await chrome.tabs.create({url:historyUrl,active:false});
+  let touched = tab.active;
+  const onActivate = event => { if (event.tabId === tab.id) touched = true; };
+  chrome.tabs.onActivated.addListener(onActivate);
+  try {
+    let result = {status:"tab"};
+    // Wait for the site's own UI to load, without reloading it or polling any remote endpoint.
+    for (let n=0; n<24; n++) {
+      signal.throwIfAborted();
+      const current = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!current || touched || current.active) break;
+      if (current.url === historyUrl && current.status === "complete") {
+        result = await visibleHistory(link,signal,current);
+        if (!result || ["page","account"].includes(result.status)) break;
+      }
+      await new Promise(resolve => setTimeout(resolve,500));
+    }
+    if (result && !signal.aborted) await storage.set(result);
+    return result;
+  } finally {
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!touched && current && !current.active && !current.pinned && !current.pendingUrl && current.url === historyUrl)
+      await chrome.tabs.remove(tab.id).catch(() => {});
+    chrome.tabs.onActivated.removeListener(onActivate);
+  }
+}
+
 let active;
-async function run(key, useModern = false) {
+async function run(key, action = "") {
   if (active) return {status:"busy"};
   active = new AbortController();
   const {signal} = active;
   try {
-    const saved = await storage.get(["link", "next", "historyAt", "blocked", "modernAt"]);
+    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed"]);
     if (!saved.link && !key) return;
-    if (!key && !useModern && (saved.next > Date.now() || saved.blocked > Date.now())) return;
+    const scheduled = !key && !action;
+    const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
+    if (scheduled && (saved.blocked > Date.now() || (fallback ? saved.pageAt : saved.next) > Date.now())) return;
     const link = key ? await pair(key) : {...saved.link};
     // The local server must accept the key before any website request.
     if (!(await send(link, signal)).ready) throw new Error("offline");
     signal.throwIfAborted();
     if (key) {
-      await storage.remove(["checked","lastHistory","added","background"]);
+      await storage.remove(["checked","lastHistory","added","background","autoPage","lastTab","retryFeed"]);
       signal.throwIfAborted();
       await storage.set({link, status:"waiting"});
       await schedule();
     }
     const now = Date.now();
-    if (useModern === "page") return await visibleHistory(link,signal);
-    const switching = useModern && new URL(link.path).origin !== poe2;
+    if (action === "page") return await visibleHistory(link,signal);
+    if (action === "enable" || fallback) {
+      if (action === "enable") {
+        await storage.set({autoPage:true, retryFeed:now + 60*minute});
+        await schedule();
+      }
+      if (saved.blocked > now || saved.pageAt > now) return {status:"waiting"};
+      return await temporaryHistory(link,signal);
+    }
+    const switching = !!action && new URL(link.path).origin !== poe2;
     if (saved.blocked > now || (saved.next > now && (!switching || saved.modernAt > now))) return {status:"waiting"};
     if (switching) link.path = poe2 + "/trade/history";
-    const history = switching || !!key || !(saved.historyAt > now);
+    const history = switching || !!key || !!saved.retryFeed || !(saved.historyAt > now);
     // Reserve the slot before making requests, even across a browser restart.
     await storage.set({next: now + 5*minute, ...(switching ? {modernAt: now + 5*minute} : {})});
     const res = await backgroundSync(link, history, signal);
     if (res.wait) await storage.set({blocked: Date.now() + res.wait*1000});
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
-    if (res.error) throw new Error(res.error);
+    if (res.error) {
+      if (scheduled && saved.autoPage && !res.wait && ["login","website","profile","format"].includes(res.error)) {
+        await storage.set({retryFeed:now + 60*minute});
+        if (!(saved.pageAt > now)) return await temporaryHistory(link,signal);
+      }
+      throw new Error(res.error);
+    }
     const result = await send(link, signal, res.batch);
     signal.throwIfAborted();
     const status = res.wait ? "limit" : res.batch.partial ? "partial" : "ok";
-    await storage.set({status, checked: now, background:true, ...(switching ? {link} : {}),
+    await storage.set({status, checked: now, background:true, retryFeed:0, ...(switching ? {link} : {}),
       ...(history ? {historyAt:now + 20*minute, lastHistory: now, added: result.added} : {})});
     return {status};
   } catch (e) {
@@ -132,7 +181,7 @@ async function stop() {
   // Closing our temporary document also cancels its pending network requests.
   await Promise.all([
     chrome.offscreen.closeDocument().catch(() => {}),
-    storage.remove(["link","status","checked","lastHistory","added","background"])
+    storage.remove(["link","status","checked","lastHistory","added","background","autoPage","lastTab","retryFeed"])
   ]);
 }
 
@@ -140,7 +189,12 @@ chrome.alarms.onAlarm.addListener(a => { if (a.name === "merchant") void run(); 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
   if (msg.type === "start" && code.test(msg.key)) run(msg.key).then(reply);
-  else if (msg.type === "modern") run(null,true).then(reply);
+  else if (msg.type === "modern") run(null,"modern").then(reply);
+  else if (msg.type === "enable") run(null,"enable").then(reply);
+  else if (msg.type === "disable") {
+    active?.abort();
+    storage.remove(["autoPage","retryFeed","lastTab"]).then(() => reply({}));
+  }
   else if (msg.type === "page") run(null,"page").then(reply);
   else if (msg.type === "stop") stop().then(() => reply({}));
   else return;

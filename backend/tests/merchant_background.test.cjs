@@ -89,6 +89,49 @@ test("Page fallback requires the same account and league and never sends the key
   assert(calls.at(-1).partial && data.blocked>Date.now() && !data.background);
 });
 
+test("Temporary history is opt-in, throttled and closes only its own untouched tab", async()=>{
+  for (const action of ["untouched","active","changed","pinned","failed"]) {
+    const {ctx,data,chrome,calls}=worker();
+    const created=[],removed=[];
+    let activate;
+    chrome.tabs={
+      onActivated:{addListener(fn){activate=fn;}, removeListener(fn){assert.equal(activate,fn);}},
+      async create(opts){
+        assert.equal(calls[0],null);
+        assert.equal(opts.url,"https://pathofexile2.com/trade/history");
+        assert.equal(opts.active,false);
+        created.push(opts);
+        return {id:123,active:false};
+      },
+      async get(id){
+        assert.equal(id,123);
+        return {id,status:"complete",url:action==="changed" && calls.length>1 ? "https://example.org/" : created[0].url,
+          active:false,pinned:action==="pinned"};
+      },
+      async sendMessage(id,{account,league}){
+        if (action==="active") activate({tabId:id});
+        if (action==="failed") return {error:"account"};
+        return {account,league,sales:[{visible:true}]};
+      },
+      async remove(id){removed.push(id);}
+    };
+    assert.equal((await ctx.run(null,"enable")).status,action==="failed"?"account":"page");
+    assert.deepEqual(removed,["untouched","failed"].includes(action)?[123]:[]);
+    assert(data.autoPage && data.pageAt>Date.now()+19*60000);
+    await ctx.run();
+    assert.equal(created.length,1);
+    data.pageAt=0;
+    data.blocked=Date.now()+3600000;
+    await ctx.run();
+    assert.equal(created.length,1);
+    data.blocked=0;
+    await ctx.run();
+    assert.equal(created.length,2);
+    await ctx.stop();
+    assert(!data.autoPage && !data.link);
+  }
+});
+
 test("Page parser only accepts explicit times and known currencies",()=>{
   const ctx=vm.createContext({location:{origin:"chrome-extension://test",protocol:"chrome-extension:"}});
   vm.runInContext(source("identify.js"),ctx);

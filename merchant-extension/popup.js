@@ -13,13 +13,19 @@ const statuses = {
 };
 const $ = id => document.getElementById(id);
 async function render(status) {
-  const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked"]);
+  const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
+    "autoPage","lastTab","retryFeed"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
   $("modern").hidden = !data.link;
   $("page").hidden = !data.link;
+  $("auto").hidden = $("explain").hidden = !data.link;
+  $("auto").textContent = data.autoPage ? "Отключить временную вкладку" : "Включить временную вкладку каждые 20 минут";
+  $("auto").dataset.action = data.autoPage ? "disable" : "enable";
   const current = !data.background && data.link && ["tab","ok","partial"].includes(data.status) ? "waiting" : data.status;
-  $("info").textContent = [data.link?.league, data.link && new URL(data.link.path).hostname, statuses[status || current],
+  const usingTab = data.autoPage && data.retryFeed > Date.now();
+  $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname), statuses[status || current],
+    data.lastTab && ("Автозагрузка страницы в " + new Date(data.lastTab).toLocaleString("ru")),
     data.link && data.background && data.checked && ("Фоновая проверка в " + new Date(data.checked).toLocaleString("ru")),
     data.link && data.lastHistory && ("История в " + new Date(data.lastHistory).toLocaleString("ru") + " · новых сделок " + data.added),
     data.blocked > Date.now() && ("Пауза до " + new Date(data.blocked).toLocaleTimeString("ru"))].filter(Boolean).join(" · ");
@@ -37,4 +43,12 @@ for (const type of ["modern","page"]) $(type).onclick = async () => {
   await render(result?.status);
 };
 $("stop").onclick = async () => { await chrome.runtime.sendMessage({type:"stop"}); await render(); };
+$("auto").onclick = async () => {
+  $("auto").disabled = true;
+  $("info").textContent = "Обновляю режим синхронизации…";
+  try {
+    const result = await chrome.runtime.sendMessage({type:$("auto").dataset.action});
+    await render(result?.status);
+  } finally { $("auto").disabled = false; }
+};
 render();
