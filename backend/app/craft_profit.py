@@ -295,14 +295,29 @@ def report(base, routes, ru, odds=None, plan=None):
     return "\n\n".join(lines)
 
 
-async def profit_plan(spec: CraftSpec, market_lookup):
+async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
     ru = spec.language == "ru"
     token = lambda text: {"type": "token", "text": text}
-    advice = lookup = materials = simulation = None
+    advice = lookup = materials = simulation = market_task = None
     try:
-        facts = await asyncio.to_thread(inspect_item, spec.item.strip())
+        raw = spec.item.strip()
+        facts = await asyncio.to_thread(inspect_item, raw)
+        missing = []
+        if not facts and looks_like_item_copy(raw) and not is_english_item(raw):
+            source = _charm_copy(raw)
+            offline = translate_item_offline(source)
+            missing = offline.get("unknown", [])
+            if translate and offline.get("cli_can_help"):
+                yield token("Проверяю перевод свойств…\n\n" if ru else "Checking modifier translation…\n\n")
+                result = await translate(source)
+                if result and result.get("ok") and result.get("text"):
+                    facts = await asyncio.to_thread(inspect_item, result["text"])
         if not facts:
-            yield token("Не удалось прочитать предмет. Скопируйте его целиком." if ru else "Copy the complete item.")
+            if missing:
+                yield token(("Не распознано · " if ru else "Unrecognized · ") + " / ".join(missing[:3])
+                            + ("\n\nСкопируйте подробное описание." if ru else "\n\nCopy the advanced description."))
+            else:
+                yield token("Не удалось прочитать предмет. Скопируйте его целиком." if ru else "Copy the complete item.")
             yield {"type": "done", "usage": {}}
             return
         item, parsed, value, space = facts
@@ -328,6 +343,18 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             yield {"type": "done", "usage": {}}
             return
         limited = item.get("type") in {"Flask", "Charm"}
+        if not special_only and not limited and space["status"] != "base":
+            advice = asyncio.create_task(ai_advice(item, parsed, value, space))
+            if replace:
+                lookup = asyncio.create_task(asyncio.to_thread(craft_replace.scenarios, item, parsed, value, space, targets, ru))
+
+        async def market():
+            try:
+                return await market_lookup(item, parsed, value, lambda _: None)
+            except (OSError, ValueError, TimeoutError, KeyError):
+                return {"market": {"error": "network_error"}}
+
+        market_task = asyncio.create_task(market())
         if not special_only:
             simulation = asyncio.create_task(asyncio.to_thread(craft_simulator.simulate, item, parsed, value, ru))
         if special:
@@ -354,8 +381,23 @@ async def profit_plan(spec: CraftSpec, market_lookup):
                 pass  # The initial price and single-orb result remain usable.
             return quotes
 
+        # Stream just one local path before the price checks, without serializing the full pool twice.
+        if simulation and not limited:
+            try:
+                local_sim = await simulation
+            except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+                local_sim = None
+            example = (local_sim or {}).get("example")
+            if example:
+                goal = local_sim["goals"][example["goal"]]
+                method = local_sim["methods"][example["method"]]
+                card = decision_card({}, None, [], ru)
+                card["preview"] = dict(label=goal["label"], tier=goal["tier"], unit=method["units"][0],
+                                       complete=method["complete"], probability=example["probability"])
+                yield {**token("\n"), "craft_result": card}
+
         if special_only:
-            sale = await market_lookup(item, parsed, value, lambda _: None)
+            sale = await market_task
             card = decision_card(sale, None, [], ru)
             await enrich(card, sale)
             note = ("Изменение обычных свойств не рассчитано. Перед применением проверьте ограничения предмета."
@@ -368,7 +410,7 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             yield {"type": "done", "usage": {}}
             return
         if limited:
-            sale = await market_lookup(item, parsed, value, lambda _: None)
+            sale = await market_task
             odds = await asyncio.to_thread(craft_pool, item, parsed, value)
             card = decision_card(sale, odds, [], ru)
             await enrich(card, sale)
@@ -384,14 +426,13 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             pool = targets(item, parsed["item_level"], {"prefixes": 1, "suffixes": 1})
             label = f'**{parsed["base_type"]} · ilvl {parsed["item_level"]}**'
             yield token(label + (" · белая база\n\n" if ru else " · normal base\n\n"))
-            lookup = asyncio.create_task(market_lookup(item, parsed, value, lambda _: None))
             odds = await asyncio.to_thread(craft_pool, item, parsed)
             goals = base_goals(pool, odds)
             preview = preview_odds(goals, odds, ru)
             if preview:
                 yield token(preview)
             card = {}
-            sale = await lookup
+            sale = await market_task
 
             async def check(spec):
                 result = await price_check(spec)
@@ -405,10 +446,7 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             yield {**token(text), "craft_result": card}
             yield {"type": "done", "usage": {}}
             return
-        advice = asyncio.create_task(ai_advice(item, parsed, value, space))
-        if replace:
-            lookup = asyncio.create_task(asyncio.to_thread(craft_replace.scenarios, item, parsed, value, space, targets, ru))
-        sale, odds = await asyncio.gather(market_lookup(item, parsed, value, lambda _: None),
+        sale, odds = await asyncio.gather(market_task,
                                           asyncio.to_thread(craft_pool, item, parsed, value))
         base, routes = await estimate_routes(item, parsed, space, sale, odds)
         local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes and not full else ""
@@ -432,7 +470,7 @@ async def profit_plan(spec: CraftSpec, market_lookup):
     except Exception:
         yield token("**Не тратьте валюту.** Не удалось завершить сравнение." if ru else "**Hold off.** Comparison unavailable.")
     finally:
-        for task in (advice, lookup, materials, simulation):
+        for task in (advice, lookup, materials, simulation, market_task):
             if task is not None and not task.done():
                 task.cancel()
     yield {"type": "done", "usage": {}}

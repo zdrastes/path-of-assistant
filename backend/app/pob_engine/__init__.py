@@ -190,6 +190,32 @@ def pob_safe_item_text(item_text: str) -> str:
     return "\n".join(lines) + sep + rest
 
 
+def _separate_implicit_block(text: str, template: str, explicit: list[str], belt: bool) -> bool:
+    """Basic clipboard copies separate implicits from affixes even when both share a stat."""
+    from app.item_ratings import _fits
+
+    sections = [[s.strip() for s in block.splitlines() if s.strip()] for block in text.split("--------")]
+    for block, following in zip(sections[1:], sections[2:]):
+        if not any(line in explicit for line in following):
+            continue
+        remaining = template.splitlines()
+        if not block or len(block) != len(remaining):
+            continue
+        for line in block:
+            check = line[:-1] if belt and line in ("Has 2 Charm Slots", "Has 3 Charm Slots") else line
+            match = next((t for t in remaining if _fits(check, t)), None)
+            if not match:
+                break
+            remaining.remove(match)
+        if not remaining:
+            for line in block:
+                # PoB may already have split some or all of these out.
+                if explicit.count(line) > following.count(line):
+                    explicit.remove(line)
+            return True
+    return False
+
+
 class PobEngineError(RuntimeError):
     pass
 
@@ -525,6 +551,9 @@ class PobEngine:
             from app.item_ratings import _fits
 
             explicit = list(result["explicits"])
+            if rolled and _separate_implicit_block(item_text, implicit, explicit, result.get("type") == "Belt"):
+                result["explicits"] = explicit
+                return result if result.get("ok") else None
             for template in implicit.splitlines():
                 # PoB says "Slot" even for a roll of 2 or 3. Only this verified
                 # belt implicit may be singularised, never a "+1 ... Slots" affix.

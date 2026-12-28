@@ -282,6 +282,7 @@ export interface AttachedBuildElement {
 }
 
 export interface CraftSimulation {
+  example?: { goal: number; method: number; probability: number | null };
   item_level: number;
   limited: boolean;
   base?: number | null;
@@ -307,6 +308,7 @@ export interface SpecialCrafts {
 }
 
 export interface CraftResult {
+  preview?: { label: string; tier: number; unit: string; probability: number | null; complete: boolean };
   special?: SpecialCrafts | null;
   simulator?: CraftSimulation;
   demand?: "low" | "medium" | "high" | "unknown";
@@ -620,6 +622,7 @@ export interface ClientLogState {
 }
 
 export interface OverlayPreferences {
+  comparison_session_id?: string;
   show_mini_hud: boolean;
   auto_compare_clipboard: boolean;
   auto_hide_outside_poe2: boolean;
@@ -1060,6 +1063,7 @@ export async function setOverlayGameStartup(enabled: boolean): Promise<{ availab
 }
 
 export async function updateOverlayConfig(patch: {
+  comparison_session_id?: string;
   client_txt_path?: string;
   auto_compare_clipboard?: boolean;
   auto_hide_outside_poe2?: boolean;

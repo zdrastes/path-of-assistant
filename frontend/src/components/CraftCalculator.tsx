@@ -33,7 +33,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
   const num = (v: number) => v.toLocaleString(ru ? "ru-RU" : "en", { maximumSignificantDigits: 3 });
   const special = sim.opportunity;
   const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(sim.preferred?.goal ?? special?.goal ?? 0);
+  const [index, setIndex] = useState(sim.preferred?.goal ?? special?.goal ?? sim.example?.goal ?? 0);
   const [ask, setAsk] = useState("");
   const [base, setBase] = useState("");
   const price = (s: string) => {

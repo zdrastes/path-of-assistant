@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 PREFS_PATH = Path(__file__).resolve().parent.parent / "data" / "overlay_prefs.json"
 # Saved between runs. click_through is deliberately not: a freshly opened overlay must always be clickable.
-PERSISTED_PREFS = ("auto_compare_clipboard", "auto_hide_outside_poe2", "show_mini_hud", "opacity")
+PERSISTED_PREFS = ("auto_compare_clipboard", "auto_hide_outside_poe2", "show_mini_hud", "opacity", "comparison_session_id")
 # The only file the Client.txt tailer may be pointed at through the API. PoE 2 writes logs/Client.txt
 # (every path client_log.detect_client_txt_path looks for has this name).
 CLIENT_LOG_FILE_NAME = "client.txt"
@@ -42,6 +42,7 @@ def validate_client_txt_path(raw: str) -> str:
 
 
 DEFAULT_PREFS: dict[str, Any] = {
+    "comparison_session_id": "",
     "show_mini_hud": False,
     "auto_compare_clipboard": True,
     "auto_hide_outside_poe2": False,
@@ -58,6 +59,9 @@ def load_preferences(path: Path) -> dict[str, Any]:
         return prefs
     if not isinstance(raw, dict):
         return prefs
+    pinned = raw.get("comparison_session_id")
+    if isinstance(pinned, str) and len(pinned) <= 100:
+        prefs["comparison_session_id"] = pinned.strip()
     for key in ("auto_compare_clipboard", "auto_hide_outside_poe2", "show_mini_hud"):
         if isinstance(raw.get(key), bool):
             prefs[key] = raw[key]
@@ -194,6 +198,7 @@ class OverlayHub:
         show_mini_hud: bool | None = None,
         opacity: float | None = None,
         click_through: bool | None = None,
+        comparison_session_id: str | None = None,
     ) -> dict[str, Any]:
         if client_txt_path is not None:
             # Raises ValueError (HTTP 400) for anything but an existing Client.txt: this endpoint
@@ -212,7 +217,12 @@ class OverlayHub:
                 self.preferences["click_through"] = False
         if click_through is not None:
             self.preferences["click_through"] = bool(click_through and self.preferences["show_mini_hud"])
-        if any(v is not None for v in (auto_compare_clipboard, auto_hide_outside_poe2, show_mini_hud, opacity)):
+        if comparison_session_id is not None:
+            self.preferences["comparison_session_id"] = comparison_session_id
+            if self.latest_comparison and self.latest_comparison_meta.get("session_id") != comparison_session_id:
+                self.clear_comparison()
+        if any(v is not None for v in (auto_compare_clipboard, auto_hide_outside_poe2, show_mini_hud, opacity,
+                                       comparison_session_id)):
             save_preferences(self.prefs_path, self.preferences)
         self.publish("preferences", dict(self.preferences))
         return {

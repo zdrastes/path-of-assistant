@@ -111,7 +111,7 @@ function fmtCompact(val: number | null | undefined): string {
 }
 
 export default function OverlayHUD() {
-  const { t, ts } = useI18n();
+  const { t, ts, lang } = useI18n();
   const [isNative, setIsNative] = useState(false);
   const [drawerKey, setDrawerKey] = useState<string>('"');
   const [isCapturingKey, setIsCapturingKey] = useState(false);
@@ -195,9 +195,8 @@ export default function OverlayHUD() {
     try {
       const data = await getOverlayState(sessionId);
       setState(data);
-      if (data.active_session?.id) {
-        setSelectedSessionId(data.active_session.id);
-      }
+      selectedSessionIdRef.current = data.active_session?.id || "";
+      setSelectedSessionId(selectedSessionIdRef.current);
       setClientLog(data.client_log);
       setCustomLogPath((prev) => prev || data.client_log.log_path || "");
       setPrefs(data.preferences);
@@ -575,7 +574,7 @@ export default function OverlayHUD() {
     setIsRefreshingPoB(true);
     try {
       const res = await syncLocalPoB2Build(selectedSessionId || undefined);
-      await loadState(res.session?.id || selectedSessionId);
+      await loadState(prefs.comparison_session_id || res.session?.id || selectedSessionId);
       flashNotice(
         res.replaced_local_changes
           ? translate("overlay.synced_replaced", { n: res.replaced_local_changes })
@@ -586,7 +585,7 @@ export default function OverlayHUD() {
     } finally {
       setIsRefreshingPoB(false);
     }
-  }, [flashNotice, loadState, selectedSessionId]);
+  }, [flashNotice, loadState, prefs.comparison_session_id, selectedSessionId]);
 
   // Refresh PoB2 replaces items equipped from the overlay: ask first when there are any
   const handleRefreshPoB = useCallback(() => {
@@ -634,13 +633,20 @@ export default function OverlayHUD() {
 
   const handleSessionChange = useCallback(
     async (newId: string) => {
+      try {
+        await updateOverlayConfig({ comparison_session_id: newId });
+      } catch (err) {
+        flashNotice(errorText("err.refresh", err));
+        return;
+      }
+      selectedSessionIdRef.current = newId;
       setSelectedSessionId(newId);
       await loadState(newId);
       if (comparisonRaw) {
         handleManualCompare(comparisonRaw);
       }
     },
-    [comparisonRaw, handleManualCompare, loadState]
+    [comparisonRaw, flashNotice, handleManualCompare, loadState]
   );
 
   // A new session of the same build: the CLI starts over with a small context and the full build
@@ -1549,17 +1555,21 @@ export default function OverlayHUD() {
             )}
 
             {state?.sessions && state.sessions.length > 0 ? (
+              <label className="block space-y-1 text-[11px] text-[#dfba78]">
+              <span>{lang === "ru" ? "Персонаж для сравнения" : "Comparison character"} · Alt+E / Ctrl+C</span>
               <select
                 value={selectedSessionId}
                 onChange={(e) => handleSessionChange(e.target.value)}
                 className="w-full rounded border border-[#362022] bg-[#090506] px-2 py-1.5 text-xs text-[#efe6da] focus:border-[#dfba78] focus:outline-none"
               >
+                {!selectedSessionId && <option value="" disabled>{lang === "ru" ? "Выберите персонажа" : "Choose character"}</option>}
                 {state.sessions.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.env_key === "general" ? t("nav.general") : s.env_title || s.title}
+                    {s.env_title && !s.title?.includes(s.env_title) ? s.env_title + " · " : ""}{s.title || t("nav.general")}
                   </option>
                 ))}
               </select>
+              </label>
             ) : (
               <p className="text-[11px] text-[#9b8984]">
                 {t("overlay.no_sessions", { sync: t("nav.sync_pob") })}

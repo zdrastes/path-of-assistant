@@ -329,6 +329,7 @@ class OverlayUndoLocalChangesRequest(BaseModel):
 
 
 class OverlayConfigRequest(BaseModel):
+    comparison_session_id: str | None = Field(default=None, max_length=100)
     client_txt_path: str | None = None
     auto_compare_clipboard: bool | None = None
     auto_hide_outside_poe2: bool | None = None
@@ -1169,7 +1170,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     history = [m.model_dump() for m in req.messages]
     if req.craft and req.craft.mode == "profit":
         from app.craft_profit import profit_plan
-        return _chat_response(profit_plan(req.craft, _craft_market))
+        return _chat_response(profit_plan(req.craft, _craft_market, _translate_for_chat))
     # An unknown session would be answered without the reply ever being saved.
     session = (
         session_store.get_session(req.session_id, include_messages=False, include_build=True)
@@ -1293,11 +1294,15 @@ async def _run_in_background(events, session_id: str, turn_id: str | None = None
 
 
 def _resolve_active_overlay_session(session_id: str | None = None) -> dict | None:
-    """Resolve the requested session or fall back to the most recently updated build session."""
+    """Only unpinned overlays follow the most recently updated build."""
     if session_id:
         found = session_store.get_session(session_id, include_messages=False, include_build=True)
         if found:
             return found
+    pinned = overlay_hub.preferences.get("comparison_session_id")
+    if pinned:
+        # A deleted character must not silently redirect comparisons to an imported guide.
+        return session_store.get_session(pinned, include_messages=False, include_build=True)
 
     sessions = session_store.list_sessions()
     # Prefer the newest session that has a loaded PoB2/Mobalytics build
@@ -2423,7 +2428,12 @@ async def overlay_game_startup(request: Request, enabled: bool = Body(embed=True
 @app.post("/api/overlay/config")
 async def overlay_config_endpoint(req: OverlayConfigRequest):
     try:
+        if req.comparison_session_id and not session_store.get_session(
+            req.comparison_session_id, include_messages=False, include_build=False
+        ):
+            raise HTTPException(status_code=404, detail="That session does not exist.")
         return overlay_hub.update_config(
+            comparison_session_id=req.comparison_session_id,
             client_txt_path=req.client_txt_path,
             auto_compare_clipboard=req.auto_compare_clipboard,
             auto_hide_outside_poe2=req.auto_hide_outside_poe2,

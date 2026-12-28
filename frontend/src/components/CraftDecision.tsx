@@ -55,17 +55,53 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   const craft = !replace && !projected && result.action === "craft" && best;
   const list = result.action === "list";
   const vendor = result.action === "vendor";
+  const sim = result.simulator;
+  const sample = sim?.example;
+  const example = !vendor && !craft && !projected && !replace && (result.preview || (sim && sample && {
+    label: sim.goals[sample.goal].label, tier: sim.goals[sample.goal].tier,
+    unit: sim.methods[sample.method].units[0], complete: sim.methods[sample.method].complete,
+    probability: sample.probability,
+  }));
+  const cost = sim && sample && sim.methods[sample.method].cost;
+  const target = example && (
+    <div className="space-y-1 rounded border border-[#67472c] bg-[#100b0b] px-2.5 py-2" data-craft-example>
+      <div className="flex items-center justify-between gap-2 font-semibold text-[#ffe0a6]">
+        <span>1 × {material(example.unit, ru)}</span>
+        {cost != null && <span className="shrink-0 font-mono">≈ {num(cost)} ex</span>}
+      </div>
+      <div className="leading-snug text-[#f6ead9]">T{example.tier} · {example.label}</div>
+      <div className="text-[11px] text-[#edc580]">
+        {example.probability == null ? tr("Шанс неизвестен", "Unknown chance")
+          : tr("Шанс за попытку", "Chance per attempt") + " · " + num(example.probability * 100) + "%"}
+        {!example.complete && tr(" · неполные веса", " · incomplete weights")}
+      </div>
+      {sim?.base && cost != null && example.complete && example.probability != null && example.probability > 0 &&
+        <div className="text-[11px] text-[#cbb8a4]">
+          {tr("Для окупаемости при нулевой цене промаха", "Break-even if misses are worthless")} ≈ {num((sim.base + cost) / example.probability)} ex
+        </div>}
+    </div>
+  );
+  if (result.preview) return (
+    <section className="space-y-2 rounded-lg border border-[#76552f] bg-[#1a100b] p-3" role="status">
+      <h3 className="font-serif text-[15px] text-[#ffe0a6]">{tr("Вариант крафта", "Craft option")}</h3>
+      {target}
+      <p className="text-xs text-[#decebb]">{busy ? tr("Проверяю цены и окупаемость…", "Checking prices and profit…")
+        : tr("Цены недоступны. Прибыль не подтверждена.", "Prices unavailable. Profit unverified.")}</p>
+      {!busy && <button className="text-[#edc580]" onClick={onRetry}>{tr("Повторить", "Retry")}</button>}
+    </section>
+  );
   const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
   const title = vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
     replace ? tr("Рассмотрите замену", "Consider replacement") :
     projected ? tr("Крафт для продажи", "Craft for resale") :
     craft ? tr("Попробуйте одну сферу", "Try one orb") :
-    list ? tr("Выставить без крафта", "List as is") : tr("Отложите предмет", "Hold the item");
+    list ? tr("Выставить без крафта", "List as is") : example ? tr("Вариант крафта", "Craft option") : tr("Отложите предмет", "Hold the item");
   const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
     replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
     projected && suggested ? projected.goals[suggested.goal].label + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " + tr("по объявлениям", "from listings") :
     craft ? tr("Лучший средний результат среди проверенных вариантов.", "Best average among checked routes.") :
     !list && result.demand === "low" ? tr("Низкий спрос за сутки. Проверьте цену и свойства перед продажей.", "Low 24h demand. Recheck price and rolls before selling.") :
+    !list && example ? tr("Прибыль не подтверждена. Пока не тратьте валюту.", "Profit unverified. Hold off on spending.") :
     !list ? tr("Надёжной цены продажи нет. Не тратьте валюту.", "No reliable listing price. Save your currency.") :
     !result.complete ? tr("Часть весов неизвестна или оценочная. Выгода не подтверждена.", "Incomplete or estimated weights. Profit unconfirmed.") :
     best?.ev != null && best.ev <= 0 ? tr("По доступным ценам крафт не окупается с учётом промахов.", "At available prices, crafting does not cover misses.") :
@@ -84,7 +120,9 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   ] : list ? [
     tr("Оставьте предмет у торговца в убежище.", "Place the item with your hideout merchant."),
     tr("Назначьте цену", "Set the price") + " · " + result.price,
-  ] : [tr("Проверьте цену через Alt+E, когда торговля станет доступна.", "Check Alt+E when trade is available.")];
+  ] : example ? [seconds > 0 ? tr("Лимит торговли. Обновите цены после отсчёта.", "Trade limit. Refresh prices after the countdown.")
+      : tr("Сравните цены в калькуляторе свойств ниже. После одной попытки проверьте вещь через Alt+E.", "Compare prices in the calculator below. After one roll, reprice with Alt+E.")]
+    : [tr("Проверьте цену через Alt+E, когда торговля станет доступна.", "Check Alt+E when trade is available.")];
 
   return (
     <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : projected ? "craft" : result.action}>
@@ -98,6 +136,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
               {replace ? signed(replace.ev) : suggested ? signed(suggested.ev) : craft ? signed(best.ev!) : result.price}
             </span>}
           </div>
+          {target && <div className="mt-2">{list && <p className="mb-1 text-[11px] text-[#edc580]">{tr("Возможная альтернатива", "Alternative craft")}</p>}{target}</div>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
           {result.demand && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Спрос за 24 часа", "24h demand")} · {ru ? ({ high: "высокий", medium: "средний", low: "низкий", unknown: "мало данных" })[result.demand] : result.demand}</p>}
           <ol className="mt-2 space-y-1.5 border-t border-[#67472c]/70 pt-2">

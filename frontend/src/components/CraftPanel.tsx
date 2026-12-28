@@ -21,20 +21,28 @@ export function useCraftPlan(profile: string) {
   const [detailed, setDetailed] = useState(false);
   const [cached, setCached] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const previousProfile = useRef(profile);
   const ru = lang === "ru";
 
+  useEffect(() => () => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+
   useEffect(() => {
+    if (previousProfile.current === profile) return;
+    previousProfile.current = profile;
+    // Resale requests send no build or session. A late HUD load must not cancel Alt+Q.
+    if (form.mode === "profit") return;
+    active.current?.abort();
+    active.current = null;
     setForm(blank);
     setResult(null);
     setAnswer("");
     setError("");
     setBusy(false);
     setEditing(true);
-    return () => {
-      active.current?.abort();
-      active.current = null;
-    };
-  }, [profile]);
+  }, [profile, form.mode]);
 
   const ready = Boolean(form.item.trim() || (form.mode === "new" && form.goal.trim()));
   function forSale(item: string) {

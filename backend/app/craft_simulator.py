@@ -4,6 +4,7 @@ from functools import lru_cache
 import math
 import statistics
 
+from app.craft_base import _PRIORITY
 from app.craft_odds import craft_pool, expected_return
 from app.item_ratings import RANGE, _family, match_mods
 from app.item_text_table import load_reverse_table
@@ -192,7 +193,30 @@ def simulate(item, parsed, value, ru):
     if not goals:
         return None
     goals.sort(key=lambda g: (g["side"], g["tier"], g["label"]))
-    return dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"])
+    result = dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"])
+    example = _example(goals, methods)
+    if example:
+        result["example"] = example
+    return result
+
+
+def _example(goals, methods):
+    """Illustrate a reachable tier without claiming it is profitable or risking an existing affix."""
+    best = rank = None
+    for i, goal in enumerate(goals):
+        lines = [line.lower() for line in goal["mod"]["lines"]]
+        priority = next((n for n, stat in enumerate(_PRIORITY) if any(stat in l for l in lines)), len(_PRIORITY))
+        for j, chance in goal["paths"]:
+            method = methods[j]
+            if method["destructive"] or len(method["units"]) != 1:
+                continue
+            unit = method["units"][0]
+            # Start with a simple roll, keeping a magic item magic if a slot is open.
+            order = 0 if unit in {"transmute", "aug", "exalted"} else 1 if unit == "regal" else 2
+            score = (order, priority, goal["tier"], -(chance or 0), -goal["level"])
+            if rank is None or score < rank:
+                best, rank = dict(goal=i, method=j, probability=chance), score
+    return best
 
 
 def _line(mod):

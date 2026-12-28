@@ -32,7 +32,7 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
         return None
     if rarity not in {"magic", "rare", "unique"}:
         return None
-    if (rarity == "magic" and item and item.get("type") in {"Charm", "Flask", "Belt"}
+    if (rarity == "magic" and item and item.get("type") in {"Charm", "Flask", "Belt", "Ring", "Amulet"}
             and item.get("base_name") and item.get("explicits")):
         slots = [item["belt_slots"]] if item.get("belt_slots") else []
         return {"base_type": item["base_name"], "rarity": rarity, "corrupted": bool(props.get("corrupted")),
