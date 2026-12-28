@@ -3,6 +3,7 @@ import asyncio
 import math
 import statistics
 
+from app import craft_replace
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -24,6 +25,8 @@ def inspect_item(raw):
             return None
         raw = result["text"]
     parsed = parse_single_item(raw)
+    if any(tag in raw.lower() for tag in ("(fractured)", "(desecrated)", "(crafted)", "{fractured", "{desecrated")):
+        parsed["special_affixes"] = True
     item = pob_engine.item_mods(raw) or {}
     if item.get("base_name") and item.get("rarity") in {"NORMAL", "MAGIC"}:
         parsed["base_type"] = item["base_name"]
@@ -273,7 +276,7 @@ def report(base, routes, ru, odds=None, plan=None):
 async def profit_plan(spec: CraftSpec, market_lookup):
     ru = spec.language == "ru"
     token = lambda text: {"type": "token", "text": text}
-    advice = lookup = None
+    advice = lookup = materials = None
     try:
         facts = await asyncio.to_thread(inspect_item, spec.item.strip())
         if not facts:
@@ -282,9 +285,19 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             return
         item, parsed, value, space = facts
         magic = item.get("rarity") == "MAGIC"
+        replace = craft_replace.eligible(item, parsed, value, space)
+        full = space["status"] == "full" and not magic
         if (space.get("status") in {"unknown", "locked", "unique"} or not parsed.get("item_level")
-                or (space["status"] == "full" and not magic)
+                or (full and not replace)
                 or item.get("type") in {"Flask", "Charm", "Relic"}):
+            if space.get("status") == "unknown" and value and not parsed.get("properties", {}).get("unidentified"):
+                unknown = [line for m in value.get("mods", []) if not m.get("type") for line in m["lines"]]
+                if unknown:
+                    yield token(("**Не удалось отличить префикс от суффикса.** Скопируйте подробное описание предмета. Не распознано · "
+                                 if ru else "**Unknown affix side.** Copy the advanced item description. Unmatched · ")
+                                + " / ".join(unknown))
+                    yield {"type": "done", "usage": {}}
+                    return
             yield token("**Не тратьте валюту.** Обычное добавление мода недоступно или не удалось проверить уровень и свободные места."
                         if ru else "**Hold off.** Cannot verify an available roll or item level.")
             yield {"type": "done", "usage": {}}
@@ -305,16 +318,26 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             yield {"type": "done", "usage": {}}
             return
         advice = asyncio.create_task(ai_advice(item, parsed, value, space))
+        if replace:
+            materials = asyncio.create_task(craft_replace.materials())
+            lookup = asyncio.create_task(asyncio.to_thread(craft_replace.scenarios, item, parsed, value, space, targets, ru))
         sale, odds = await asyncio.gather(market_lookup(item, parsed, value, lambda _: None),
                                           asyncio.to_thread(craft_pool, item, parsed, value))
         base, routes = await estimate_routes(item, parsed, space, sale, odds)
-        local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes else ""
+        local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes and not full else ""
         plan = ((sale.get("market") or {}).get("plans") or {}).get("market")
         rows = [dict(unit=r["unit"], cost=r["cost"], price=r["after"], count=r["count"],
                      target=stat_label(r["key"], r["roll"], ru), chance=r.get("chance"), net=r["net"],
                      **({"ev": r["ev"]} if "ev" in r else {})) for r in routes]
-        yield {**token(report(base, routes, ru, odds, plan) + local),
-               "craft_result": decision_card(sale, odds, rows, ru)}
+        card = decision_card(sale, odds, rows, ru)
+        if replace:
+            try:
+                quotes = await asyncio.wait_for(materials, timeout=1.5)
+            except TimeoutError:
+                quotes = ("", {})
+            card["replacements"] = craft_replace.price_scenarios(await lookup, item, sale, base, quotes)
+            card["slots"] = {k: space[k] for k in ("prefixes", "suffixes")}
+        yield {**token(report(base, routes, ru, odds, plan) + local), "craft_result": card}
         try:
             comment = await asyncio.wait_for(advice, timeout=12)
             if comment and comment.get("explanation"):
@@ -324,7 +347,7 @@ async def profit_plan(spec: CraftSpec, market_lookup):
     except Exception:
         yield token("**Не тратьте валюту.** Не удалось завершить сравнение." if ru else "**Hold off.** Comparison unavailable.")
     finally:
-        for task in (advice, lookup):
+        for task in (advice, lookup, materials):
             if task is not None and not task.done():
                 task.cancel()
     yield {"type": "done", "usage": {}}

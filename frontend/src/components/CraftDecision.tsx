@@ -40,17 +40,32 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   }, [result.retryAt]);
 
   const best = result.routes[0];
-  const craft = result.action === "craft" && best;
+  const omen = (prefix: boolean) => prefix
+    ? tr("Предзнаменование истирания левши", "Omen of Sinistral Erasure")
+    : tr("Предзнаменование истирания правши", "Omen of Dextral Erasure");
+  const chaos = tr("Сфера хаоса", "Chaos Orb");
+  const replace = result.price && result.replacements?.flatMap(row => [
+    { row, directed: true, ev: row.ev ?? 0 }, { row, directed: false, ev: row.plain_ev ?? 0 },
+  ]).filter(r => r.row.complete && !r.row.strong && r.ev > (result.action === "craft" ? best?.ev ?? 0 : 0))
+    .sort((a, b) => b.ev - a.ev)[0];
+  const craft = !replace && result.action === "craft" && best;
   const list = result.action === "list";
-  const Icon = craft ? Hammer : list ? Coins : PauseCircle;
-  const title = craft ? tr("Попробуйте одну сферу", "Try one orb") :
+  const Icon = replace || craft ? Hammer : list ? Coins : PauseCircle;
+  const title = replace ? tr("Рассмотрите замену", "Consider replacement") :
+    craft ? tr("Попробуйте одну сферу", "Try one orb") :
     list ? tr("Выставить без крафта", "List as is") : tr("Отложите предмет", "Hold the item");
-  const reason = craft ? tr("Лучший средний результат среди проверенных вариантов.", "Best average among checked routes.") :
+  const reason = replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
+    craft ? tr("Лучший средний результат среди проверенных вариантов.", "Best average among checked routes.") :
     !list ? tr("Надёжной цены продажи нет. Не тратьте валюту.", "No reliable listing price. Save your currency.") :
     !result.complete ? tr("Часть весов неизвестна или оценочная. Выгода не подтверждена.", "Incomplete or estimated weights. Profit unconfirmed.") :
     best?.ev != null && best.ev <= 0 ? tr("По доступным ценам крафт не окупается с учётом промахов.", "At available prices, crafting does not cover misses.") :
     tr("Недостаточно цен для оценки прибыли.", "Too few quotes to estimate profit.");
-  const steps = craft ? [
+  const steps = replace ? [
+    tr("Проверьте риск ниже. Можно потерять другой мод.", "Check the risk below. You may lose another mod."),
+    ...(replace.directed ? [tr("Активируйте в инвентаре", "Activate in inventory") + " · " + omen(replace.row.side === "Prefix")] : []),
+    tr("Если риск приемлем, примените один раз", "If acceptable, use once") + " · " + chaos,
+    tr("Остановитесь и проверьте цену через Alt+E.", "Stop and reprice with Alt+E."),
+  ] : craft ? [
     tr("Примените один раз", "Use once") + " · " + orbs[best.unit][ru ? 0 : 1],
     tr("Проверьте результат через Alt+E. До новой оценки остановитесь.", "Reprice with Alt+E before spending more."),
   ] : list ? [
@@ -59,7 +74,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   ] : [tr("Проверьте цену через Alt+E, когда торговля станет доступна.", "Check Alt+E when trade is available.")];
 
   return (
-    <div className="space-y-2" ref={panel} data-decision={result.action}>
+    <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : result.action}>
       <section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
         <div className="p-3" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -67,7 +82,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
               <Icon size={16} className="text-[#e7b967]" />{title}
             </h3>
             {result.price && <span className="font-mono text-sm font-bold text-emerald-300">
-              {craft ? signed(best.ev!) : result.price}
+              {replace ? signed(replace.ev) : craft ? signed(best.ev!) : result.price}
             </span>}
           </div>
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
@@ -79,6 +94,42 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </ol>
         </div>
       </section>
+      {result.slots && !!result.replacements?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b]">
+        <div className="space-y-1 px-3 py-2">
+          <h4 className="font-semibold text-[#ffdb99]">{tr("Замена свойств", "Replace a modifier")}</h4>
+          <div className="flex flex-wrap gap-x-4 text-[11px] text-[#edd3ad]">
+            <span>{tr("Префиксы", "Prefixes")} · {3 - result.slots.prefixes}/3</span>
+            <span>{tr("Суффиксы", "Suffixes")} · {3 - result.slots.suffixes}/3</span>
+          </div>
+          <p className="text-[11px] leading-snug text-[#cbb8a4]">{tr("Сфера хаоса снимает случайное свойство и добавляет новое. Предзнаменование ограничивает только снятие.", "Chaos removes a random modifier and adds a new one. The omen restricts removal only.")}</p>
+        </div>
+        {result.replacements.map(row => {
+          const prefix = row.side === "Prefix";
+          return <div key={row.side} className="space-y-1.5 px-3 py-2 text-[11px] leading-snug">
+            <div className="flex flex-wrap items-baseline justify-between gap-1">
+              <strong className="text-[13px] text-[#ffe1b3]">{prefix ? tr("Снять префикс", "Remove prefix") : tr("Снять суффикс", "Remove suffix")}</strong>
+              <span className="text-emerald-200">{prefix ? tr("Суффиксы сохранятся", "Keep suffixes") : tr("Префиксы сохранятся", "Keep prefixes")}</span>
+            </div>
+            <p className="text-[#efc179]">{omen(prefix)} + {chaos}{row.cost != null ? " ≈ " + (row.divines ? num(row.divines) + " div" : num(row.cost) + " ex") : tr(" · нет курса", " · no rate")}</p>
+            <p className="text-[#e7d8c6]">{tr("Снять именно это свойство", "Remove this exact modifier")} · <b>1/{row.count}</b><br/>{row.remove}</p>
+            {row.strong && <p className="text-rose-300">{tr("На этой стороне все свойства сильные.", "All modifiers on this side are strong.")}</p>}
+            {!!row.risks.length && <p className="text-rose-200">{tr("Вместо него можно потерять", "Could lose instead")} · {row.risks.join(" · ")}</p>}
+            {row.target && row.chance != null && <p className="text-[#a8cef2]">{tr("Снять и получить", "Remove and roll")} {row.target} · {row.complete ? "" : "≈ "}{num(row.chance * 100)}%</p>}
+            {row.minimum && <p>{tr("Чтобы окупить одну попытку, продать от", "To cover one attempt, sell from")} {row.minimum}</p>}
+            {row.ev != null && <p>{tr("Среднее с предзнаменованием", "Average with omen")} · {signed(row.ev)}</p>}
+            <details>
+              <summary className="cursor-pointer text-[#dab98b]">{tr("Без предзнаменования", "Without omen")} · 1/{row.all_count}{row.plain_cost != null && " · " + num(row.plain_cost) + " ex"}</summary>
+              <p className="mt-1 text-rose-200">{tr("Рискуете и префиксами, и суффиксами.", "Both prefixes and suffixes are at risk.")}</p>
+              {row.plain_chance != null && <p>{tr("Снять и получить цель", "Remove and hit target")} ≈ {num(row.plain_chance * 100)}%</p>}
+              {row.plain_ev != null && <p>{tr("В среднем", "Average")} · {signed(row.plain_ev)}</p>}
+            </details>
+            <p className="text-[#bda88f]">{!row.complete ? tr("Веса неполные или оценочные. Прибыль не подтверждена.", "Incomplete or estimated weights. Profit unconfirmed.") :
+              row.price == null ? tr("Недостаточно данных для оценки прибыли.", "Insufficient data to price the outcome.") :
+              tr("При успехе", "On hit") + " ≈ " + num(row.price) + " ex · " + row.peers + tr(" объявл.", " listings")}</p>
+          </div>;
+        })}
+        <p className="px-3 py-2 text-[10.5px] text-[#bda88f]">{tr("Модель предполагает равный шанс снятия каждого доступного свойства. В расчёте промахи дают 0 выручки.", "Assumes equally likely removals. Misses have zero resale value in the estimate.")}</p>
+      </section>}
       {result.routes.length > 0 && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b]">
         <header className="flex justify-between gap-2 px-3 py-1.5 text-[10px] uppercase tracking-wide text-[#d2aa70]">
           <span>{tr("Варианты", "Options")}</span><span>{tr("В среднем за попытку", "Average per attempt")}</span>

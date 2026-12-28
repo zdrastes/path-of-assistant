@@ -508,16 +508,21 @@ class PobEngine:
                 logger.warning("PoB2 could not list the mods of the item: %s", exc)
                 self._kill()
                 return None
-        # A basic clipboard copy can omit the "(implicit)" marker. On a
-        # normal item, discard only lines confirmed by this exact base.
+        # A basic copy can omit "(implicit)". On rolled items, never discard
+        # a line that could also be an explicit, including a hybrid component.
         implicit = result.pop("base_implicit", None)
-        if result.get("rarity") == "NORMAL" and isinstance(implicit, str) and result.get("explicits"):
+        normal = result.get("rarity") == "NORMAL"
+        rolled = (result.get("rarity") in {"RARE", "MAGIC"} and result.get("mods")
+                  and "(implicit)" not in item_text.lower() and "implicits:" not in item_text.lower())
+        if (normal or rolled) and isinstance(implicit, str) and result.get("explicits"):
             from app.item_ratings import _fits
 
             explicit = list(result["explicits"])
             for template in implicit.splitlines():
                 match = next((line for line in explicit if _fits(line, template)), None)
-                if match is not None:
+                if match is not None and (normal or (
+                        explicit.count(match) == 1 and all(m.get("lines") for m in result["mods"])
+                        and not any(_fits(match, t) for m in result["mods"] for t in m["lines"]))):
                     explicit.remove(match)
             result["explicits"] = explicit
         return result if result.get("ok") else None

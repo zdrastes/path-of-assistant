@@ -282,6 +282,27 @@ export interface AttachedBuildElement {
 }
 
 export interface CraftResult {
+  slots?: { prefixes: number; suffixes: number };
+  replacements?: {
+    side: "Prefix" | "Suffix";
+    count: number;
+    all_count: number;
+    remove: string;
+    strong: boolean;
+    risks: string[];
+    complete: boolean;
+    target?: string;
+    chance?: number;
+    plain_chance?: number;
+    cost?: number;
+    plain_cost?: number;
+    divines?: number;
+    price?: number;
+    peers?: number;
+    minimum?: string;
+    ev?: number;
+    plain_ev?: number;
+  }[];
   action: "list" | "craft" | "hold";
   price?: string | null;
   evidence?: string | null;
