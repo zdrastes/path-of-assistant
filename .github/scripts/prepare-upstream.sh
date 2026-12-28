@@ -12,29 +12,32 @@ fi
 branch="integration/$tag"
 git fetch --no-tags https://github.com/ariftahab/path-of-assistant.git "refs/tags/$tag"
 upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+git config user.name "github-actions[bot]"
+git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+# Compute the merge without checking out upstream files in a write-enabled job.
+# Recompute on retries. An existing integration branch is not proof of a clean merge.
+if ! tree=$(git merge-tree --write-tree --no-messages "$GITHUB_SHA" "$upstream"); then
+  echo "Merge blocked for $tag. Resolve conflicts with $upstream manually and review before release." >> "$GITHUB_STEP_SUMMARY"
+  exit 1
+fi
+git read-tree "$tree"
+git restore --source="$GITHUB_SHA" --staged -- .github
+tree=$(git write-tree)
+git read-tree "$GITHUB_SHA"
+git show "$tree:backend/app/main.py" | grep -F "version=\"${tag#v}\"," >/dev/null
+
 if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-  # A previous run or a maintainer may already have resolved conflicts.
   candidate=$(git rev-parse "refs/remotes/origin/$branch")
-  git merge-base --is-ancestor "$upstream" "$candidate"
-  git merge-base --is-ancestor "$GITHUB_SHA" "$candidate" || {
-    echo "Refresh $branch with current main before retrying." >> "$GITHUB_STEP_SUMMARY"
-    exit 1
-  }
-else
-  git config user.name "github-actions[bot]"
-  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-  git switch -c "$branch"
-  if ! git merge --no-ff --no-commit "$upstream"; then
-    echo "Merge blocked for $tag. Create $branch locally from main and merge upstream commit $upstream. Conflicts:" >> "$GITHUB_STEP_SUMMARY"
-    git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+  if [[ "$(git show -s --format='%T %P' "$candidate")" != "$tree $GITHUB_SHA $upstream" ]]; then
+    echo "$branch differs from the clean merge. Review it manually." >> "$GITHUB_STEP_SUMMARY"
     exit 1
   fi
-  # Review upstream automation separately. Do not give it the fork's token.
-  git restore --source="$GITHUB_SHA" --staged --worktree -- .github
-  git commit -m "Integrate upstream $tag for review"
-  candidate=$(git rev-parse HEAD)
-  git push origin "HEAD:refs/heads/$branch"
+else
+  candidate=$(git commit-tree "$tree" -p "$GITHUB_SHA" -p "$upstream" -m "Integrate upstream $tag")
+  git push origin "$candidate:refs/heads/$branch"
 fi
-git show "$candidate:backend/app/main.py" | grep -F "version=\"${tag#v}\"," >/dev/null
 echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
-echo "Review [$branch](https://github.com/zdrastes/path-of-assistant/compare/main...$branch) after CI. Upstream workflow changes require separate review." >> "$GITHUB_STEP_SUMMARY"
+echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+echo "Testing [$branch](https://github.com/zdrastes/path-of-assistant/commit/$candidate) for automatic release. Fork workflows retained." >> "$GITHUB_STEP_SUMMARY"

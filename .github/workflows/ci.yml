@@ -52,6 +52,10 @@ jobs:
       - name: Check fork features
         run: python ../.github/scripts/check-fork.py
 
+      - name: Exercise automatic release gates offline
+        if: matrix.python-version == '3.12'
+        run: bash ../.github/scripts/test-release.sh
+
       - name: Run tests
         env:
           # Keep the suite on its offline paths: no live trade requests in CI.

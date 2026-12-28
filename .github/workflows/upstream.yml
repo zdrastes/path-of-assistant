@@ -21,6 +21,7 @@ jobs:
       contents: write
     outputs:
       candidate: ${{ steps.prepare.outputs.candidate }}
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,11 +35,12 @@ jobs:
           tag=$(gh api repos/ariftahab/path-of-assistant/releases/latest --jq 'select(.draft == false and .prerelease == false) | .tag_name')
           bash .github/scripts/prepare-upstream.sh "$tag"
 
-  check:
+  release:
     needs: prepare
     if: needs.prepare.outputs.candidate != ''
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/release.yml
     with:
+      release_tag: ${{ needs.prepare.outputs.release_tag }}
       candidate: ${{ needs.prepare.outputs.candidate }}
     permissions:
-      contents: read
+      contents: write
