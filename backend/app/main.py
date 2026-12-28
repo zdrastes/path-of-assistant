@@ -49,7 +49,7 @@ from app.item_compare import (
     normalise_slot,
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
-from app.craft_plan import CraftSpec, craft_prompt
+from app.craft_plan import CraftSpec, craft_prompt, quick_plan
 from app.item_ratings import rate_equipped_items
 from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
 from app.item_translate import (
@@ -1154,9 +1154,12 @@ async def chat_endpoint(req: ChatRequest, request: Request):
         raise HTTPException(status_code=404, detail="Session not found")
     # Crafting uses the trusted snapshot but never joins or writes the ordinary chat.
     chat_session_id = None if req.craft else req.session_id
+    snapshot = _chat_build_with_snapshot(req.loaded_build, session)
+    if req.craft and not req.craft.detailed:
+        return _chat_response(quick_plan(req.craft, history[0]["content"], snapshot, req.session_id))
     if req.craft:
         history[0]["content"] = await asyncio.to_thread(craft_prompt, req.craft, history[0]["content"])
-    chat_build = await _with_skill_details(_chat_build_with_snapshot(req.loaded_build, session))
+    chat_build = await _with_skill_details(snapshot)
     # Where the agent's `equip-compared` tool reaches this server: the port it is bound to
     # (never the Host header, which the caller controls).
     server_port = (request.scope.get("server") or (None, None))[1]
@@ -1201,7 +1204,10 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     # Stop ends it through /api/chat/stop.
     # ponytail: the reopened chat shows the reply once it is saved; no live re-attach yet.
     source = _run_in_background(events(), chat_session_id, req.turn_id) if chat_session_id else events()
+    return _chat_response(source)
 
+
+def _chat_response(source):
     async def event_generator():
         async for event in source:
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

@@ -16,6 +16,8 @@ export function useCraftPlan(profile: string) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(true);
+  const [detailed, setDetailed] = useState(false);
+  const [cached, setCached] = useState(false);
   const active = useRef<AbortController | null>(null);
   const ru = lang === "ru";
 
@@ -32,10 +34,12 @@ export function useCraftPlan(profile: string) {
   }, [profile]);
 
   const ready = Boolean(form.mode === "improve" ? form.item.trim() : form.goal.trim() || form.item.trim());
-  async function generate(session: string | null, build: Record<string, unknown> | null) {
+  async function generate(session: string | null, build: Record<string, unknown> | null, full = false) {
     if (!ready || active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    setDetailed(full);
+    setCached(false);
     setBusy(true);
     setAnswer("");
     setError("");
@@ -48,7 +52,9 @@ export function useCraftPlan(profile: string) {
     try {
       await streamChat([{ role: "user", content: goal }], "auto", "wiki_only", (event) => {
         if (controller.signal.aborted) return;
-        if (event.type === "token") {
+        if (event.type === "meta" && event.route_reason === "craft_cache") {
+          setCached(true);
+        } else if (event.type === "token") {
           text += event.text;
           setAnswer(text);
         } else if (event.type === "error") {
@@ -56,7 +62,7 @@ export function useCraftPlan(profile: string) {
           setError(event.message);
         } else if (event.type === "done" && text.trim()) finished = true;
       }, controller.signal, session, undefined, build, undefined, undefined,
-      { mode: form.mode, item: form.item.trim(), budget: form.budget.trim(), language: lang });
+      { mode: form.mode, item: form.item.trim(), budget: form.budget.trim(), language: lang, detailed: full });
       if (!finished && !controller.signal.aborted) {
         setError(ru ? "Ответ прервался. Запросите план ещё раз." : "Incomplete response. Try again.");
       }
@@ -77,7 +83,7 @@ export function useCraftPlan(profile: string) {
     setError(ru ? "Расчёт остановлен. План неполный." : "Stopped. This plan is incomplete.");
   }
 
-  return { form, setForm, ready, busy, answer, error, editing, setEditing, generate, stop };
+  return { form, setForm, ready, busy, answer, error, editing, setEditing, detailed, cached, generate, stop };
 }
 
 function itemDescription(item: MobalyticsItem) {
@@ -163,17 +169,29 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
               <input className={field} maxLength={120} value={form.budget} onChange={e => change({ budget: e.target.value })}
                 placeholder={ru ? "Например, до 20 ex, есть 3 эссенции" : "Up to 20 ex, 3 essences on hand"} />
             </label>
-            <button type="submit" disabled={!ready || tooLong} className="flex w-full items-center justify-center gap-2 rounded border border-[#c89446] bg-[#472a11] py-2 font-semibold text-[#ffe0a2] hover:bg-[#573718] disabled:cursor-not-allowed disabled:opacity-50">
-              <Hammer size={14} />{ru ? "Составить план" : "Create plan"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={!ready || tooLong} className="flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded border border-[#c89446] bg-[#472a11] px-3 py-2 font-semibold text-[#ffe0a2] hover:bg-[#573718] disabled:cursor-not-allowed disabled:opacity-50">
+                <Hammer size={14} />{ru ? "Быстрый план" : "Quick plan"}
+              </button>
+              <button type="button" className={small + " justify-center py-2 disabled:opacity-50"} disabled={!ready || tooLong}
+                onClick={() => void plan.generate(session, build, true)}>
+                {ru ? "Подробная проверка" : "Detailed check"}
+              </button>
+            </div>
           </form>
         ) : (
           <p className="mt-2 line-clamp-3 break-words text-[#dbc2a6]">{[form.goal || (improve ? (ru ? "Улучшить вещь" : "Improve item") : (ru ? "По образцу" : "Match example")), form.budget].filter(Boolean).join(" · ")}</p>
         )}
       </div>
-      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{ru ? "ИИ составляет план…" : "Preparing plan…"}</div>}
+      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{plan.detailed
+        ? (ru ? "ИИ проверяет механику и источники…" : "Checking mechanics and sources…")
+        : (ru ? "ИИ составляет быстрый план…" : "Preparing quick plan…")}</div>}
+      {!editing && plan.cached && <p className="text-[11px] text-[#c5aa91]">{ru ? "План из памяти · не старше 10 минут" : "Cached plan · up to 10 minutes old"}</p>}
       {!editing && error && <p role="alert" className="break-words text-rose-300">{error}</p>}
       {!editing && answer && <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>}
+      {!editing && !busy && !plan.detailed && <button type="button" className={small + " py-2"} onClick={() => void plan.generate(session, build, true)}>
+        {ru ? "Подробная проверка" : "Detailed check"}
+      </button>}
       <p className="text-[11px] leading-relaxed text-[#b49c90]">{ru ? "ИИ может ошибиться. Перед тратой валюты сверьте эффект с описанием в игре." : "AI can make mistakes. Check in-game effects before spending currency."}</p>
     </section>
   );
