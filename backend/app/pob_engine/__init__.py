@@ -511,6 +511,12 @@ class PobEngine:
         # A basic copy can omit "(implicit)". On rolled items, never discard
         # a line that could also be an explicit, including a hybrid component.
         implicit = result.pop("base_implicit", None)
+        if result.get("type") == "Belt" and isinstance(implicit, str) and "Has (1-3) Charm Slot" in implicit:
+            # Keep the built-in slot count for trade even when PoB parsed the implicit separately.
+            slots = [line.strip().removesuffix(" (implicit)") for line in item_text.splitlines()]
+            matches = [line for line in slots if line in {"Has 1 Charm Slot", "Has 2 Charm Slots", "Has 3 Charm Slots"}]
+            if len(matches) == 1:
+                result["belt_slots"] = matches[0]
         normal = result.get("rarity") == "NORMAL"
         rolled = (result.get("rarity") in {"RARE", "MAGIC"} and result.get("mods")
                   and "(implicit)" not in item_text.lower() and "implicits:" not in item_text.lower())
@@ -519,6 +525,10 @@ class PobEngine:
 
             explicit = list(result["explicits"])
             for template in implicit.splitlines():
+                # PoB says "Slot" even for a roll of 2 or 3. Only this verified
+                # belt implicit may be singularised, never a "+1 ... Slots" affix.
+                if result.get("type") == "Belt" and template == "Has (1-3) Charm Slot":
+                    explicit = [s for s in explicit if s not in ("Has 2 Charm Slots", "Has 3 Charm Slots")]
                 match = next((line for line in explicit if _fits(line, template)), None)
                 if match is not None and (normal or (
                         explicit.count(match) == 1 and all(m.get("lines") for m in result["mods"])

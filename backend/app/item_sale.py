@@ -32,6 +32,11 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
         return None
     if rarity not in {"magic", "rare", "unique"}:
         return None
+    if (rarity == "magic" and item and item.get("type") in {"Charm", "Flask", "Belt"}
+            and item.get("base_name") and item.get("explicits")):
+        slots = [item["belt_slots"]] if item.get("belt_slots") else []
+        return {"base_type": item["base_name"], "rarity": rarity, "corrupted": bool(props.get("corrupted")),
+                "stats": (slots + item["explicits"])[:4]}
     if not item or not item.get("ok"):
         # A named unique can still be searched when PoB2 isn't installed.
         if rarity != "unique" or parsed.get("name") == parsed.get("base_type"):
@@ -101,7 +106,7 @@ def craft_potential(item: dict | None, parsed: dict, value: dict | None) -> dict
     if rarity == "unique":
         return {"status": "unique"}
     if rarity == "normal" and sale_search(item, parsed) and not item.get("custom_limits"):
-        if not item.get("explicits") and item.get("type") not in {"Flask", "Charm", "Relic"}:
+        if not item.get("explicits") and item.get("type") != "Relic":
             return {"status": "base"}
     if (item or {}).get("type") == "Jewel" and rarity == "rare":
         return {"status": "unknown"}  # Normal equipment affix limits do not apply here.

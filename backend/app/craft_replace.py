@@ -14,30 +14,39 @@ from app.tools.trade import cached_league
 from app.tools.trade_price import _rolls, price_check_enabled
 
 _OMENS = {"Prefix": "omen-of-sinistral-erasure", "Suffix": "omen-of-dextral-erasure"}
+_SIM_OMENS = {f"omen-of-{side}-{kind}" for side in ("sinistral", "dextral")
+              for kind in ("annulment", "exaltation", "coronation")} | {"omen-of-greater-exaltation"}
 _cache = {}
-_lock = threading.Lock()
+_locks = {"Ritual": threading.Lock(), "Essences": threading.Lock()}
 
 
-def _ritual(league):
-    with _lock:
-        expiry, data = _cache.get(league, (0, {}))
+def _prices(league, category):
+    key = (category, league)
+    with _locks[category]:
+        expiry, data = _cache.get(key, (0, {}))
         if expiry > time.monotonic():
             return data
         try:
-            response = httpx.get(RATES_URL, params={"league": league, "type": "Ritual"}, timeout=2)
+            response = httpx.get(RATES_URL, params={"league": league, "type": category}, timeout=2)
             response.raise_for_status()
             raw = response.json()
             primary = raw["core"]["primary"]
-            data = {r["id"]: (primary, r["primaryValue"]) for r in raw["lines"]
-                    if r.get("id") in _OMENS.values() and isinstance(primary, str)
-                    and type(r.get("primaryValue")) in (float, int) and 0 < r["primaryValue"] < 1e12}
+            data = {}
+            for row in raw["lines"]:
+                unit, price = row.get("id"), row.get("primaryValue")
+                if not isinstance(unit, str) or not isinstance(primary, str):
+                    continue
+                if unit not in _OMENS.values() and unit not in _SIM_OMENS and "essence-" not in unit:
+                    continue
+                if type(price) in (float, int) and 0 < price < 1e12:
+                    data[unit] = (primary, price)
         except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
             data = {}
-        _cache[league] = time.monotonic() + (900 if data else 120), data
+        _cache[key] = time.monotonic() + (900 if data else 120), data
         return data
 
 
-async def materials():
+async def materials(essences=False):
     """Fetch once per league in parallel with the item search. Never send the item."""
     if not price_check_enabled():
         return "", {}
@@ -45,9 +54,11 @@ async def materials():
         league = await asyncio.to_thread(cached_league)
         if not league:
             return "", {}
-        rates, quotes = await asyncio.gather(rates_for(league), asyncio.to_thread(_ritual, league))
-        return league, {**rates, **{key: price * rates[unit] for key, (unit, price) in quotes.items()
-                                   if rates.get(unit)}}
+        categories = ("Ritual", "Essences") if essences else ("Ritual",)
+        rates, *tables = await asyncio.gather(rates_for(league), *(
+            asyncio.to_thread(_prices, league, category) for category in categories))
+        return league, {**rates, **{key: price * rates[unit] for table in tables
+                                    for key, (unit, price) in table.items() if rates.get(unit)}}
     except (TimeoutError, RuntimeError, OSError, ValueError):
         return "", {}
 

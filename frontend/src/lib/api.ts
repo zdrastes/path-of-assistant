@@ -281,7 +281,19 @@ export interface AttachedBuildElement {
   data: Record<string, unknown>;
 }
 
+export interface CraftSimulation {
+  item_level: number;
+  limited: boolean;
+  base?: number | null;
+  goals: { side: "Prefix" | "Suffix"; label: string; tier: number; level: number; paths: [number, number | null][] }[];
+  methods: { units: string[]; cost?: number; complete: boolean; destructive: boolean }[];
+  opportunity?: { goal: number; method: number; probability: number; price: number; miss: number; wins: number; misses: number; ev: number };
+  preferred?: { goal: number; method: number; probability: number; price: number; peers: number; ev: number };
+}
+
 export interface CraftResult {
+  simulator?: CraftSimulation;
+  demand?: "low" | "medium" | "high" | "unknown";
   slots?: { prefixes: number; suffixes: number };
   replacements?: {
     side: "Prefix" | "Suffix";
@@ -303,7 +315,7 @@ export interface CraftResult {
     ev?: number;
     plain_ev?: number;
   }[];
-  action: "list" | "craft" | "hold";
+  action: "list" | "craft" | "hold" | "vendor";
   price?: string | null;
   evidence?: string | null;
   complete: boolean;

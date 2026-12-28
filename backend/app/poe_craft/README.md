@@ -1,5 +1,13 @@
 # PoE-Craft integration
 
+## Alt+Q modifier calculator
+
+The local simulator enumerates eligible PoB2 tiers by ID, including multi-line modifiers. Each step draws from unoccupied groups with the current prefix and suffix limits. Paths sharing a state are merged. The reported probability is for rolling the exact selected tier during the sequence, including a possible reroll of a removed affix. The model prices a complete sequence on a fresh input. It does not stop early or automate game actions.
+
+Supported paths include ordinary transmutation, augmentation, alchemy, regal and exalted draws, selected combinations, side-restricted coronation/exaltation, double exaltation, chaos, annulment followed by exaltation, erasure and annulment omens, and magic-to-rare essences with an unambiguous ordinary tier ID from the installed PoB2. Charms and flasks use magic-only paths. No numeric odds are shown for classes without weights. Greater and perfect orbs, special essence-only mods, fracturing, catalysts, corruption, desecration, sockets and unique outcomes are outside this model.
+
+Automatic comparisons reuse the current trade sample. The separate risk scenario requires at least three comparable 24-hour merchant sales of hits and, for uncertain rolls, three of other outcomes. Currency received is valued at today's exchange rates. Miss revenue is capped at the original ask. This conditional scenario does not estimate the fraction of items that remain unsold. Manual calculator prices never affect automatic recommendations.
+
 ## Optional local weights
 
 For personal, non-commercial use, a separate local snapshot can supply the ordinary modifier pools reconciled by [ExilePact2](https://github.com/S-Borkowski/ExilePact2/blob/c2749373144ed2d7a659d680dbb4b73f959d39d7/docs/crafting-helper/weight-comparison.md) from PoE2DB and Craft of Exile 2 patch 1.0.1.1. Review the [upstream terms](https://github.com/S-Borkowski/ExilePact2/blob/c2749373144ed2d7a659d680dbb4b73f959d39d7/LICENSE.md) before importing. Run `python backend/scripts/import_craft_weights.py /path/to/ExilePact2/apps/crafting-helper/data` from the repository root and restart the backend. The generated `backend/data/craft_weights.local.json` contains the source notice and upstream license, is ignored by Git and stays on the local machine. This repository does not ship that dataset.

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Coins, Hammer, PauseCircle, RefreshCw } from "lucide-react";
 import type { CraftResult } from "@/lib/api";
+import CraftCalculator, { material } from "./CraftCalculator";
 
 const orbs = {
   transmute: ["Сфера превращения", "Orb of Transmutation"],
@@ -40,31 +41,42 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   }, [result.retryAt]);
 
   const best = result.routes[0];
+  const suggested = result.simulator?.preferred;
   const omen = (prefix: boolean) => prefix
     ? tr("Предзнаменование истирания левши", "Omen of Sinistral Erasure")
     : tr("Предзнаменование истирания правши", "Omen of Dextral Erasure");
   const chaos = tr("Сфера хаоса", "Chaos Orb");
   const replace = result.price && result.replacements?.flatMap(row => [
     { row, directed: true, ev: row.ev ?? 0 }, { row, directed: false, ev: row.plain_ev ?? 0 },
-  ]).filter(r => r.row.complete && !r.row.strong && r.ev > (result.action === "craft" ? best?.ev ?? 0 : 0))
+  ]).filter(r => r.row.complete && !r.row.strong && r.ev > (suggested?.ev ?? (result.action === "craft" ? best?.ev ?? 0 : 0)))
     .sort((a, b) => b.ev - a.ev)[0];
-  const craft = !replace && result.action === "craft" && best;
+  const projected = !replace && suggested && result.simulator;
+  const craft = !replace && !projected && result.action === "craft" && best;
   const list = result.action === "list";
-  const Icon = replace || craft ? Hammer : list ? Coins : PauseCircle;
-  const title = replace ? tr("Рассмотрите замену", "Consider replacement") :
+  const vendor = result.action === "vendor";
+  const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
+  const title = vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
+    replace ? tr("Рассмотрите замену", "Consider replacement") :
+    projected ? tr("Крафт для продажи", "Craft for resale") :
     craft ? tr("Попробуйте одну сферу", "Try one orb") :
     list ? tr("Выставить без крафта", "List as is") : tr("Отложите предмет", "Hold the item");
-  const reason = replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
+  const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
+    replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
+    projected && suggested ? projected.goals[suggested.goal].label + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " + tr("по объявлениям", "from listings") :
     craft ? tr("Лучший средний результат среди проверенных вариантов.", "Best average among checked routes.") :
+    !list && result.demand === "low" ? tr("Низкий спрос за сутки. Проверьте цену и свойства перед продажей.", "Low 24h demand. Recheck price and rolls before selling.") :
     !list ? tr("Надёжной цены продажи нет. Не тратьте валюту.", "No reliable listing price. Save your currency.") :
     !result.complete ? tr("Часть весов неизвестна или оценочная. Выгода не подтверждена.", "Incomplete or estimated weights. Profit unconfirmed.") :
     best?.ev != null && best.ev <= 0 ? tr("По доступным ценам крафт не окупается с учётом промахов.", "At available prices, crafting does not cover misses.") :
     tr("Недостаточно цен для оценки прибыли.", "Too few quotes to estimate profit.");
-  const steps = replace ? [
+  const steps = vendor ? [tr("Если вещь не нужна вашему герою, проверьте предложение NPC за золото. Продажа вручную.", "If you don't need it, check the NPC gold offer. Sell manually.")] : replace ? [
     tr("Проверьте риск ниже. Можно потерять другой мод.", "Check the risk below. You may lose another mod."),
     ...(replace.directed ? [tr("Активируйте в инвентаре", "Activate in inventory") + " · " + omen(replace.row.side === "Prefix")] : []),
     tr("Если риск приемлем, примените один раз", "If acceptable, use once") + " · " + chaos,
     tr("Остановитесь и проверьте цену через Alt+E.", "Stop and reprice with Alt+E."),
+  ] : projected && suggested ? [
+    ...projected.methods[suggested.method].units.map(unit => (unit.startsWith("omen-") ? tr("Активируйте", "Activate") : tr("Примените один раз", "Use once")) + " · " + material(unit, ru)),
+    tr("Проверьте цену через Alt+E. Среднее учитывает нулевую выручку за промах.", "Reprice via Alt+E. Average assumes worthless misses."),
   ] : craft ? [
     tr("Примените один раз", "Use once") + " · " + orbs[best.unit][ru ? 0 : 1],
     tr("Проверьте результат через Alt+E. До новой оценки остановитесь.", "Reprice with Alt+E before spending more."),
@@ -74,18 +86,19 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   ] : [tr("Проверьте цену через Alt+E, когда торговля станет доступна.", "Check Alt+E when trade is available.")];
 
   return (
-    <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : result.action}>
+    <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : projected ? "craft" : result.action}>
       <section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
         <div className="p-3" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <h3 className="flex items-center gap-2 font-serif text-[15px] font-semibold leading-tight text-[#ffe0a6]">
               <Icon size={16} className="text-[#e7b967]" />{title}
             </h3>
-            {result.price && <span className="font-mono text-sm font-bold text-emerald-300">
-              {replace ? signed(replace.ev) : craft ? signed(best.ev!) : result.price}
+            {result.price && !vendor && <span className="font-mono text-sm font-bold text-emerald-300">
+              {replace ? signed(replace.ev) : suggested ? signed(suggested.ev) : craft ? signed(best.ev!) : result.price}
             </span>}
           </div>
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
+          {result.demand && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Спрос за 24 часа", "24h demand")} · {ru ? ({ high: "высокий", medium: "средний", low: "низкий", unknown: "мало данных" })[result.demand] : result.demand}</p>}
           <ol className="mt-2 space-y-1.5 border-t border-[#67472c]/70 pt-2">
             {steps.map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
               <span className="shrink-0 rounded-sm border border-[#846133] px-1 font-mono text-[10px] text-[#ffce79]">{i + 1}</span>
@@ -94,6 +107,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </ol>
         </div>
       </section>
+      {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}
       {result.slots && !!result.replacements?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b]">
         <div className="space-y-1 px-3 py-2">
           <h4 className="font-semibold text-[#ffdb99]">{tr("Замена свойств", "Replace a modifier")}</h4>

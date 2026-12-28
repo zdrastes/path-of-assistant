@@ -123,7 +123,7 @@ class Pool:
                 if ru else f"PoE-Craft · weights for {n}/{n+self.missing} tiers. Conditional on known tiers only, profit unconfirmed.")
 
 
-def craft_pool(item, parsed, value=None):
+def craft_pool(item, parsed, value=None, *, catalogue=None):
     if (item.get("craft_locked") or item.get("custom_limits") or parsed.get("rune_mods")
             or not parsed.get("item_level") or not item.get("mods")):
         return None
@@ -175,6 +175,8 @@ def craft_pool(item, parsed, value=None):
             continue
         group, weight = entry
         if group not in taken:
+            if catalogue is not None:
+                catalogue.append((mod, group, weight))
             estimates += int(bool(row and row[2]))
             rolls.append((side, group, weight, key, low, high))
     if rolls:

@@ -493,6 +493,17 @@ end
 -- Prefixes and suffixes PoB2 says can spawn on this item's base
 local function rollableMods(item)
 	local mods = { }
+	local essences = { }
+	if item.rarity == "MAGIC" then
+		for key, essence in pairs(data.essences or {}) do
+			local id = essence.mods and essence.mods[item.type]
+			if id and (key:match("/CurrencyLesserEssence") or key:match("/CurrencyGreaterEssence")
+				or key:match("/CurrencyEssence")) and not essence.name:find("Perfect") and not essence.name:find("Corrupted") then
+				essences[id] = essences[id] or { }
+				table.insert(essences[id], essence.name)
+			end
+		end
+	end
 	for modId, mod in pairs(item.affixes or { }) do
 		if (mod.type == "Prefix" or mod.type == "Suffix") and item:GetModSpawnWeight(mod) > 0 then
 			local lines = { }
@@ -506,7 +517,7 @@ local function rollableMods(item)
 					break
 				end
 			end
-			mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level, group = mod.group, lines = lines, genesis_only = special }
+			mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level, group = mod.group, lines = lines, genesis_only = special, essences = essences[modId] }
 		end
 	end
 	return mods
@@ -528,6 +539,7 @@ function poa_item_mods(itemText)
 		name = item.name,
 		base_name = item.baseName,
 		base_implicit = item.rarity ~= "UNIQUE" and item.base.implicit or nil,
+		charm_buff = item.base.charm and item.base.charm.buff or nil,
 		rarity = item.rarity,
 		type = item.type,
 		weapon = item.base.weapon and true or false,

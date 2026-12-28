@@ -1,0 +1,313 @@
+"""Offline PoE 2 craft paths. Integrate all draws, sharing the work across target tiers."""
+from collections import defaultdict
+from functools import lru_cache
+import math
+import statistics
+
+from app.craft_odds import craft_pool, expected_return
+from app.item_ratings import RANGE, _family, match_mods
+from app.item_text_table import load_reverse_table
+from app.tools.trade_price import _rolls
+
+
+@lru_cache(maxsize=96)
+def _distribution(groups, prefixes, suffixes, steps):
+    """Marginal probability per group. Merge paths that leave the same occupied groups and slots."""
+    states = {(0, prefixes, suffixes): 1.0}
+    hits = [0.] * len(groups)
+    for step, (limit, forced) in enumerate(steps):
+        following = defaultdict(float)
+        for (used, p, s), probability in states.items():
+            allowed = [(i, side, w) for i, (side, _, w, bit) in enumerate(groups)
+                       if not used & bit and (not forced or side == forced) and (p if side == "p" else s) < limit]
+            total = sum(w for _, _, w in allowed)
+            if not total:
+                return ()
+            for i, side, weight in allowed:
+                share = probability * weight / total
+                hits[i] += share
+                if step + 1 < len(steps):
+                    following[used | groups[i][3], p + (side == "p"), s + (side == "s")] += share
+        states = following
+    return tuple(hits)
+
+
+def draw(entries, prefixes, suffixes, steps):
+    weights = defaultdict(int)
+    for mod, group, weight in entries:
+        weights[mod["type"][0].lower(), group] += weight
+    bits = {g: 1 << i for i, g in enumerate(sorted({g for _, g in weights}))}
+    groups = tuple((side, g, w, bits[g]) for (side, g), w in sorted(weights.items()))
+    if len(groups) > 80 and len(steps) > 2:
+        return {}
+    hits = _distribution(groups, prefixes, suffixes, tuple(steps))
+    by_group = {(side, g): hit / w for (side, g, w, _), hit in zip(groups, hits)}
+    return {m["id"]: min(1., by_group.get((m["type"][0].lower(), group), 0) * weight)
+            for m, group, weight in entries}
+
+
+def _pool(item, parsed):
+    entries = []
+    pool = craft_pool(item, parsed, catalogue=entries)
+    if pool and entries:
+        return entries, pool.prefixes, pool.suffixes, pool.complete, False
+    # Some classes have no published weights. List available methods without inventing odds.
+    active = match_mods(item.get("explicits") or [], item["mods"], parsed["item_level"])
+    taken = set()
+    for mod in active:
+        groups = {m["group"] for m in item["mods"] if mod.get("affix") and m.get("affix") == mod["affix"]
+                  and m["type"] == mod["type"]}
+        if len(groups) != 1 or groups & taken:
+            return [], 0, 0, False, True
+        taken.update(groups)
+    p = sum(m["type"] == "Prefix" for m in active)
+    entries = [(m, m["group"], 1) for m in item["mods"] if m.get("group") and m["group"] not in taken
+               and not m.get("genesis_only") and 0 < (m.get("level") or 0) <= parsed["item_level"]]
+    return entries, p, len(active) - p, False, True
+
+
+def _labels(mod, table):
+    def describe(line):
+        low, high = (RANGE.sub(pattern, line) for pattern in (r"\2", r"\3"))
+        if table:
+            low, high = table.localize_stat(low), table.localize_stat(high)
+        return low if low == high else f"{low} … {high}"
+    return " / ".join(describe(line) for line in mod["lines"])
+
+
+def simulate(item, parsed, value, ru):
+    if (item.get("craft_locked") or item.get("custom_limits") or parsed.get("special_affixes")
+            or parsed.get("rune_mods") or not parsed.get("item_level") or not item.get("mods")
+            or item.get("rarity") not in {"NORMAL", "MAGIC", "RARE"}
+            or item.get("type") in {"Relic", "Jewel"}
+            or any(not m.get("id") or not m.get("group") for m in item["mods"])):
+        return None
+    limited = item.get("type") in {"Charm", "Flask"}
+    entries, p, s, complete, unknown = _pool(item, parsed)
+    if not entries or (limited and item["rarity"] == "RARE"):
+        return None
+    methods, by_id = [], defaultdict(list)
+    ordinary = (3, "")
+    magic = (1, "")
+
+    def add(units, chances, *, reliable=complete, missing=unknown, destructive=False):
+        if not any(chances.values()):
+            return
+        index = len(methods)
+        methods.append(dict(units=units, complete=reliable, destructive=destructive))
+        for key, probability in chances.items():
+            if probability:
+                by_id[key].append([index, None if missing else min(1., probability)])
+
+    def route(units, *steps):
+        add(units, draw(entries, p, s, steps))
+
+    rarity = item["rarity"]
+    if rarity == "NORMAL":
+        route(["transmute"], magic)
+        route(["transmute", "aug"], magic, magic)
+        if not limited:
+            route(["alch"], ordinary, ordinary, ordinary, ordinary)
+            route(["transmute", "regal"], magic, ordinary)
+            route(["transmute", "aug", "regal"], magic, magic, ordinary)
+    if rarity == "MAGIC":
+        if p + s < 2:
+            route(["aug"], magic)
+            if not limited:
+                route(["aug", "regal"], magic, ordinary)
+        if not limited:
+            for mod, _, _ in entries:
+                for name in mod.get("essences") or []:
+                    if name.startswith(("Lesser Essence of ", "Essence of ", "Greater Essence of ")):
+                        add([name.lower().replace(" ", "-")], {mod["id"]: 1.0}, reliable=True, missing=False)
+            route(["regal", "exalted"], ordinary, ordinary)
+    if not limited and rarity in {"MAGIC", "RARE"} and p + s < 6:
+        unit, kind = ("regal", "coronation") if rarity == "MAGIC" else ("exalted", "exaltation")
+        route([unit], ordinary)
+        for side, direction in (("p", "sinistral"), ("s", "dextral")):
+            route([f"omen-of-{direction}-{kind}", unit], (3, side))
+        if rarity == "RARE" and p + s <= 4:
+            route(["exalted", "exalted"], ordinary, ordinary)
+            route(["omen-of-greater-exaltation", "exalted"], ordinary, ordinary)
+    if rarity == "RARE" and value and not limited:
+        # Chaos and annulment + exalt both remove before drawing. The omen
+        # only controls its own step. A lost affix can become eligible again.
+        mods = value["mods"]
+        paths = []
+        for removed in mods:
+            keep = [line for m in mods if m is not removed for line in m["lines"]]
+            subset, a, b, ok, absent = _pool({**item, "explicits": keep}, parsed)
+            if not subset or a + b != len(mods) - 1:
+                paths = []
+                break
+            paths.append((removed["type"], draw(subset, a, b, (ordinary,)), ok, absent))
+        for side, direction in ((None, ""), ("Prefix", "sinistral"), ("Suffix", "dextral")):
+            options = [r for r in paths if not side or r[0] == side]
+            if not options:
+                continue
+            mixture = defaultdict(float)
+            for _, chances, _, _ in options:
+                for key, chance in chances.items():
+                    mixture[key] += chance / len(options)
+            for kind, units in (("erasure", ["chaos"]), ("annulment", ["annul", "exalted"])):
+                add(([f"omen-of-{direction}-{kind}"] if side else []) + units, mixture,
+                    reliable=all(o[2] for o in options), missing=any(o[3] for o in options), destructive=True)
+
+    table = load_reverse_table("ru") if ru else None
+    levels = defaultdict(set)
+    for m in item["mods"]:
+        if not m.get("genesis_only"):
+            levels[_family(m)].add(m["level"])
+    goals = []
+    for m in item["mods"]:
+        if m["id"] not in by_id:
+            continue
+        tier = 1 + sum(l > m["level"] for l in levels[_family(m)])
+        goals.append(dict(side=m["type"], tier=tier, level=m["level"], label=_labels(m, table),
+                          paths=by_id[m["id"]], mod=m))
+    if not goals:
+        return None
+    goals.sort(key=lambda g: (g["side"], g["tier"], g["label"]))
+    return dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"])
+
+
+def _line(mod):
+    if len(mod["lines"]) != 1:
+        return None
+    low, high = [_rolls([RANGE.sub(pattern, mod["lines"][0])], {}) for pattern in (r"\2", r"\3")]
+    if low and low.keys() == high.keys():
+        key = next(iter(low))
+        return key, low[key][1], high[key][1]
+    return None
+
+
+def _outcomes(item, sale, rates):
+    """Require timed sales on this base, retaining the original rolls, with one additional roll."""
+    league = (sale.get("market") or {}).get("league")
+    name = (item.get("base_name") or "").casefold()
+    keep = _rolls(item.get("explicits") or [], {})
+    if not league or not name or len(keep) != len(item.get("explicits") or []):
+        return []
+    samples = []
+    for row in sale.get("_merchant") or []:
+        profile = row.get("profile") or {}
+        if (row.get("league") != league or profile.get("base") != name or profile.get("corrupted")
+                or row.get("outcome") is not True or not row.get("sold") or not rates.get(row.get("currency"))):
+            continue
+        rolls = {k: v for k, v in (profile.get("rolls") or {}).items() if "#" in k}
+        if len(rolls) != len(keep) + 1 or not all(k in rolls and v * .9 <= rolls[k] <= v * 1.1
+                                                 for k, (_, v) in keep.items()):
+            continue
+        key = next(iter(rolls.keys() - keep.keys()))
+        # Today's replacement value of the received currency, not historical FX.
+        samples.append((profile.get("rarity"), key, rolls[key], row["amount"] * rates[row["currency"]]))
+    return samples
+
+
+def _comparables(item, sale, rates):
+    """Reuse searches already made for this exact input. Exclude more heavily crafted offers."""
+    league = (sale.get("market") or {}).get("league")
+    keep = _rolls(item.get("explicits") or [], {})
+    if not league or not item.get("base_name") or len(keep) != len(item.get("explicits") or []):
+        return []
+    samples = []
+    for rarity, data in sale.get("_craft_peers", {}).items():
+        if data.get("league") != league or data.get("error") or (data.get("reliability") or {}).get("partial"):
+            continue
+        for offer in data.get("observations") or []:
+            rate = rates.get(offer["currency"])
+            if not rate or offer.get("base") != item["base_name"] or offer.get("explicit_lines") != len(keep) + 1:
+                continue
+            rolls = {k: v for k, v in (offer.get("rolls") or {}).items() if "#" in k}
+            slots = rolls.pop("has # charm slot", None)
+            if item.get("belt_slots") and slots != int(item["belt_slots"].split()[1]):
+                continue
+            if len(rolls) != len(keep) + 1 or not all(k in rolls and v * .9 <= rolls[k] <= v * 1.1
+                                                     for k, (_, v) in keep.items()):
+                continue
+            key = next(iter(rolls.keys() - keep.keys()))
+            samples.append((rarity, key, rolls[key], offer["amount"] * rate))
+    return samples
+
+
+def finish(sim, card, item, sale, quotes):
+    if not sim:
+        return
+    market = sale.get("market") or {}
+    raw, fx, *_ = sale.get("_basis") or ({}, {})
+    league, extra = quotes
+    rates = {**(extra if league and league == raw.get("league", league) else {}), **fx, "exalted": 1}
+    plan = (market.get("plans") or {}).get("market")
+    base = plan["amount"] * rates.get(plan["currency"], 0) if card.get("price") and plan else 0
+    sim["base"] = base or None
+    for method in sim["methods"]:
+        if all(rates.get(unit) for unit in method["units"]):
+            method["cost"] = sum(rates[unit] for unit in method["units"])
+    samples = _outcomes(item, sale, rates)
+    peers = _comparables(item, sale, rates)
+    best = None
+    preferred = None
+    for i, goal in enumerate(sim["goals"]):
+        line = _line(goal.pop("mod"))
+        if not line or not base or not (samples or peers):
+            continue
+        key, low, high = line
+        for index, probability in goal["paths"]:
+            method = sim["methods"][index]
+            units = method["units"]
+            if (not method["complete"] or method["destructive"] or not probability or not method.get("cost")
+                    or len([u for u in units if not u.startswith("omen-")]) != 1
+                    or "alch" in units or "omen-of-greater-exaltation" in units):
+                continue
+            rarity = "magic" if units[-1] in ("aug", "transmute") else "rare"
+            asks = sorted(a for r, k, v, a in peers if r == rarity and k == key and low <= v <= high)
+            if len(asks) >= 3 and asks[-1] <= 3 * asks[0]:
+                price = asks[(len(asks) - 1) // 4]
+                ev = expected_return(probability, price, base, method["cost"])
+                if ev > 0 and (not preferred or ev > preferred["ev"]):
+                    preferred = dict(goal=i, method=index, price=price, peers=len(asks), ev=ev, probability=probability)
+            hit, miss = [], []
+            for r, k, v, amount in samples:
+                if r == rarity:
+                    (hit if k == key and low <= v <= high else miss).append(amount)
+            if len(hit) < 3 or (probability < 1 and len(miss) < 3):
+                continue
+            price = statistics.median_low(hit)
+            salvage = min(base, statistics.median_low(miss)) if miss else 0
+            net = expected_return(probability, price, base, method["cost"], salvage)
+            if net > 0 and (not best or net > best["ev"]):
+                best = dict(goal=i, method=index, ev=net, price=price, miss=salvage, wins=len(hit),
+                            misses=len(miss), probability=probability)
+    if best:
+        sim["opportunity"] = best
+    if preferred and preferred["ev"] > max([0] + [r.get("ev", 0) for r in card.get("routes", [])]):
+        sim["preferred"] = preferred
+    card["simulator"] = sim
+
+
+def advice(card, sale, value):
+    """A missing quote or a bad craft never justifies a vendor recommendation."""
+    outlook = sale.get("outlook") or {}
+    if not outlook or (sale.get("market") or {}).get("reference_count"):
+        return
+    tiers = outlook["tiers"]
+    choice = outlook.get("pick") or ("quick" if "quick" in tiers and sale.get("decision") == "skip" else "market")
+    tier = tiers[choice]
+    card["demand"] = tier["chance"]
+    sim = card.get("simulator") or {}
+    if card["action"] == "craft" or sim.get("opportunity") or sim.get("preferred"):
+        return
+    if sale.get("decision") == "list" and choice == "quick" and card.get("price"):
+        price = sale["market"]["plans"]["quick"]
+        card["price"] = f'{price["amount"]:g} {price["currency"]}'
+    if sale.get("decision") != "skip" or tier["chance"] != "low" or not value:
+        return
+    card["action"] = "hold"
+    if (outlook["reason"] in {"past", "stale", "stronger", "crowded"} and outlook["sample"] >= 10
+            and value.get("mods") and not sim.get("limited")
+            and not any(m.get("good") or not m.get("tier") for m in value["mods"])
+            and tier["wins"] == 0 and (tier["trials"] >= 3 or tier["stronger"] >= 5)
+            and not any((r.get("ev") or 0) > 0 or (r.get("plain_ev") or 0) > 0
+                        for r in card.get("replacements", []))
+            and 0 < (sim.get("base") or math.inf) <= outlook["rates"].get("regal", 0) * 1.1):
+        card["action"] = "vendor"

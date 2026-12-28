@@ -1169,7 +1169,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     history = [m.model_dump() for m in req.messages]
     if req.craft and req.craft.mode == "profit":
         from app.craft_profit import profit_plan
-        return _chat_response(profit_plan(req.craft, _sale_market))
+        return _chat_response(profit_plan(req.craft, _craft_market))
     # An unknown session would be answered without the reply ever being saved.
     session = (
         session_store.get_session(req.session_id, include_messages=False, include_build=True)
@@ -1530,6 +1530,21 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
         return {**summary(rates), "rates_pending": False}
     except Exception:
         return {**first, "rates_pending": False}
+
+
+async def _craft_market(item, parsed, value, preview):
+    """Same 24h appraisal and private feedback as Alt+E, without writing another history entry."""
+    async def read(call):
+        try:
+            return await asyncio.to_thread(call)
+        except (OSError, ValueError, TypeError):
+            return []
+
+    sale, history, receipts = await asyncio.gather(
+        _sale_market(item, parsed, value, preview), read(overlay_hub.sale_history.read), read(merchant.store.feedback))
+    result = sale_snapshot({**sale, "decision": local_decision(value), "_history": history, "_merchant": receipts},
+                           pending=False)
+    return {**sale, **result, "_merchant": receipts}
 
 
 async def _sale_advice(item: dict | None, parsed: dict, value: dict | None, craft: dict) -> dict:
