@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator, Validat
 
 from app.agent import active_quota_cooldowns, stream_poe2_chat
 import game_watcher
-from app.app_settings import apply_saved_cli_choices, router as app_settings_router
+from app.app_settings import apply_saved_cli_choices, router as app_settings_router, ui_language
 from app.build_guide import (
     MAX_UPLOAD_BYTES,
     build_level,
@@ -215,6 +215,7 @@ class ImportPoBRequest(BaseModel):
 class SyncLocalPoBRequest(BaseModel):
     file_path: str | None = None
     session_id: str | None = None
+    refresh_current: bool = False
 
 
 class CreateSessionRequest(BaseModel):
@@ -975,9 +976,20 @@ async def sync_local_pob_endpoint(req: SyncLocalPoBRequest):
             if req.session_id
             else None
         )
-        build = await import_local_pob2_xml(
-            file_path=req.file_path, prefer_skill=main_skill_of((open_session or {}).get("loaded_build"))
-        )
+        current = (open_session or {}).get("loaded_build") or {}
+        # Already-open desktop clients predate refresh_current. Honor their pinned character too.
+        refresh = not req.file_path and (req.refresh_current or (
+            req.session_id and req.session_id == overlay_hub.preferences.get("comparison_session_id")))
+        if refresh and req.session_id and not open_session:
+            raise ValueError("Selected session no longer exists.")
+        source = current.get("local_file") if refresh else None
+        if refresh and not source and str(current.get("url") or "").startswith("pob2-local://"):
+            raise ValueError("У этого профиля нет привязанного XML PoB2." if ui_language() == "ru"
+                             else "This profile has no linked PoB2 XML file.")
+        build = await import_local_pob2_xml(file_path=req.file_path or source, prefer_skill=main_skill_of(current))
+        if source and current.get("pob_character") and build.get("pob_character") != current["pob_character"]:
+            raise ValueError("Не удалось подтвердить персонажа в файле PoB2. Профиль сохранён без изменений."
+                             if ui_language() == "ru" else "Cannot confirm this character in PoB2. Profile unchanged.")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -1018,7 +1030,7 @@ async def sync_local_pob_endpoint(req: SyncLocalPoBRequest):
             guide = session_store.get_guide(existing)
             if guide and not session_store.get_guide(updated_session):
                 session_store.set_guide(updated_session, guide)
-        if updated_session is not None and replaced_local_changes:
+        if updated_session is not None and (replaced_local_changes or source):
             await _local_changes_replaced(existing["id"], build)
 
     if updated_session is None:

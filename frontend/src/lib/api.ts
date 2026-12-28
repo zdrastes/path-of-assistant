@@ -281,6 +281,11 @@ export interface AttachedBuildElement {
   data: Record<string, unknown>;
 }
 
+export interface PricedCraft {
+  goal: number; method: number; probability: number; price: number; peers: number; ev: number;
+  estimated?: boolean; miss?: number; wins?: number;
+}
+
 export interface CraftSimulation {
   example?: { goal: number; method: number; probability: number | null };
   item_level: number;
@@ -289,7 +294,9 @@ export interface CraftSimulation {
   goals: { side: "Prefix" | "Suffix"; label: string; tier: number; level: number; paths: [number, number | null][] }[];
   methods: { units: string[]; cost?: number; complete: boolean; destructive: boolean; floor?: number }[];
   opportunity?: { goal: number; method: number; probability: number; price: number; miss: number; wins: number; misses: number; ev: number };
-  preferred?: { goal: number; method: number; probability: number; price: number; peers: number; ev: number };
+  preferred?: PricedCraft;
+  ranked?: PricedCraft[];
+  estimated?: boolean;
 }
 
 export interface SpecialCrafts {
@@ -308,6 +315,8 @@ export interface SpecialCrafts {
 }
 
 export interface CraftResult {
+  estimated?: boolean;
+  focus?: { error?: string | null; count: number };
   saved_age?: number;
   saved_rates?: boolean;
   preview?: { label: string; tier: number; unit: string; probability: number | null; complete: boolean };
@@ -488,7 +497,7 @@ export async function syncLocalPoB2Build(
   const res = await fetch(`${API_BASE}/api/pob/sync-local`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId || null, file_path: filePath || null }),
+    body: JSON.stringify({ session_id: sessionId || null, file_path: filePath || null, refresh_current: !!sessionId && !filePath }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `Error (${res.status})` }));

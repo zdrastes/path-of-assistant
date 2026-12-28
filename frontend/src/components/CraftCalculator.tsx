@@ -51,7 +51,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
     const method = sim.methods[id];
     const total = start && method.cost != null ? start + method.cost : null;
     const min = total && chance ? Math.floor(total / chance) + 1 : null;
-    const ev = chance && sale && total && method.complete ? chance * sale - total : null;
+    const ev = chance && sale && total && (method.complete || sim.estimated) ? chance * sale - total : null;
     return { ...method, id, chance, min, ev, score: ev != null ? -ev : chance && method.cost != null ? (method.cost + (start || 0)) / chance : Infinity };
   }).sort((a, b) => Number(b.ev != null) - Number(a.ev != null) || a.score - b.score || (b.chance || 0) - (a.chance || 0));
   const steps = (units: string[]) => units.map(u => material(u, ru)).join(" → ");
@@ -90,10 +90,12 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
                 {path.chance != null && path.chance > 0 && " · " + tr("в среднем попыток", "mean attempts") + " ≈ " + num(1 / path.chance)}</p>
               {path.destructive && <p className="text-rose-200">{tr("Удаляет свойство. Учитывайте потерю других модов при оценке результата.", "Removes a modifier. Allow for lost rolls when pricing the result.")}</p>}
               {path.ev != null ? <p className={path.ev > 0 ? "text-emerald-300" : "text-rose-200"}>{i === 0 && path.ev > 0 && tr("Лучший расчёт · ", "Best estimate · ")}{tr("Среднее", "Mean")} {path.ev > 0 ? "+" : ""}{num(path.ev)} ex</p>
-                : path.min != null && path.complete && <p className="text-[#e7b967]">{tr("Для прибыли с учётом промахов продать от", "Profitable hit price from")} {path.min} ex</p>}
+                : path.min != null && (path.complete || sim.estimated) && <p className="text-[#e7b967]">{tr("Для прибыли с учётом промахов продать от", "Profitable hit price from")} {path.min} ex</p>}
             </div>)}
           </div>
-          {paths.some(p => !p.complete) && <p className="text-[#edc580]">{tr("Часть весов неизвестна или оценочная. Для этих путей прибыль не рассчитана.", "Some weights are missing or estimated. Profit omitted for those paths.")}</p>}
+          {paths.some(p => !p.complete) && <p className="text-[#edc580]">{sim.estimated
+            ? tr("Часть весов оценочная. Шансы и прибыль приблизительны.", "Estimated weights. Odds and profit are approximate.")
+            : tr("Часть весов неизвестна. Для этих путей прибыль не рассчитана.", "Some weights are missing. Profit omitted for those paths.")}</p>}
           <p className="text-[#bfab94]">{tr("Считается вся цепочка на новой базе, включая стоимость предмета. Промах даёт 0. Цена успеха задаётся вручную и может отличаться для разных путей. Знамение активируется до сферы.", "Each attempt consumes a new item and the whole sequence. Misses return zero. The manual hit price may vary by route. Activate omens before orbs.")}</p>
         </> : <p>{tr("Нет доступных тиров. Проверьте уровень и занятые свойства.", "No matching tiers. Check level and occupied groups.")}</p>}
       </div>

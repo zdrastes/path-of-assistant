@@ -258,27 +258,47 @@ def _comparables(item, sale, rates):
     keep = _rolls(item.get("explicits") or [], {})
     if not league or not item.get("base_name") or len(keep) != len(item.get("explicits") or []):
         return []
-    samples = []
-    for rarity, data in sale.get("_craft_peers", {}).items():
+    batches = []
+    searches = [(rarity, data, sale.get("_peer_filters", {}).get(rarity))
+                for rarity, data in sale.get("_craft_peers", {}).items()]
+    if sale.get("_focus"):
+        key = sale.get("_focus_key")
+        searches.append((*sale["_focus"], [{"text": key}] if key else None))
+    for rarity, data, filters in searches:
         if data.get("league") != league or data.get("error") or (data.get("reliability") or {}).get("partial"):
             continue
+        batch = []
         for offer in data.get("observations") or []:
             rate = rates.get(offer["currency"])
-            if not rate or offer.get("base") != item["base_name"] or offer.get("explicit_lines") != len(keep) + 1:
+            if not rate or offer.get("base") != item["base_name"] or offer.get("corrupted"):
                 continue
             rolls = {k: v for k, v in (offer.get("rolls") or {}).items() if "#" in k}
             slots = rolls.pop("has # charm slot", None)
             if item.get("belt_slots") and slots != int(item["belt_slots"].split()[1]):
                 continue
-            if len(rolls) != len(keep) + 1 or not all(k in rolls and v * .9 <= rolls[k] <= v * 1.1
-                                                     for k, (_, v) in keep.items()):
+            if len(rolls) != offer.get("explicit_lines") or not all(
+                    k in rolls and v * .9 <= rolls[k] <= v * 1.1 for k, (_, v) in keep.items()):
                 continue
-            key = next(iter(rolls.keys() - keep.keys()))
-            samples.append((rarity, key, rolls[key], offer["amount"] * rate))
-    return samples
+            added = rolls.keys() - keep.keys()
+            for key in added:
+                # Incidental rolls in a targeted sample do not explain its price.
+                if filters and not any(f["text"] == key and rolls[key] >= f.get("min", 0) for f in filters):
+                    continue
+                batch.append((rarity, len(added), key, rolls[key], offer["amount"] * rate))
+        if batch:
+            batches.append(batch)
+    return batches
 
 
-def finish(sim, card, item, sale, quotes):
+def _ask(batches, rarity, count, key, low, high):
+    # The same listings can appear in both searches. Never pool overlapping samples.
+    groups = [sorted(a for r, n, k, v, a in rows if r == rarity and n == count and k == key and low <= v <= high)
+              for rows in batches]
+    prices = [(g[(len(g) - 1) // 4], len(g)) for g in groups if len(g) >= 3 and 0 < g[0] and g[-1] <= 3 * g[0]]
+    return min(prices, default=None)
+
+
+def finish(sim, card, item, sale, quotes, odds=None):
     if not sim:
         return
     market = sale.get("market") or {}
@@ -293,8 +313,14 @@ def finish(sim, card, item, sale, quotes):
             method["cost"] = sum(rates[unit] for unit in method["units"])
     samples = _outcomes(item, sale, rates)
     peers = _comparables(item, sale, rates)
+    estimated = bool(odds and not odds.missing and odds.estimates)
+    card["estimated"] = estimated
+    sim["estimated"] = estimated
+    if sale.get("_focus"):
+        data = sale["_focus"][1]
+        card["focus"] = dict(error=data.get("error"), count=len(data.get("observations") or []))
     best = None
-    preferred = None
+    ranked = {}
     for i, goal in enumerate(sim["goals"]):
         line = _line(goal.pop("mod"))
         if not line or not base or not (samples or peers):
@@ -303,34 +329,47 @@ def finish(sim, card, item, sale, quotes):
         for index, probability in goal["paths"]:
             method = sim["methods"][index]
             units = method["units"]
-            if (not method["complete"] or method["destructive"] or not probability or not method.get("cost")
-                    or len([u for u in units if not u.startswith("omen-")]) != 1
-                    or "alch" in units or "omen-of-greater-exaltation" in units):
+            if ((not method["complete"] and not estimated) or method["destructive"]
+                    or not probability or not method.get("cost")):
                 continue
             rarity = "magic" if units[-1] in ("aug", "transmute") or units[-1].endswith(
                 ("-orb-of-augmentation", "-orb-of-transmutation")) else "rare"
-            asks = sorted(a for r, k, v, a in peers if r == rarity and k == key and low <= v <= high)
-            if len(asks) >= 3 and asks[-1] <= 3 * asks[0]:
-                price = asks[(len(asks) - 1) // 4]
+            # Alchemy queries require two simultaneous targets. base_report prices their joint odds.
+            if "alch" in units:
+                continue
+            count = 2 if "omen-of-greater-exaltation" in units else sum(
+                not u.startswith("omen-") for u in units)
+            quote = _ask(peers, rarity, count, key, low, high)
+            result = None
+            if quote:
+                price, n = quote
                 ev = expected_return(probability, price, base, method["cost"])
-                if ev > 0 and (not preferred or ev > preferred["ev"]):
-                    preferred = dict(goal=i, method=index, price=price, peers=len(asks), ev=ev, probability=probability)
+                result = dict(price=price, peers=n, ev=ev)
+            # Timed merchant receipts describe single additions only.
             hit, miss = [], []
             for r, k, v, amount in samples:
-                if r == rarity:
+                if count == 1 and r == rarity:
                     (hit if k == key and low <= v <= high else miss).append(amount)
-            if len(hit) < 3 or (probability < 1 and len(miss) < 3):
-                continue
-            price = statistics.median_low(hit)
-            salvage = min(base, statistics.median_low(miss)) if miss else 0
-            net = expected_return(probability, price, base, method["cost"], salvage)
-            if net > 0 and (not best or net > best["ev"]):
-                best = dict(goal=i, method=index, ev=net, price=price, miss=salvage, wins=len(hit),
-                            misses=len(miss), probability=probability)
+            if len(hit) >= 3 and (probability == 1 or len(miss) >= 3):
+                price = statistics.median_low(hit)
+                salvage = min(base, statistics.median_low(miss)) if miss else 0
+                net = expected_return(probability, price, base, method["cost"], salvage)
+                result = dict(price=price, peers=len(hit), ev=net, miss=salvage, wins=len(hit), misses=len(miss))
+            if result:
+                result.update(goal=i, method=index, probability=probability, estimated=not method["complete"])
+                if "wins" in result and result["ev"] > 0 and (not best or result["ev"] > best["ev"]):
+                    best = result
+                if index not in ranked or result["ev"] > ranked[index]["ev"]:
+                    ranked[index] = result
     if best:
         sim["opportunity"] = best
-    if preferred and preferred["ev"] > max([0] + [r.get("ev", 0) for r in card.get("routes", [])]):
-        sim["preferred"] = preferred
+    sim["ranked"] = sorted(ranked.values(), key=lambda row: row["ev"], reverse=True)[:3]
+    standard = max([0] + [r.get("ev", 0) for r in card.get("routes", [])]) if estimated or card.get("complete") else 0
+    if sim["ranked"] and sim["ranked"][0]["ev"] > standard:
+        sim["preferred"] = sim["ranked"][0]
+        card["action"] = "craft"
+    elif standard > 0 and base:
+        card["action"] = "craft"
     card["simulator"] = sim
 
 

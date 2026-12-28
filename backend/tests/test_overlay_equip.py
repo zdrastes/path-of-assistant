@@ -360,6 +360,38 @@ def _sync(env, sid: str | None) -> dict:
     return r.json()
 
 
+def test_refresh_current_ignores_newer_guide_and_updates_hud(env, monkeypatch):
+    _save_in_pob2(env, monkeypatch, "Hero", "Old Bow", character="hero")
+    session = _sync(env, None)["session"]
+    sid = session["id"]
+    env.store.append_message(sid, "user", "keep this chat")
+    env.store.set_guide(session, {"name": "Target"})
+    _save_in_pob2(env, monkeypatch, "Hero", "New Bow", character="hero")
+    hero = pp.find_local_pob2_builds()[0]
+    _save_in_pob2(env, monkeypatch, "Imported", "Guide Bow", character="guide")
+    guide = pp.find_local_pob2_builds()[0]
+    monkeypatch.setattr(pp, "find_local_pob2_builds", lambda: [guide, hero])
+    events = []
+    monkeypatch.setattr(main_mod.overlay_hub, "publish", lambda kind, data: events.append(kind))
+    result = env.client.post("/api/pob/sync-local", json={"session_id": sid, "refresh_current": True})
+    assert result.status_code == 200 and result.json()["session"]["id"] == sid
+    assert _items(_build_of(env, sid))["mainHand"] == "New Bow"
+    assert env.store.get_guide(session) == {"name": "Target"}
+    assert len(result.json()["session"]["messages"]) == 1
+    assert "build_updated" in events
+
+
+@pytest.mark.parametrize("name", ["Other", "Hero"])
+def test_refresh_refuses_missing_or_replaced_character_file(env, monkeypatch, name):
+    _save_in_pob2(env, monkeypatch, "Hero", "Old Bow", character="hero")
+    sid = _sync(env, None)["session"]["id"]
+    _save_in_pob2(env, monkeypatch, name, "Guide Bow", character="guide")
+    response = env.client.post("/api/pob/sync-local", json={"session_id": sid, "refresh_current": True})
+    assert response.status_code in (400, 409)
+    assert _items(_build_of(env, sid))["mainHand"] == "Old Bow"
+    assert len(env.store.list_sessions()) == 1
+
+
 def test_sync_local_keeps_the_session_when_the_same_character_is_saved_under_another_name(env, monkeypatch):
     _save_in_pob2(env, monkeypatch, "Monk 80", "Old Staff", character="abc")
     sid = _sync(env, None)["session"]["id"]

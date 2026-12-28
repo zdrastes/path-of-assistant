@@ -791,6 +791,7 @@ export default function ChatInterface() {
     setMobaError(null);
     try {
       const parsed = await syncLocalPoB2Build(activeSessionId);
+      if (activeSessionIdRef.current !== activeSessionId) return;
       setLoadedBuild(parsed);
       setBuildStageOpen(true);
       setActiveVariantIdx(0);
@@ -1638,7 +1639,9 @@ export default function ChatInterface() {
                 onClick={handleSyncLocalPoB}
                 disabled={mobaLoading}
                 className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[#4a2225] bg-[#190e10] px-2.5 py-1.5 text-xs font-medium text-[#f3dca4] transition hover:border-[#dfba78] disabled:opacity-50"
-                title={t("nav.sync_tip")}
+                title={loadedBuild?.url?.startsWith("pob2-local://")
+                  ? t("nav.sync_file", { file: loadedBuild.url.slice("pob2-local://".length) + ".xml" })
+                  : t("nav.sync_tip")}
               >
                 <RefreshCw className={`h-3.5 w-3.5 text-[#dfba78] ${mobaLoading ? "animate-spin" : ""}`} />
                 <span className="hidden [@container(min-width:800px)]:inline">{t("nav.sync_pob")}</span>

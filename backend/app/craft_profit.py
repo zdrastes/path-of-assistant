@@ -139,6 +139,32 @@ def _price_rolls(options, pool, odds, unit, base, cost, floor):
             "preserved": expected_return(hit, revenue / hit, base, cost, base)}
 
 
+async def search_target(item, sale, sim):
+    """Reserve one search for the reachable tier that cheap mixed samples tend to miss."""
+    example = (sim or {}).get("example")
+    market = sale.get("market") or {}
+    if not example or not sale.get("_basis") or not item.get("base_name") or market.get("error"):
+        return
+    raw, _, _, _, spec = sale["_basis"]
+    line = craft_simulator._line(sim["goals"][example["goal"]]["mod"])
+    if not line or line[1] <= 0 or raw.get("error") or not raw.get("league"):
+        return
+    key, low, high = line
+    unit = sim["methods"][example["method"]]["units"][-1]
+    rarity = "magic" if unit in ("transmute", "aug") else "rare"
+    query = {**spec, "base_type": item["base_name"], "rarity": rarity, "league": raw["league"],
+             "stats": [{"text": key, "min": low, "max": high, "type": "explicit"}]}
+    query.pop("min_matches", None)
+    if spec.get("stats"):
+        query["required_stats"] = [*(spec.get("required_stats") or []), *spec["stats"]]
+    try:
+        result = await craft_cache.peer_price(query, sale, price_check)
+    except (OSError, ValueError, TimeoutError, KeyError):
+        result = {"error": "network_error"}
+    sale["_focus"] = (rarity, result)
+    sale["_focus_key"] = key
+
+
 async def estimate_routes(item, parsed, space, sale, odds=None):
     market = sale.get("market") or {}
     plan = (market.get("plans") or {}).get("market")
@@ -190,6 +216,7 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
             except (OSError, ValueError, TimeoutError, KeyError):
                 return
             focused = {key: [t for t in pool[key] if t[:2] in bounds] for key, bounds in goals.items()}
+            sale.setdefault("_peer_filters", {})[rarity] = stats
             add(unit, data, slots, focused)
 
         await asyncio.gather(upgrade("aug", "magic", 0), upgrade("regal", "rare", 2))
@@ -203,8 +230,11 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
             add("regal", rare, slots)
         except (OSError, ValueError, TimeoutError, KeyError):
             pass
-    else:
-        add("aug" if magic else "exalted", raw, space)
+    elif magic:
+        add("aug", raw, space)
+    elif item.get("base_name"):
+        # A DPS-only search cannot establish an upgrade. Check all retained rolls in the simulator.
+        sale.setdefault("_craft_peers", {})["rare"] = raw
     return base, sorted(routes, key=lambda r: ("ev" in r, r.get("ev", r["net"])), reverse=True)
 
 
@@ -295,6 +325,21 @@ def report(base, routes, ru, odds=None, plan=None):
     return "\n\n".join(lines)
 
 
+def route_report(card, text, ru):
+    sim = card.get("simulator") or {}
+    route = sim.get("preferred")
+    if route:
+        label = sim["goals"][route["goal"]]["label"]
+        units = " → ".join(sim["methods"][route["method"]]["units"])
+        hit = percent(route["probability"])
+        return (f"**{units}** · {label} · {hit}. " +
+                (f"При успехе ≈ {route['price']:g} ex. В среднем {route['ev']:+.3g} ex за попытку."
+                 if ru else f"Hit ≈ {route['price']:g} ex. Average {route['ev']:+.3g} ex per attempt."))
+    if card.get("estimated") and card["action"] == "craft":
+        return ("Предварительный расчёт по оценочным весам." if ru else "Provisional estimate using approximate weights.") + "\n\n" + text.partition("\n\n")[2]
+    return text
+
+
 async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
     ru = spec.language == "ru"
     token = lambda text: {"type": "token", "text": text}
@@ -363,7 +408,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         elif replace or (magic and not limited and item.get("mods")):
             materials = asyncio.create_task(craft_replace.materials(True) if magic else craft_replace.materials())
 
-        async def enrich(card, sale):
+        async def enrich(card, sale, odds=None):
             craft_cache.annotate(card, sale)
             quotes = ("", {})
             if materials:
@@ -373,7 +418,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                     pass
             try:
                 if simulation:
-                    craft_simulator.finish(await simulation, card, item, sale, quotes)
+                    craft_simulator.finish(await simulation, card, item, sale, quotes, odds)
                 if special:
                     card["special"] = await asyncio.to_thread(craft_special.compare, item, parsed, sale, quotes, ru)
                 if not replace:
@@ -383,6 +428,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             return quotes
 
         # Stream just one local path before the price checks, without serializing the full pool twice.
+        local_sim = None
         if simulation and not limited:
             try:
                 local_sim = await simulation
@@ -438,30 +484,33 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             async def check(spec):
                 result = await craft_cache.peer_price(spec, sale, price_check)
                 sale.setdefault("_craft_peers", {})[spec["rarity"]] = result
+                sale.setdefault("_peer_filters", {})[spec["rarity"]] = spec["stats"]
                 return result
 
-            text = await base_report(sale, goals, check, ru, odds, bool(preview), card)
+            _, text = await asyncio.gather(search_target(item, sale, local_sim),
+                                           base_report(sale, goals, check, ru, odds, bool(preview), card))
             if not card:
                 card.update(decision_card(sale, odds, [], ru))
-            await enrich(card, sale)
-            yield {**token(text), "craft_result": card}
+            await enrich(card, sale, odds)
+            yield {**token(route_report(card, text, ru)), "craft_result": card}
             yield {"type": "done", "usage": {}}
             return
         sale, odds = await asyncio.gather(market_task,
                                           asyncio.to_thread(craft_pool, item, parsed, value))
-        base, routes = await estimate_routes(item, parsed, space, sale, odds)
+        _, (base, routes) = await asyncio.gather(search_target(item, sale, local_sim),
+                                                 estimate_routes(item, parsed, space, sale, odds))
         local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes and not full else ""
         plan = ((sale.get("market") or {}).get("plans") or {}).get("market")
         rows = [dict(unit=r["unit"], cost=r["cost"], price=r["after"], count=r["count"],
                      target=stat_label(r["key"], r["roll"], ru), chance=r.get("chance"), net=r["net"],
                      **({"ev": r["ev"]} if "ev" in r else {})) for r in routes]
         card = decision_card(sale, odds, rows, ru)
-        quotes = await enrich(card, sale)
+        quotes = await enrich(card, sale, odds)
         if replace:
             card["replacements"] = craft_replace.price_scenarios(await lookup, item, sale, base, quotes)
             card["slots"] = {k: space[k] for k in ("prefixes", "suffixes")}
             craft_simulator.advice(card, sale, value)
-        yield {**token(report(base, routes, ru, odds, plan) + local), "craft_result": card}
+        yield {**token(route_report(card, report(base, routes, ru, odds, plan) + local, ru)), "craft_result": card}
         try:
             comment = await asyncio.wait_for(advice, timeout=12)
             if comment and comment.get("explanation"):

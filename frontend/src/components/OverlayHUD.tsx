@@ -1525,6 +1525,9 @@ export default function OverlayHUD() {
                 type="button"
                 disabled={isRefreshingPoB}
                 onClick={handleRefreshPoB}
+                title={state?.build?.url?.startsWith("pob2-local://")
+                  ? t("nav.sync_file", { file: state.build.url.slice("pob2-local://".length) + ".xml" })
+                  : t("nav.sync_tip")}
                 className="inline-flex items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${isRefreshingPoB ? "animate-spin" : ""}`} />
