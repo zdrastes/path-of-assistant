@@ -464,6 +464,13 @@ export async function stopChatTurn(turnId: string): Promise<void> {
   );
 }
 
+export interface CraftSpec {
+  mode: "new" | "improve";
+  item: string;
+  budget: string;
+  language: string;
+}
+
 export async function streamChat(
   messages: ChatMessagePayload[],
   mode: ModelMode,
@@ -474,7 +481,8 @@ export async function streamChat(
   attachedElements?: AttachedBuildElement[],
   loadedBuildContext?: Record<string, unknown> | null,
   images?: string[],
-  turnId?: string
+  turnId?: string,
+  craft?: CraftSpec
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/chat`, {
     method: "POST",
@@ -488,6 +496,7 @@ export async function streamChat(
       loaded_build: loadedBuildContext || null,
       images: images && images.length > 0 ? images : null,
       turn_id: turnId || null,
+      craft,
     }),
     signal,
   });

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  Hammer,
   Heart,
   History,
   Loader2,
@@ -54,9 +55,10 @@ import { useI18n, useLocalizedGameTexts } from "@/lib/i18n";
 import { errorText, serverText, translate } from "@/lib/translate";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
+import CraftPanel, { useCraftPlan } from "./CraftPanel";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "history" | "chat" | "build";
+type DrawerTab = "compare" | "history" | "chat" | "build" | "craft";
 
 interface OverlayChatMsg {
   id: string;
@@ -117,6 +119,7 @@ export default function OverlayHUD() {
 
   const [state, setState] = useState<OverlayStateResponse | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
+  const craftPlan = useCraftPlan(selectedSessionId);
   const [clientLog, setClientLog] = useState<ClientLogState | null>(null);
   const [prefs, setPrefs] = useState<OverlayPreferences>({
     auto_compare_clipboard: true,
@@ -1226,11 +1229,12 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-4 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
+      <div className="grid grid-cols-5 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
         {(
           [
             { id: "compare", label: t("overlay.tab_compare"), icon: Swords },
             { id: "history", label: t("sale.history_tab"), icon: History },
+            { id: "craft", label: t("craft.tab"), icon: Hammer },
             { id: "chat", label: t("overlay.tab_ai"), icon: MessageSquare },
             { id: "build", label: t("overlay.tab_build"), icon: Shield },
           ] as const
@@ -1242,7 +1246,8 @@ export default function OverlayHUD() {
               key={tab.id}
               type="button"
               onClick={() => setDrawerTab(tab.id)}
-              className={`flex items-center justify-center gap-1.5 border-b-2 py-2 transition ${
+              title={tab.label}
+              className={`flex min-w-0 items-center justify-center gap-1 border-b-2 py-2 transition ${
                 active
                   ? "border-[#dfba78] bg-[#190e10] text-[#dfba78]"
                   : "border-transparent text-[#9d8a84] hover:text-[#efe6da]"
@@ -1263,6 +1268,12 @@ export default function OverlayHUD() {
       )}
 
       {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
+      {drawerTab === "craft" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <CraftPanel plan={craftPlan} session={selectedSessionId || null} items={state?.build?.items}
+            compared={comparisonRaw} build={loadedBuildForChat} />
+        </div>
+      )}
 
       {/* TAB 1: ITEM COMPARE */}
       {drawerTab === "compare" && (

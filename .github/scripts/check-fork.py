@@ -6,15 +6,18 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKS = {
-    "backend/app/main.py": ["_appraise_sale", "merchant_router", "expected_release=release_url",
+    "backend/app/main.py": ["_appraise_sale", "merchant_router", "expected_release=release_url", "craft_prompt",
                             'return {"scheduled": False}'],
     "backend/app/updater.py": ['GITHUB_REPO = "zdrastes/path-of-assistant"', '"sale_history."'],
     "backend/overlay_app.py": ["HOTKEY_APPRAISE", "VK_E"],
     "backend/app/item_sale.py": ["calibrate(", "reconcile("],
     "backend/app/merchant_learning.py": ["def calibrate("],
+    "backend/app/craft_plan.py": ["def craft_prompt", "craft_potential("],
+    "frontend/src/components/ChatInterface.tsx": ["<CraftPanel"],
+    "frontend/src/components/CraftPanel.tsx": ["useCraftPlan", "streamChat("],
     "frontend/src/lib/settings.ts": ["https://github.com/zdrastes/path-of-assistant"],
     "frontend/src/components/ComparisonCard.tsx": ["<ItemSaleSection", "<JewelSocketList"],
-    "frontend/src/components/OverlayHUD.tsx": ["Alt+E", "sale.history_tab"],
+    "frontend/src/components/OverlayHUD.tsx": ["Alt+E", "sale.history_tab", "<CraftPanel"],
     "merchant-extension/worker.js": ["backgroundSync(", "chrome.offscreen.createDocument"],
     "merchant-extension/sync.html": ["trade.js", "receipts.js"],
     "merchant-extension/trade.js": ["checkSession()", "accountTag("],

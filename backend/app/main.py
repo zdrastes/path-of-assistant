@@ -49,6 +49,7 @@ from app.item_compare import (
     normalise_slot,
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
+from app.craft_plan import CraftSpec, craft_prompt
 from app.item_ratings import rate_equipped_items
 from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
 from app.item_translate import (
@@ -158,6 +159,7 @@ MAX_IMAGE_DATA_URL_CHARS = 12_000_000  # ~9MB decoded per screenshot
 
 
 class ChatRequest(BaseModel):
+    craft: CraftSpec | None = None
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=2000)
     mode: Literal["auto", "fast", "deep"] = "auto"
     sources_mode: Literal["full", "wiki_only"] = "wiki_only"
@@ -182,6 +184,11 @@ class ChatRequest(BaseModel):
 
     @model_validator(mode="after")
     def _latest_message_has_something_to_answer(self) -> "ChatRequest":
+        if self.craft:
+            if self.craft.mode == "improve" and not self.craft.item.strip():
+                raise ValueError("An existing item is required for improvement.")
+            if len(self.messages) != 1 or self.messages[0].role != "user" or self.images or self.attached_elements:
+                raise ValueError("Craft plans take a single goal and an optional text item.")
         # Earlier turns may be empty (an assistant reply that was stopped), the one being asked may
         # not: text, a screenshot or an attached item/build element is needed to start the CLI.
         if not self.messages[-1].content.strip() and not self.images and not self.attached_elements:
@@ -1145,6 +1152,10 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     )
     if req.session_id and not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    # Crafting uses the trusted snapshot but never joins or writes the ordinary chat.
+    chat_session_id = None if req.craft else req.session_id
+    if req.craft:
+        history[0]["content"] = await asyncio.to_thread(craft_prompt, req.craft, history[0]["content"])
     chat_build = await _with_skill_details(_chat_build_with_snapshot(req.loaded_build, session))
     # Where the agent's `equip-compared` tool reaches this server: the port it is bound to
     # (never the Host header, which the caller controls).
@@ -1172,12 +1183,12 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             history=history,
             mode=req.mode,
             sources_mode=req.sources_mode,
-            session_id=req.session_id,
+            session_id=chat_session_id,
             attached_elements=req.attached_elements,
             loaded_build=chat_build,
             images=req.images,
             api_base_url=api_base_url,
-            compare_items=compare_items,
+            compare_items=None if req.craft else compare_items,
             game_state=overlay_hub.poll_client_log(),
             squire_gear=squire_gear,
             squire_skills=squire_skills,
@@ -1189,7 +1200,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     # answering and the reply is saved for when the chat is opened again.
     # Stop ends it through /api/chat/stop.
     # ponytail: the reopened chat shows the reply once it is saved; no live re-attach yet.
-    source = _run_in_background(events(), req.session_id, req.turn_id) if req.session_id else events()
+    source = _run_in_background(events(), chat_session_id, req.turn_id) if chat_session_id else events()
 
     async def event_generator():
         async for event in source:

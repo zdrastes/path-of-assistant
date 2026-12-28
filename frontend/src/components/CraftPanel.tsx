@@ -1,0 +1,180 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { Hammer, Loader2, Pencil, Square, X } from "lucide-react";
+import { streamChat, type CraftSpec, type MobalyticsItem } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import MarkdownRenderer from "./MarkdownRenderer";
+
+const blank = { mode: "new" as CraftSpec["mode"], goal: "", item: "", budget: "" };
+
+// Keep an in-flight plan alive when the drawer closes or the player switches tabs.
+export function useCraftPlan(profile: string) {
+  const { lang } = useI18n();
+  const [form, setForm] = useState(blank);
+  const [answer, setAnswer] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(true);
+  const active = useRef<AbortController | null>(null);
+  const ru = lang === "ru";
+
+  useEffect(() => {
+    setForm(blank);
+    setAnswer("");
+    setError("");
+    setBusy(false);
+    setEditing(true);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [profile]);
+
+  const ready = Boolean(form.mode === "improve" ? form.item.trim() : form.goal.trim() || form.item.trim());
+  async function generate(session: string | null, build: Record<string, unknown> | null) {
+    if (!ready || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setAnswer("");
+    setError("");
+    setEditing(false);
+    const goal = form.goal.trim() || (form.mode === "new"
+      ? (ru ? "Повторить ключевые свойства образца" : "Match the key properties of the example")
+      : (ru ? "Выбрать полезное улучшение для моего билда" : "Find a useful upgrade for my build"));
+    let text = "";
+    let finished = false;
+    try {
+      await streamChat([{ role: "user", content: goal }], "auto", "wiki_only", (event) => {
+        if (controller.signal.aborted) return;
+        if (event.type === "token") {
+          text += event.text;
+          setAnswer(text);
+        } else if (event.type === "error") {
+          finished = true;
+          setError(event.message);
+        } else if (event.type === "done" && text.trim()) finished = true;
+      }, controller.signal, session, undefined, build, undefined, undefined,
+      { mode: form.mode, item: form.item.trim(), budget: form.budget.trim(), language: lang });
+      if (!finished && !controller.signal.aborted) {
+        setError(ru ? "Ответ прервался. Запросите план ещё раз." : "Incomplete response. Try again.");
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  function stop() {
+    active.current?.abort();
+    active.current = null;
+    setBusy(false);
+    setError(ru ? "Расчёт остановлен. План неполный." : "Stopped. This plan is incomplete.");
+  }
+
+  return { form, setForm, ready, busy, answer, error, editing, setEditing, generate, stop };
+}
+
+function itemDescription(item: MobalyticsItem) {
+  return [item.slot_label || item.slot, item.name, item.base_type, item.rarity,
+    ...(item.stats ?? []), ...(item.modifiers ?? []), ...(item.runes ?? [])].filter(Boolean).join("\n");
+}
+
+type Props = {
+  plan: ReturnType<typeof useCraftPlan>;
+  session: string | null;
+  build: Record<string, unknown> | null;
+  items?: MobalyticsItem[];
+  compared?: string;
+};
+
+const field = "w-full min-w-0 rounded border border-[#523527] bg-[#0e090a] px-2.5 py-2 text-xs leading-relaxed text-[#f3e9dc] outline-none placeholder:text-[#998681] focus:border-[#d4a255]";
+const small = "inline-flex items-center gap-1 rounded border border-[#634425] bg-[#231509] px-2 py-1 text-[11px] text-[#edc580] hover:border-[#d4a255]";
+
+export default function CraftPanel({ plan, session, build, items = [], compared }: Props) {
+  const { lang, t } = useI18n();
+  const ru = lang === "ru";
+  const { form, setForm, busy, ready, editing, answer, error } = plan;
+  const improve = form.mode === "improve";
+  const itemLabel = improve ? (ru ? "Ваш предмет" : "Your item") : (ru ? "Образец · необязательно" : "Reference item · optional");
+  const change = (patch: Partial<typeof form>) => setForm(prev => ({ ...prev, ...patch }));
+  const tooLong = form.item.length > 12000;
+  return (
+    <section className="mx-auto w-full max-w-2xl space-y-3 pb-3 text-xs text-[#e2d4c9]">
+      <div className="rounded-lg border border-[#604024] bg-gradient-to-br from-[#24170e] to-[#100a0b] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-[#edc580]">
+            <Hammer className="h-4 w-4" />{ru ? "План крафта" : "Crafting plan"}
+          </h2>
+          {busy ? (
+            <button type="button" className={small} onClick={plan.stop}><Square size={11} />{ru ? "Стоп" : "Stop"}</button>
+          ) : !editing ? (
+            <button type="button" className={small} onClick={() => plan.setEditing(true)}><Pencil size={12} />{ru ? "Изменить" : "Edit"}</button>
+          ) : (
+            <button type="button" className="text-[11px] text-[#c5aa91] hover:underline" onClick={() => setForm(blank)}>{ru ? "Очистить" : "Reset"}</button>
+          )}
+        </div>
+        {editing ? (
+          <form className="mt-3 space-y-3" onSubmit={e => {
+            e.preventDefault();
+            if (!tooLong) void plan.generate(session, build);
+          }}>
+            <div className="grid grid-cols-2 rounded border border-[#624329] bg-[#100a0b]">
+              {(["new", "improve"] as const).map(mode => (
+                <button key={mode} type="button" aria-pressed={mode === form.mode} onClick={() => change({ mode })}
+                  className="rounded py-2 font-medium text-[#c9b2a1] aria-pressed:bg-[#432a13] aria-pressed:text-[#ffdb94]">
+                  {mode === "new" ? (ru ? "С нуля" : "From scratch") : (ru ? "Улучшить вещь" : "Improve item")}
+                </button>
+              ))}
+            </div>
+            <label className="block space-y-1.5">
+              <span>{ru ? "Что хотите получить?" : "What do you want to craft?"}</span>
+              <textarea rows={2} className={field} maxLength={1500} value={form.goal} onChange={e => change({ goal: e.target.value })}
+                placeholder={improve ? (ru ? "Сохранить здоровье и добавить защиту от огня" : "Keep life and add fire resistance")
+                  : (ru ? "Например, сапоги с 30% скорости, здоровьем и двумя сопротивлениями" : "Boots with 30% movement speed, life and two resistances")} />
+            </label>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span>{itemLabel}</span>
+                {form.item && <button type="button" className="text-[#cfab85]" aria-label={ru ? "Убрать предмет" : "Remove item"} onClick={() => change({ item: "" })}><X size={15} /></button>}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {compared && <button type="button" className={small} onClick={() => change({ item: compared })}>{ru ? "Из сравнения" : "From comparison"}</button>}
+                {items.length > 0 && (
+                  <select className={small + " min-w-0 max-w-full flex-1 truncate"} aria-label={t("nav.equipment")} value=""
+                    onChange={e => { if (e.target.value) change({ item: itemDescription(items[Number(e.target.value)]) }); }}>
+                    <option value="" disabled>{ru ? "Из экипировки…" : "From equipment…"}</option>
+                    {items.map((it, i) => <option key={i} value={i}>{it.slot_label || it.slot} · {it.name || it.base_type}</option>)}
+                  </select>
+                )}
+              </div>
+              <textarea aria-label={itemLabel} rows={form.item ? 5 : 2} className={field} value={form.item}
+                onChange={e => change({ item: e.target.value })}
+                placeholder={ru ? "Ctrl+C на предмете в игре, затем Ctrl+V сюда" : "Ctrl+C on an item in game, then Ctrl+V here"} />
+              {tooLong && <p role="alert">{ru ? "Вставьте один предмет до 12 000 символов." : "Paste one item up to 12,000 characters."}</p>}
+            </div>
+            <label className="block space-y-1.5">
+              <span>{ru ? "Бюджет и материалы · необязательно" : "Budget and materials · optional"}</span>
+              <input className={field} maxLength={120} value={form.budget} onChange={e => change({ budget: e.target.value })}
+                placeholder={ru ? "Например, до 20 ex, есть 3 эссенции" : "Up to 20 ex, 3 essences on hand"} />
+            </label>
+            <button type="submit" disabled={!ready || tooLong} className="flex w-full items-center justify-center gap-2 rounded border border-[#c89446] bg-[#472a11] py-2 font-semibold text-[#ffe0a2] hover:bg-[#573718] disabled:cursor-not-allowed disabled:opacity-50">
+              <Hammer size={14} />{ru ? "Составить план" : "Create plan"}
+            </button>
+          </form>
+        ) : (
+          <p className="mt-2 line-clamp-3 break-words text-[#dbc2a6]">{[form.goal || (improve ? (ru ? "Улучшить вещь" : "Improve item") : (ru ? "По образцу" : "Match example")), form.budget].filter(Boolean).join(" · ")}</p>
+        )}
+      </div>
+      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{ru ? "ИИ составляет план…" : "Preparing plan…"}</div>}
+      {!editing && error && <p role="alert" className="break-words text-rose-300">{error}</p>}
+      {!editing && answer && <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>}
+      <p className="text-[11px] leading-relaxed text-[#b49c90]">{ru ? "ИИ может ошибиться. Перед тратой валюты сверьте эффект с описанием в игре." : "AI can make mistakes. Check in-game effects before spending currency."}</p>
+    </section>
+  );
+}
