@@ -35,6 +35,43 @@ def test_idle_overlay_is_hidden_until_invoked(monkeypatch):
     assert not controller._visible
 
 
+def test_hidden_start_resumes_the_managed_browser_without_activating_it(monkeypatch):
+    """A visible HWND and a populated DOM can still leave the WebView2 surface invisible."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    controller = oa.OverlayController(8765)
+    win = Mock()
+    win.GetWindowLongW.return_value = oa.WS_EX_TOOLWINDOW
+    monkeypatch.setattr(oa, "IS_WINDOWS", True)
+    monkeypatch.setattr(oa, "_user32", win, raising=False)
+    monkeypatch.setattr(controller, "_ensure_hwnd", lambda: 12)
+    monkeypatch.setattr(controller, "_remember_user_position", lambda: None)
+    monkeypatch.setattr(controller, "_anchor_geometry", lambda *a, **kw: (0, 0, 430, 460))
+    controller._anchor = None
+    form = SimpleNamespace(Visible=False, InvokeRequired=False)
+
+    def show():
+        assert win.SetWindowLongW.call_args.args[-1] & oa.WS_EX_NOACTIVATE
+        form.Visible = True
+
+    form.Show = show
+    form.Hide = lambda: setattr(form, "Visible", False)
+    controller.attach_window(SimpleNamespace(native=form))
+    for mode in ("compare", "drawer"):
+        controller.set_mode(mode, activate=False)
+        assert form.Visible and win.SetWindowLongW.call_args.args[-1] == oa.WS_EX_TOOLWINDOW
+        controller._hidden_by_focus = True
+        controller._hide_window()
+        assert not form.Visible
+        controller._hidden_by_focus = False
+        controller._apply_win32_styles(ensure_visible=True)
+        assert form.Visible
+        controller.set_mode("mini")
+        assert not form.Visible
+    win.SetForegroundWindow.assert_not_called()
+
+
 def test_on_demand_compare_and_appraisal_respect_dismissal(monkeypatch):
     monkeypatch.setattr(oa, "IS_WINDOWS", False)
     for source in ("appraise", "clipboard"):

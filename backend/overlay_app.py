@@ -67,6 +67,7 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
 LWA_ALPHA = 0x00000002
 
 HWND_TOPMOST = wt.HWND(-1) if wt is not None else -1
@@ -745,6 +746,38 @@ class OverlayController:
         ok = _user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
         if not ok:
             logger.warning("SetWindowPos(HWND_TOPMOST) returned False (err=%s)", ctypes.get_last_error())
+        if flags & SWP_SHOWWINDOW:
+            self._set_form_visible(hwnd, True)
+
+    def _set_form_visible(self, hwnd: int, visible: bool) -> bool:
+        """Keep WinForms and WebView2 in sync with the native window.
+
+        SetWindowPos alone shows the frame but leaves a hidden-start WebView2 suspended.
+        pywebview.show() explicitly activates the window, stealing input from PoE.
+        """
+        form = getattr(self.window, "native", None)
+        if form is None:
+            return False
+
+        def update():
+            if form.Visible == visible:
+                return
+            if not visible:
+                form.Hide()
+                return
+            style = _user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE)
+            try:
+                form.Show()
+            finally:
+                _user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+
+        if form.InvokeRequired:
+            from System import Action
+            form.Invoke(Action(update))
+        else:
+            update()
+        return True
 
     def _get_dpi_scale(self) -> float:
         if not IS_WINDOWS:
@@ -872,6 +905,7 @@ class OverlayController:
             if not ok:
                 logger.warning("SetWindowPos geometry failed (err=%s)", ctypes.get_last_error())
             self._last_applied = (x, y)
+            self._set_form_visible(hwnd, True)
         if activate:
             _user32.SetForegroundWindow(hwnd)
 
@@ -884,7 +918,8 @@ class OverlayController:
     def _hide_window(self) -> None:
         hwnd = self._ensure_hwnd()
         if hwnd:
-            _user32.ShowWindow(hwnd, SW_HIDE)
+            if not self._set_form_visible(hwnd, False):
+                _user32.ShowWindow(hwnd, SW_HIDE)
         else:
             self.window.hide()
 
@@ -911,8 +946,7 @@ class OverlayController:
                 if not self._visible:
                     self._hide_window()
                 elif IS_WINDOWS and self._ensure_hwnd():
-                    # Show and resize together. WebView.show() would activate a comparison
-                    # and steal keyboard focus from the game.
+                    # Size the frame before resuming the WebView2 surface.
                     self._apply_win32_styles()
                     self._apply_win32_geometry(mode, activate=activate)
                 else:
@@ -976,7 +1010,8 @@ class OverlayController:
             if not self._auto_hide_outside_poe2 and self._hidden_by_focus:
                 self._hidden_by_focus = False
                 if self.window is not None and self._visible:
-                    self.window.show()
+                    if not IS_WINDOWS or not self._ensure_hwnd():
+                        self.window.show()
                     self._apply_win32_styles(ensure_visible=True)
         return {"auto_hide_outside_poe2": self._auto_hide_outside_poe2}
 
