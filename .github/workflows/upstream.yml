@@ -1,0 +1,44 @@
+name: Check upstream releases
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'zdrastes/path-of-assistant' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.prepare.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: prepare
+        name: Merge a stable upstream tag into a separate branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/ariftahab/path-of-assistant/releases/latest --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          bash .github/scripts/prepare-upstream.sh "$tag"
+
+  check:
+    needs: prepare
+    if: needs.prepare.outputs.candidate != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.prepare.outputs.candidate }}
+    permissions:
+      contents: read

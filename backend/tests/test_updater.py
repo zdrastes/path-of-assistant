@@ -1,5 +1,6 @@
 """Tests for the update checker and safe updater."""
 
+import hashlib
 import io
 import stat
 import subprocess
@@ -44,8 +45,8 @@ def test_is_protected_path():
 
 def test_downloads_stay_in_the_fork_and_allow_github_asset_delivery():
     tag = "v1.5.2"
-    assert updater._is_allowed_https_url("https://codeload.github.com/zdrastes/path-of-assistant/zip/refs/tags/v1.5.2", tag)
-    assert updater._is_allowed_https_url("https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.5.2.zip", tag)
+    assert not updater._is_allowed_https_url("https://codeload.github.com/zdrastes/path-of-assistant/zip/refs/tags/v1.5.2", tag)
+    assert not updater._is_allowed_https_url("https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.5.2.zip", tag)
     assert updater._is_allowed_https_url("https://github.com/zdrastes/path-of-assistant/releases/download/v1.5.2/PathOfAssistant-win.zip", tag)
     for url in ("https://codeload.github.com/a/b/zip/refs/tags/v1.5.2",
                 "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.5.2.zip",
@@ -397,6 +398,8 @@ async def test_apply_update_zip_end_to_end(tmp_path, monkeypatch):
 
     async def fake_download(_url, _current, tag):
         assert tag == "v1.5.2"
+        if _url.endswith("/SHA256SUMS"):
+            return f"{hashlib.sha256(payload).hexdigest()}  PathOfAssistant-win.zip\n".encode()
         return payload
 
     monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
@@ -474,6 +477,8 @@ async def test_apply_update_prefers_release_asset_with_prebuilt_frontend(tmp_pat
     async def fake_download(url, _current, tag):
         assert tag == "v1.8.0"
         downloaded.append(url)
+        if url.endswith("/SHA256SUMS"):
+            return f"{hashlib.sha256(payload).hexdigest()}  PathOfAssistant-win.zip\n".encode()
         return payload
 
     monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
@@ -481,7 +486,7 @@ async def test_apply_update_prefers_release_asset_with_prebuilt_frontend(tmp_pat
     monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
 
     result = await updater.apply_update("1.7.6", root=tmp_path)
-    assert downloaded == [asset_url]
+    assert downloaded == [asset_url, asset_url.rsplit("/", 1)[0] + "/SHA256SUMS"]
     assert result["status"] == "updated"
     assert result["version"] == "1.8.0"
     assert result["warnings"] == []  # no "npm not found" warning when frontend/out was bundled
@@ -501,7 +506,7 @@ def test_source_only_zip_keeps_existing_frontend_out(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_apply_update_falls_back_to_tag_archive_when_asset_returns_404(tmp_path, monkeypatch):
+async def test_apply_update_fails_closed_when_asset_returns_404(tmp_path, monkeypatch):
     updater._status_cache.clear()
     payload = _build_zip(
         {
@@ -538,9 +543,26 @@ async def test_apply_update_falls_back_to_tag_archive_when_asset_returns_404(tmp
     monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
 
     result = await updater.apply_update("1.7.6", root=tmp_path)
-    assert attempted == [asset_url, zipball_url]
-    assert result["status"] == "updated"
-    assert result["version"] == "1.8.0"
+    assert attempted == [asset_url]
+    assert result["status"] == "failed"
+    assert not (tmp_path / "backend/app/main.py").exists()
+
+
+@pytest.mark.anyio
+async def test_bad_release_digest_leaves_local_files_untouched(tmp_path, monkeypatch):
+    async def latest(_current):
+        return {"version": "1.8.0", "html_url": f"{updater.GITHUB_REPO_URL}/releases/tag/v1.8.0"}, None
+
+    async def invalid(url, _current, tag):
+        if url.endswith("/SHA256SUMS"):
+            return b"0" * 64 + b"  PathOfAssistant-win.zip\n"
+        return b"wrong bytes"
+
+    monkeypatch.setattr(updater, "_fetch_latest_release", latest)
+    monkeypatch.setattr(updater, "_download_zipball", invalid)
+    result = await updater.apply_update("1.7.6", root=tmp_path)
+    assert result["status"] == "failed" and "SHA256SUMS" in result["message"]
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.anyio
@@ -577,7 +599,7 @@ async def test_fetch_latest_release_uses_web_redirect_without_github_api(monkeyp
     assert release["version"] == "1.8.0"
     assert release["html_url"] == "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.8.0"
     assert release["asset_url"] == "https://github.com/zdrastes/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-    assert release["zipball_url"] == "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.8.0.zip"
+    assert "zipball_url" not in release
 
 
 @pytest.mark.anyio

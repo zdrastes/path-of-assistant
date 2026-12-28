@@ -243,6 +243,24 @@ def test_agent_posix_process_group_isolation_and_kill_guard(monkeypatch):
     assert agent._cli_subprocess_kwargs() == {}
 
 
+def test_release_rejects_linked_files_outside_checkout(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "installer"))
+    import build_release
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(build_release, "ROOT", root)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("fixture")
+    link = root / "linked.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("This machine does not permit symlinks")
+    with pytest.raises(RuntimeError, match="linked release input"):
+        build_release._check_source(link)
+
+
 def test_windows_zip_bundle_sets_unix_exec_bits_and_lf_on_sh(tmp_path: Path):
     import zipfile
 

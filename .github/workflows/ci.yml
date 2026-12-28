@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.workflow }}-${{ inputs.candidate || github.event_name == 'pull_request' && github.ref || github.sha }}
   # A newer push replaces a pull request's run; every commit on main keeps its own
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -27,12 +32,13 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
 
       - name: Install LuaJIT (runs the real headless.lua tests on Linux)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libluajit-5.1-2
@@ -42,6 +48,9 @@ jobs:
 
       - name: Byte-compile
         run: python -m compileall -q app tests
+
+      - name: Check fork features
+        run: python ../.github/scripts/check-fork.py
 
       - name: Run tests
         env:
@@ -57,12 +66,17 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+
+      - name: Check merchant extension
+        working-directory: backend
+        run: node --test tests/merchant_receipts.test.cjs tests/merchant_background.test.cjs
 
       - name: Install dependencies
         run: npm ci

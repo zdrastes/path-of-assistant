@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -111,11 +112,9 @@ def _is_allowed_https_url(url: str, tag: str) -> bool:
         return False
     if parsed.netloc == "github.com":
         return parsed.path in {
-            f"/{GITHUB_REPO}/archive/refs/tags/{tag}.zip",
+            f"/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS",
             f"/{GITHUB_REPO}/releases/download/{tag}/{RELEASE_ASSET_NAME}",
         }
-    if parsed.netloc == "codeload.github.com":
-        return parsed.path == f"/{GITHUB_REPO}/zip/refs/tags/{tag}"
     return (parsed.netloc in {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
             and parsed.path.startswith("/github-production-release-asset/"))
 
@@ -252,14 +251,12 @@ async def _fetch_latest_release(current_version: str) -> tuple[dict[str, str] | 
     tag_quoted = quote(tag, safe=".-_+~")
     html_url = f"{GITHUB_REPO_URL}/releases/tag/{tag_quoted}"
     asset_url = f"{GITHUB_REPO_URL}/releases/download/{tag_quoted}/{RELEASE_ASSET_NAME}"
-    zipball_url = f"{GITHUB_REPO_URL}/archive/refs/tags/{tag_quoted}.zip"
 
     return {
         "tag_name": tag,
         "version": tag.lstrip("vV"),
         "html_url": html_url,
         "asset_url": asset_url,
-        "zipball_url": zipball_url,
     }, None
 
 
@@ -317,6 +314,7 @@ async def _download_zipball(url: str, current_version: str, tag: str) -> bytes:
     if not url.startswith(prefix):
         raise RuntimeError("Unexpected release repository.")
     current_url = url
+    limit = 16384 if url.endswith("/SHA256SUMS") else MAX_ZIP_BYTES
     async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
         for _ in range(6):
             if not _is_allowed_https_url(current_url, tag):
@@ -336,7 +334,7 @@ async def _download_zipball(url: str, current_version: str, tag: str) -> bytes:
                 total = 0
                 async for chunk in res.aiter_bytes():
                     total += len(chunk)
-                    if total > MAX_ZIP_BYTES:
+                    if total > limit:
                         raise RuntimeError("Release archive exceeded size limit.")
                     buf.write(chunk)
                 return buf.getvalue()
@@ -617,17 +615,13 @@ async def apply_update(current_version: str, root: Path = PROJECT_ROOT, *, expec
             if mode == "git":
                 changed = await asyncio.to_thread(_apply_git_update, root, tag)
             else:
-                asset_url = release.get("asset_url") or ""
-                zipball_url = release.get("zipball_url") or ""
-                if not asset_url and not zipball_url:
-                    raise RuntimeError("Release archive URL missing; download manually from GitHub.")
-                try:
-                    zip_bytes = await _download_zipball(asset_url or zipball_url, current_version, tag)
-                except _DownloadNotFoundError:
-                    if asset_url and zipball_url and zipball_url != asset_url:
-                        zip_bytes = await _download_zipball(zipball_url, current_version, tag)
-                    else:
-                        raise
+                base = f"{GITHUB_REPO_URL}/releases/download/{tag}"
+                zip_bytes = await _download_zipball(f"{base}/{RELEASE_ASSET_NAME}", current_version, tag)
+                manifest = await _download_zipball(f"{base}/SHA256SUMS", current_version, tag)
+                hashes = [line.split()[0] for line in manifest.decode("ascii").splitlines()
+                          if re.fullmatch(r"[a-f0-9]{64}  " + re.escape(RELEASE_ASSET_NAME), line)]
+                if hashes != [hashlib.sha256(zip_bytes).hexdigest()]:
+                    raise RuntimeError("The release ZIP did not match SHA256SUMS. No files were replaced.")
                 changed, prebuilt_frontend = await asyncio.to_thread(_extract_and_apply_zip, zip_bytes, root, release["version"])
             if prebuilt_frontend:
                 warnings = await asyncio.to_thread(_post_update_steps, root, changed, prebuilt_frontend=True)

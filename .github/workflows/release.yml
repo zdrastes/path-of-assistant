@@ -1,24 +1,59 @@
-name: Build Release Assets (Windows, Linux & macOS)
+name: Publish tested fork release
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional existing release tag to attach assets to (leave blank to only upload workflow artifacts)"
-        required: false
-        default: ""
+        description: "Approved main version, e.g. v1.12.1"
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: publish-fork
+  cancel-in-progress: false
+
+env:
+  TRADE_PRICE_CHECK_ENABLED: "false"
+  NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  verify:
+    if: github.repository == 'zdrastes/path-of-assistant' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the matching upstream tag in this fork's history
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          curl --fail --silent --show-error "https://api.github.com/repos/ariftahab/path-of-assistant/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false'
+          git fetch --no-tags https://github.com/ariftahab/path-of-assistant.git "refs/tags/$TAG"
+          git merge-base --is-ancestor FETCH_HEAD "$GITHUB_SHA"
+          python .github/scripts/check-fork.py "$TAG"
+
+  compatibility:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ github.sha }}
+
   build-windows:
+    needs: verify
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -73,6 +108,12 @@ jobs:
         run: |
           python installer/build_release.py --platform windows --require-inno
 
+      - name: Validate Windows archive
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: python .github/scripts/check-fork.py "$env:TAG" dist/PathOfAssistant-win.zip
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -82,23 +123,17 @@ jobs:
             dist/PathOfAssistant-win.zip
           if-no-files-found: error
 
-      - name: Attach assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
-        shell: pwsh
-        run: |
-          gh release upload "$env:TAG_NAME" dist/PathOfAssistant-Setup.exe dist/PathOfAssistant-win.zip --clobber
-
   # Also builds the macOS bundle: it holds no compiled files, and GitHub often has no free macOS runner.
   # The tests on a real macOS runner are in macos-tests.yml.
   build-linux:
+    needs: verify
     name: build-linux-macos
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install LuaJIT runtime for PoB2 engine tests
         run: |
@@ -179,13 +214,38 @@ jobs:
             installer/install-macos.sh
           if-no-files-found: error
 
-      - name: Attach Linux and macOS assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
+  publish:
+    needs: [compatibility, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Publish only completed builds from the approved commit
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
         run: |
-          gh release upload "$TAG_NAME" \
-            dist/PathOfAssistant-linux.tar.gz installer/install-linux.sh \
-            dist/PathOfAssistant-macos.tar.gz installer/install-macos.sh \
-            --clobber
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            echo "Tag already exists. Refusing to replace it."
+            exit 1
+          fi
+          mkdir upload
+          for file in PathOfAssistant-win.zip PathOfAssistant-Setup.exe PathOfAssistant-linux.tar.gz PathOfAssistant-macos.tar.gz install-linux.sh install-macos.sh; do
+            matches=(packages/*/"$file" packages/*/*/"$file")
+            found=0
+            for path in "${matches[@]}"; do
+              if [[ -s "$path" && ! -L "$path" ]]; then cp "$path" "upload/$file"; found=$((found+1)); fi
+            done
+            [[ "$found" == 1 ]]
+          done
+          cd upload
+          sha256sum * > SHA256SUMS
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Path of Assistant $TAG · zdrastes" \
+            --notes "Based on ariftahab/path-of-assistant $TAG. Includes Alt+E sale appraisals, 24-hour forecasts, merchant sync and manual fork updates. Reload the unpacked merchant extension after updating. macOS archive built on Linux, native macOS runtime unverified." *
+          gh release edit "$TAG" --draft=false --latest

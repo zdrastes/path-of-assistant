@@ -127,6 +127,13 @@ def build_frontend() -> None:
     subprocess.run([npm_bin, "run", "build"], cwd=frontend_dir, env=env, check=True)
 
 
+def _check_source(path: Path) -> None:
+    root = ROOT.resolve()
+    resolved = path.resolve()
+    if path.is_symlink() or not resolved.is_relative_to(root) or resolved != root / path.relative_to(ROOT):
+        raise RuntimeError(f"Refusing a linked release input: {path.name}")
+
+
 def stage_bundle() -> tuple[Path, list[Path]]:
     frontend_out = ROOT / "frontend" / "out"
     if not (frontend_out / "index.html").is_file():
@@ -146,6 +153,7 @@ def stage_bundle() -> tuple[Path, list[Path]]:
         if not _should_include_tracked(rel):
             continue
         src = ROOT / rel
+        _check_source(src)
         if not src.is_file():
             continue
         dst = stage_dir / rel
@@ -155,6 +163,7 @@ def stage_bundle() -> tuple[Path, list[Path]]:
         staged_files.append(dst)
 
     for f in sorted(frontend_out.rglob("*")):
+        _check_source(f)
         if not f.is_file():
             continue
         rel = f.relative_to(ROOT).as_posix()
