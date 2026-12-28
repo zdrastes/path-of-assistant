@@ -239,6 +239,8 @@ A frameless, always-on-top HUD over Path of Exile 2 powered by the same local se
 | **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Opens or hides the drawer. |
 | **5** | Press **Esc** or click **−** | Hides the card or drawer and keeps the shortcuts active. There is no timer. **×** exits the overlay. |
 
+On Windows, enable **Settings → Overlay → Start overlay with PoE 2** to start a background helper at sign-in. It checks for the game every two seconds and starts the overlay once per game session. Minimizing PoE 2 keeps it running. Closing the overlay manually leaves it off until you reopen it or start the game again. After you exit the game, the helper closes this installation's overlay, including a panel you opened yourself. The local server remains available for the workspace and merchant sync. Turn off the same setting to remove the Windows startup entry and stop the helper.
+
 <details>
 <summary>Overlay details, sale prices, PoB2 calculations and platform support</summary>
 

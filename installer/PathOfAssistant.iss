@@ -60,6 +60,7 @@ Name: "{autodesktop}\Path of Assistant"; Filename: "wscript.exe"; Parameters: ""
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\setup.ps1"" -SkipShortcuts"; Description: "Finish setup (Python, AI choice and sign-in, and launch)"; Flags: skipifsilent nowait
 
 [UninstallRun]
+Filename: "{app}\backend\.venv\Scripts\python.exe"; Parameters: "-I ""{app}\backend\game_watcher.py"" --disable"; Flags: runhidden skipifdoesntexist; RunOnceId: "DisablePoAWatcher"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\stop_app.ps1"""; Flags: runhidden; RunOnceId: "StopPoAServer"
 
 [UninstallDelete]

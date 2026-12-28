@@ -38,6 +38,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.item_parser import ADVANCED_HEADER_RE, is_poe_item_text, strip_advanced_copy  # noqa: E402
+import game_watcher  # noqa: E402
 
 LOG_PATH = BACKEND_DIR / "data" / "overlay.log"
 POSITIONS_PATH = BACKEND_DIR / "data" / "overlay_positions.json"
@@ -265,8 +266,8 @@ if IS_WINDOWS:
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
-    _user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-    _user32.FindWindowW.restype = wt.HWND
+    _user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    _user32.FindWindowExW.restype = wt.HWND
 
     _user32.IsWindow.argtypes = [wt.HWND]
     _user32.IsWindow.restype = wt.BOOL
@@ -458,7 +459,10 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
         if p not in candidates:
             candidates.append(p)
 
+    owned = game_watcher.server_ports() if IS_WINDOWS else None
     for p in candidates:
+        if owned is not None and p not in owned:
+            continue
         if _http_get_json(f"http://127.0.0.1:{p}/api/overlay/state", timeout=0.8):
             return p
 
@@ -477,7 +481,7 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
 def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
     """Start local FastAPI server if not already listening on 127.0.0.1:<port> with overlay support."""
     overlay_state_url = f"http://127.0.0.1:{port}/api/overlay/state"
-    if _http_get_json(overlay_state_url, timeout=1.5):
+    if (not IS_WINDOWS or port in game_watcher.server_ports()) and _http_get_json(overlay_state_url, timeout=1.5):
         logger.info("Reusing existing Path of Assistant server on port %d.", port)
         return None
 
@@ -505,7 +509,7 @@ def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
 
     for _ in range(40):
         time.sleep(0.35)
-        if _http_get_json(overlay_state_url, timeout=1.0):
+        if (not IS_WINDOWS or port in game_watcher.server_ports()) and _http_get_json(overlay_state_url, timeout=1.0):
             logger.info("Backend server ready on http://127.0.0.1:%d", port)
             return proc
         if proc.poll() is not None:
@@ -545,7 +549,13 @@ def _monitor_work_area_at(x: int, y: int) -> tuple[int, int, int, int] | None:
 def _find_window_hwnd(title: str) -> int:
     if not IS_WINDOWS:
         return 0
-    return int(_user32.FindWindowW(None, title) or 0)
+    hwnd = None
+    while hwnd := _user32.FindWindowExW(None, hwnd, None, title):
+        pid = wt.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == OWN_PID:
+            return int(hwnd)
+    return 0
 
 
 def _get_foreground_title() -> str:
@@ -666,6 +676,7 @@ class OverlayController:
         self._auto_compare_clipboard: bool = True
         self._auto_hide_outside_poe2: bool = False
         self._stop_event = threading.Event()
+        self.exit_signal = None
         self._lock = threading.Lock()
         self._last_clip_seq = _get_clipboard_seq()
         self._last_clip_text = ""
@@ -1229,6 +1240,9 @@ class OverlayController:
                     continue
                 next_focus = now + 0.25
                 tick += 1
+                if self.exit_signal and game_watcher.kernel.WaitForSingleObject(self.exit_signal, 0) == 0:
+                    self.close_overlay()
+                    return
 
                 # 2. Optional auto-hide when Path of Exile 2 is not focused
                 if self._auto_hide_outside_poe2 and self._visible and self.window is not None:
@@ -1318,6 +1332,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Path of Assistant — PoE 2 In-Game Overlay")
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--mode", choices=tuple(MODE_GEOMETRY.keys()), default="mini")
+    parser.add_argument("--game-session", action="store_true", help="Started by the PoE 2 login helper")
     parser.add_argument("--debug", action="store_true", help="Enable WebView2 developer tools")
     args = parser.parse_args()
     _configure_logging()
@@ -1328,9 +1343,14 @@ def main() -> None:
         logger.error("pywebview is not installed. Run: pip install pywebview")
         sys.exit(1)
 
+    # The kernel releases this guard on process exit, including a failed startup.
+    guard = game_watcher.claim(game_watcher.OVERLAY) if IS_WINDOWS else None
+    if IS_WINDOWS and not guard:
+        return
     port = _resolve_server_port(args.port)
     server_proc = _ensure_backend_running(port)
     controller = OverlayController(port=port)
+    controller.exit_signal = guard
     bridge = OverlayBridge(controller)
 
     x, y, w, h = controller._anchor_geometry(args.mode)
@@ -1363,7 +1383,8 @@ def main() -> None:
         webview.start(_on_started, gui=gui_backend, debug=args.debug)
     finally:
         controller.stop()
-        if server_proc is not None and server_proc.poll() is None:
+        # A game session may end while the user is still in the workspace or syncing sales.
+        if not args.game_session and server_proc is not None and server_proc.poll() is None:
             server_proc.terminate()
 
 

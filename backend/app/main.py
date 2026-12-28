@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator, ValidationError
 
 from app.agent import active_quota_cooldowns, stream_poe2_chat
+import game_watcher
 from app.app_settings import apply_saved_cli_choices, router as app_settings_router
 from app.build_guide import (
     MAX_UPLOAD_BYTES,
@@ -119,9 +120,12 @@ async def lifespan(_app: FastAPI):
     clear_restart_flag()
     overlay_hub.poll_client_log()
     poll_task = asyncio.create_task(_client_log_poll_loop())
+    server_guard = game_watcher.register_server()
     try:
         yield
     finally:
+        if server_guard:
+            game_watcher.kernel.CloseHandle(server_guard)
         poll_task.cancel()
         try:
             await poll_task
@@ -1335,6 +1339,7 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
         "latest_comparison_raw": overlay_hub.latest_comparison_raw,
         "latest_comparison_at": overlay_hub.latest_comparison_at,
         "overlay_running": bool(_find_running_overlay_hwnd()),
+        "game_startup": game_watcher.startup_state(),
         "drawer_key": _overlay_drawer_key_label(),
     }
 
@@ -2363,6 +2368,22 @@ async def overlay_clear_comparison_endpoint():
     return {"cleared": True}
 
 
+@app.post("/api/overlay/game-startup", dependencies=[Depends(_same_site_request)])
+async def overlay_game_startup(request: Request, enabled: bool = Body(embed=True, strict=True)):
+    # Changing a Windows login setting is local to this app, even with custom CORS origins.
+    origin = request.headers.get("origin")
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Local requests only")
+    if request.url.hostname not in {"127.0.0.1", "localhost", "::1"} or (
+        origin and origin != str(request.base_url).rstrip("/")
+    ):
+        raise HTTPException(status_code=403, detail="Local requests only")
+    try:
+        return await asyncio.to_thread(game_watcher.set_enabled, enabled)
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="Could not update PoE 2 startup") from exc
+
+
 @app.post("/api/overlay/config")
 async def overlay_config_endpoint(req: OverlayConfigRequest):
     try:
@@ -2408,6 +2429,8 @@ def _find_running_overlay_hwnd() -> int:
     if sys.platform != "win32":
         return 0
     try:
+        if not game_watcher.event_exists(game_watcher.OVERLAY):
+            return 0
         user32 = ctypes.WinDLL("user32")
         user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user32.FindWindowW.restype = ctypes.c_void_p

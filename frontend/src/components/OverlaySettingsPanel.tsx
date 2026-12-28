@@ -7,6 +7,7 @@ import {
   OverlayPreferences,
   getOverlayState,
   launchInGameOverlay,
+  setOverlayGameStartup,
   sendOverlayCommand,
   updateOverlayConfig,
 } from "@/lib/api";
@@ -23,6 +24,8 @@ export default function OverlaySettingsPanel() {
   const [prefs, setPrefs] = useState<OverlayPreferences | null>(null);
   const [clientLog, setClientLog] = useState<ClientLogState | null>(null);
   const [running, setRunning] = useState(false);
+  const [startup, setStartup] = useState<{ available: boolean; enabled: boolean }>();
+  const [savingStartup, setSavingStartup] = useState(false);
   const [drawerKey, setDrawerKey] = useState('"');
   const [logPath, setLogPath] = useState("");
   const [capturing, setCapturing] = useState(false);
@@ -34,6 +37,7 @@ export default function OverlaySettingsPanel() {
     if (opacityTimer.current === null) setPrefs(s.preferences);
     setClientLog(s.client_log);
     setRunning(s.overlay_running);
+    setStartup(s.game_startup);
     setDrawerKey(s.drawer_key);
     return s;
   }, []);
@@ -126,6 +130,18 @@ export default function OverlaySettingsPanel() {
     }
   };
 
+  const changeStartup = async (enabled: boolean) => {
+    setSavingStartup(true);
+    setNotice("");
+    try {
+      setStartup(await setOverlayGameStartup(enabled));
+    } catch {
+      setNotice(t("overlay.startup_error"));
+    } finally {
+      setSavingStartup(false);
+    }
+  };
+
   const zoneText = clientLog?.zone
     ? clientLog.zone +
       (clientLog.area_level ? ` (${t("overlay.area_level", { n: clientLog.area_level })})` : "") +
@@ -179,6 +195,22 @@ export default function OverlaySettingsPanel() {
               {t(running ? "overlay.quit" : "overlay.open")}
             </button>
           </div>
+          {startup?.available && (
+            <label className="flex cursor-pointer items-start justify-between gap-3 border-b border-[#3a1e20] pb-3">
+              <span>
+                <span className="block font-medium text-[#edc580]">{t("overlay.game_startup")}</span>
+                <span className="mt-1 block text-[11px] leading-relaxed text-[#b49c90]">{t("overlay.game_startup_hint")}</span>
+              </span>
+              <input
+                type="checkbox"
+                aria-label={t("overlay.game_startup")}
+                checked={startup.enabled}
+                disabled={savingStartup}
+                onChange={(e) => void changeStartup(e.target.checked)}
+                className="mt-0.5 accent-[#dfba78]"
+              />
+            </label>
+          )}
           <label className="flex cursor-pointer items-center justify-between gap-2">
             {t("overlay.on_demand")}
             <input

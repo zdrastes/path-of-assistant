@@ -11,6 +11,7 @@ CHECKS = {
     "backend/app/updater.py": ['GITHUB_REPO = "zdrastes/path-of-assistant"', '"sale_history."'],
     "backend/overlay_app.py": ["HOTKEY_APPRAISE", "VK_E", "HOTKEY_DISMISS", "set_show_mini_hud"],
     "backend/app/overlay_state.py": ["show_mini_hud"],
+    "backend/game_watcher.py": ["def watch(", "def set_enabled("],
     "backend/app/item_sale.py": ["calibrate(", "reconcile("],
     "backend/app/merchant_learning.py": ["def calibrate("],
     "backend/app/craft_plan.py": ["def craft_prompt", "craft_potential("],

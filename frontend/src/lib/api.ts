@@ -867,6 +867,7 @@ export interface OverlayStateResponse {
   latest_comparison_at: number;
   /** The native overlay window is open (it applies its own settings). */
   overlay_running: boolean;
+  game_startup?: { available: boolean; enabled: boolean };
   drawer_key: string;
 }
 
@@ -978,6 +979,16 @@ export async function undoOverlayLocalChanges(
 
 export async function clearOverlayComparison(): Promise<void> {
   await fetch(`${API_BASE}/api/overlay/clear-comparison`, { method: "POST" });
+}
+
+export async function setOverlayGameStartup(enabled: boolean): Promise<{ available: boolean; enabled: boolean }> {
+  const res = await fetch(`${API_BASE}/api/overlay/game-startup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw new Error("Could not change overlay startup");
+  return res.json();
 }
 
 export async function updateOverlayConfig(patch: {
