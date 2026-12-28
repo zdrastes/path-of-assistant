@@ -1301,7 +1301,7 @@ export default function OverlayHUD() {
 
       {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
       {drawerTab === "craft" && (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div data-craft-scroll className="min-h-0 flex-1 overflow-y-auto p-3">
           <CraftPanel plan={craftPlan} session={selectedSessionId || null} items={state?.build?.items}
             compared={comparisonRaw} build={loadedBuildForChat} />
         </div>

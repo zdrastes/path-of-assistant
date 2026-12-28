@@ -61,6 +61,7 @@ PROTECTED_DATA_PREFIXES = (
     "trade_price_state.",
     "sale_history.",
     "trade_data_cache.json",
+    "craft_weights.local.json",
     "update_pending.txt",
 )
 

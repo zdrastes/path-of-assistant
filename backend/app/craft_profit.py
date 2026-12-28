@@ -4,7 +4,7 @@ import math
 import statistics
 
 from app.craft_plan import CraftSpec
-from app.craft_base import _minimum, base_goals, base_quote, base_report, preview_odds
+from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
 from app.item_parser import looks_like_item_copy, parse_single_item
 from app.item_ratings import RANGE, _signature
@@ -41,7 +41,7 @@ def targets(item, level, space):
     pool = {}
     for mod in item["mods"]:
         side = {"Prefix": "prefixes", "Suffix": "suffixes"}.get(mod["type"])
-        if (not space.get(side) or not mod.get("group") or mod["group"] in used
+        if (mod.get("genesis_only") or not space.get(side) or not mod.get("group") or mod["group"] in used
                 or len(mod["lines"]) != 1 or not 0 < (mod.get("level") or 0) <= level):
             continue
         line = mod["lines"][0]
@@ -299,7 +299,9 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             preview = preview_odds(goals, odds, ru)
             if preview:
                 yield token(preview)
-            yield token(await base_report(await lookup, goals, price_check, ru, odds, bool(preview)))
+            card = {}
+            text = await base_report(await lookup, goals, price_check, ru, odds, bool(preview), card)
+            yield {**token(text), "craft_result": card or None}
             yield {"type": "done", "usage": {}}
             return
         advice = asyncio.create_task(ai_advice(item, parsed, value, space))
@@ -308,7 +310,11 @@ async def profit_plan(spec: CraftSpec, market_lookup):
         base, routes = await estimate_routes(item, parsed, space, sale, odds)
         local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes else ""
         plan = ((sale.get("market") or {}).get("plans") or {}).get("market")
-        yield token(report(base, routes, ru, odds, plan) + local)
+        rows = [dict(unit=r["unit"], cost=r["cost"], price=r["after"], count=r["count"],
+                     target=stat_label(r["key"], r["roll"], ru), chance=r.get("chance"), net=r["net"],
+                     **({"ev": r["ev"]} if "ev" in r else {})) for r in routes]
+        yield {**token(report(base, routes, ru, odds, plan) + local),
+               "craft_result": decision_card(sale, odds, rows, ru)}
         try:
             comment = await asyncio.wait_for(advice, timeout=12)
             if comment and comment.get("explanation"):

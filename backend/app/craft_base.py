@@ -4,12 +4,13 @@ import math
 from itertools import combinations
 
 from app.craft_odds import percent, priced_outcomes
+from app.item_text_table import load_reverse_table
 
 # Choose search filters, not prices. Every threshold must be a roll on this base at this ilvl.
 _PRIORITY = (
     "increased movement speed", "to level of all", "increased physical damage",
     "increased spell damage", "to maximum life", "increased attack speed", "to chaos resistance",
-    "increased cast speed", "critical damage bonus", "to all elemental resistances",
+    "to all elemental resistances", "increased cast speed", "critical damage bonus",
     "to maximum energy shield", "to strength", "to fire resistance", "to cold resistance",
     "to lightning resistance", "to maximum mana", "increased armour", "increased evasion rating",
     "increased rarity of items found", "increased damage", "critical hit chance",
@@ -38,8 +39,14 @@ def base_goals(pool, odds=None):
     return goals or (base_goals(pool) if odds else {})
 
 
-def _label(goals, keys):
-    return " / ".join(key.replace("#", f"{min(goals[key])[0]:g}") for key in keys)
+def stat_label(key, roll, ru):
+    line = key.replace("#", f"{roll:g}")
+    table = load_reverse_table("ru") if ru else None
+    return table.localize_stat(line) if table else line
+
+
+def _label(goals, keys, ru=False):
+    return " / ".join(stat_label(key, min(goals[key])[0], ru) for key in keys)
 
 
 def preview_odds(goals, odds, ru):
@@ -51,7 +58,7 @@ def preview_odds(goals, odds, ru):
     for key in goals:
         chance = odds.chance({key: goals[key]}, "transmute")
         if chance:
-            parts.append(f"- {_label(goals, [key])} · {percent(chance)}")
+            parts.append(f"- {_label(goals, [key], ru)} · {percent(chance)}")
     return "\n\n".join(parts[:2]) + "\n" + "\n".join(parts[2:]) + "\n\n"
 
 
@@ -97,7 +104,27 @@ def _peers(data, goals, rates, count):
     return options
 
 
-async def base_report(sale, goals, check, ru, odds=None, previewed=False):
+def decision_card(sale, odds, rows, ru):
+    market = sale.get("market") or {}
+    plan = (market.get("plans") or {}).get("market")
+    if market.get("reference_count") or market.get("error"):
+        plan = None
+    rates = (sale.get("_basis") or (None, {}))[1]
+    if plan and rates.get("regal"):
+        fx = {**rates, "exalted": 1}.get(plan["currency"])
+        if fx and plan["amount"] * fx < rates["regal"]:
+            plan = None
+    ranked = sorted(rows, key=lambda row: row.get("ev", -math.inf), reverse=True)
+    best = ranked[0] if ranked else {}
+    craft = bool(plan and odds and odds.complete and best.get("ev", 0) > 0)
+    wait = max([market.get("retry_after_seconds") or 0, *(r.get("retry") or 0 for r in rows)])
+    return dict(action="craft" if craft else "list" if plan else "hold",
+                price=f'{plan["amount"]:g} {plan["currency"]}' if plan else None,
+                evidence=odds.note(ru) if odds else None, complete=bool(odds and odds.complete),
+                routes=ranked, retry=wait)
+
+
+async def base_report(sale, goals, check, ru, odds=None, previewed=False, card=None):
     def tr(a, b):
         return a if ru else b
 
@@ -115,6 +142,7 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
     if odds and not all(odds.covers(k) for k in goals):
         odds = None
     stats = [{"text": key, "min": min(ranges)[0], "type": "explicit"} for key, ranges in goals.items()]
+    rows = []
 
     async def route(unit, rarity, count, name):
         data = {}
@@ -133,10 +161,14 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
             offers = [o for o in offers if probabilities[o[2]] and o[0] >= rates.get("regal", 0)]
         peers = max(offers, key=lambda o: o[0] * (probabilities[o[2]] if odds else 1), default=None)
         cost = rates.get(unit)
+        row = dict(unit=unit, cost=cost)
+        rows.append(row)
         text = f"**1 × {name}**"
         if cost:
             text += f" · ≈ {cost:.3g} ex"
         if not peers:
+            row["issue"] = data.get("error") or market.get("error") or ("rate" if not cost else "sample")
+            row["retry"] = data.get("retry_after_seconds") or 0
             line = tr("Магическая вещь, одно случайное свойство.", "Magic, one random affix.") if count == 1 else tr(
                 "Редкая вещь, четыре случайных свойства.", "Rare, four random affixes.")
             if (data.get("error") or market.get("error")) == "rate_limited":
@@ -148,14 +180,16 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
             if odds:
                 best = max(probabilities, key=lambda k: probabilities[k] or 0)
                 if probabilities[best]:
-                    line += f" {_label(goals, best)} · {percent(probabilities[best])}."
+                    row.update(target=_label(goals, best, ru), chance=probabilities[best])
+                    line += f" {row['target']} · {percent(probabilities[best])}."
             if base and cost:
                 minimum = _minimum(base, cost, rates)
                 why += tr(f" Для прибыли с одной попытки нужна продажа от {minimum}.",
                           f" Minimum profitable one-attempt sale is {minimum}.")
             return None, name, f"{text} · {line} {why}"
         price, n, keys = peers
-        goal = _label(goals, keys)
+        goal = _label(goals, keys, ru)
+        row.update(target=goal, price=price, count=n, chance=probabilities[keys] if odds else None)
         if odds:
             text += tr(f" · шанс цели {percent(probabilities[keys])}", f" · target chance {percent(probabilities[keys])}")
         text += tr(f" · цель от {goal}. При совпадении ≈ {price:.3g} ex по {n} объявлениям.",
@@ -163,9 +197,11 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
         if not base:
             return None, name, text
         net = price - base - cost
+        row["net"] = net
         if odds:
             hit, revenue = priced_outcomes(odds, goals, unit, offers)
             ev = revenue - base - cost
+            row.update(ev=ev, hit=hit)
             text += tr(f" При таком результате {net:+.3g} ex.", f" On this hit {net:+.3g} ex.")
             if len(offers) > 1:
                 text += tr(f" Шанс любого из оценённых исходов {percent(hit)}.",
@@ -186,6 +222,8 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
     if len(goals) >= 2:
         jobs.append(route("alch", "rare", 2, tr("Сфера алхимии", "Orb of Alchemy")))
     results = await asyncio.gather(*jobs)
+    if card is not None:
+        card.update(decision_card(sale, odds, rows, ru))
     results.sort(key=lambda r: r[0] if r[0] is not None else -math.inf, reverse=True)
     net, name, _ = results[0]
     if net is None:
@@ -206,7 +244,7 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
                      f"Best on hit — {name}, {net:+.3g} ex. Only if willing to risk the base.")
     start = (tr(f"Без крафта — {base_quote(base, plan)}.", f"As is — {base_quote(base, plan)}.") if base else
              tr("Надёжной цены базы нет.", "No reliable base quote."))
-    targets = " / ".join(_label(goals, [k]) for k in goals)
+    targets = " / ".join(_label(goals, [k], ru) for k in goals)
     if odds and not previewed:
         start += " " + odds.note(ru)
     extra = tr("Расчёт на новую базу и одну сферу. Промах и исход без цены дают 0 выручки. Удачный результат оценён по объявлениям. Продажа за 24 часа не гарантирована.",

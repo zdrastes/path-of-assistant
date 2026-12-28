@@ -281,10 +281,29 @@ export interface AttachedBuildElement {
   data: Record<string, unknown>;
 }
 
+export interface CraftResult {
+  action: "list" | "craft" | "hold";
+  price?: string | null;
+  evidence?: string | null;
+  complete: boolean;
+  retry: number;
+  routes: {
+    unit: "aug" | "regal" | "transmute" | "alch" | "exalted";
+    target?: string;
+    cost?: number | null;
+    chance?: number | null;
+    price?: number;
+    count?: number;
+    issue?: string;
+    net?: number;
+    ev?: number;
+  }[];
+}
+
 export type StreamEvent =
   | { type: "meta"; model: string; route_reason: string }
   | { type: "status"; tool: string; label: string }
-  | { type: "token"; text: string }
+  | { type: "token"; text: string; craft_result?: CraftResult | null }
   | { type: "citations"; sources: SourceCitation[] }
   | { type: "comparisons"; comparisons: ChatComparison[] }
   /** The assistant used the respec helper for this answer */

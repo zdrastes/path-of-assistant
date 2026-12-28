@@ -12,6 +12,40 @@ from pathlib import Path
 from app.item_ratings import RANGE, match_mods
 from app.tools.trade_price import _rolls
 
+LOCAL_WEIGHTS = Path(__file__).resolve().parents[1] / "data" / "craft_weights.local.json"
+
+
+@lru_cache(maxsize=1)
+def _supplement():
+    """Optional offline, non-commercial snapshot. Never fetch data during a craft."""
+    try:
+        data = json.loads(LOCAL_WEIGHTS.read_text(encoding="utf-8"))
+        if data.get("schema") != 1 or not isinstance(data["bases"], dict):
+            return {}, {}
+        classes = {}
+        for slug, rows in data["classes"].items():
+            groups = defaultdict(list)
+            for side, name, level, family, weight, estimate, values in rows:
+                if weight in (0, 1, None):
+                    continue
+                if (side not in ("p", "s") or not isinstance(family, str) or not family
+                        or type(weight) is not int or not 1 < weight < 10**7 or not isinstance(values, list)
+                        or type(estimate) is not bool or not isinstance(name, str) or type(level) is not int):
+                    return {}, {}
+                groups[side, name, level].append((family, weight, estimate, values))
+            classes[slug] = groups
+        return data["bases"], classes
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}, {}
+
+
+def _matching(rows, mod):
+    if len(rows) == 1:
+        return rows[0]
+    bounds = [[float(r[2]), float(r[3])] for line in mod["lines"] for r in RANGE.finditer(line)]
+    matches = [r for r in rows if bounds and r[3] == bounds]
+    return matches[0] if len(matches) == 1 else None
+
 
 @lru_cache(maxsize=1)
 def _tables():
@@ -53,10 +87,12 @@ class Pool:
     blocked: frozenset
     prefixes: int
     suffixes: int
+    supplemental: bool = False
+    estimates: int = 0
 
     @property
     def complete(self):
-        return not self.missing
+        return not self.missing and not self.estimates
 
     def covers(self, key):
         return key not in self.blocked and any(r[3] == key for r in self.rolls)
@@ -74,6 +110,12 @@ class Pool:
                        limit - self.prefixes, limit - self.suffixes)
 
     def note(self, ru):
+        if self.supplemental:
+            n = len(self.rolls)
+            note = f"PoE2DB + Craft of Exile · {n}/{n+self.missing}"
+            if self.estimates:
+                note += f" · {self.estimates} " + ("оценочных" if ru else "estimated")
+            return note
         if self.complete:
             return "PoE-Craft · " + ("веса для всех доступных тиров" if ru else "weights for all eligible tiers")
         n = len(self.rolls)
@@ -86,11 +128,16 @@ def craft_pool(item, parsed, value=None):
             or not parsed.get("item_level") or not item.get("mods")):
         return None
     base = item.get("base_name") or (item.get("name") if item.get("rarity") == "MAGIC" else parsed.get("base_type"))
+    bases, classes = _supplement()
+    extra = classes.get(bases.get(base)) if isinstance(bases.get(base), str) else None
     try:
-        candidates = _tables()[0].get(base, [])
-        if len(candidates) != 1:
-            return None
-        index = _index(*candidates[0])
+        if extra:
+            index = {k: v[0][:2] for k, v in extra.items() if len(v) == 1}
+        else:
+            candidates = _tables()[0].get(base, [])
+            if len(candidates) != 1:
+                return None
+            index = _index(*candidates[0])
     except (OSError, ValueError, KeyError, TypeError):
         return None
     active = (value or {}).get("mods") or []
@@ -110,13 +157,17 @@ def craft_pool(item, parsed, value=None):
         taken.update(groups)
         prefixes += int(side == "p")
 
-    rolls, blocked, missing = [], set(), 0
+    rolls, blocked, missing, estimates = [], set(), 0, 0
     for mod in item["mods"]:
+        if mod.get("genesis_only"):
+            continue
         level = mod.get("level") or 0
         if not 0 < level <= parsed["item_level"] or mod["type"] not in ("Prefix", "Suffix"):
             continue
         side = mod["type"][0].lower()
-        entry = index.get((side, mod.get("affix"), level))
+        lookup = (side, mod.get("affix"), level)
+        row = _matching(extra.get(lookup, []), mod) if extra else None
+        entry = row[:2] if row else index.get(lookup)
         key, low, high = _numeric(mod["lines"])
         if not entry:
             missing += 1
@@ -124,9 +175,11 @@ def craft_pool(item, parsed, value=None):
             continue
         group, weight = entry
         if group not in taken:
+            estimates += int(bool(row and row[2]))
             rolls.append((side, group, weight, key, low, high))
     if rolls:
-        return Pool(tuple(sorted(rolls)), missing, frozenset(blocked), prefixes, len(active) - prefixes)
+        return Pool(tuple(sorted(rolls)), missing, frozenset(blocked), prefixes, len(active) - prefixes,
+                    bool(extra), estimates)
     return None
 
 

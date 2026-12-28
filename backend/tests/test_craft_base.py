@@ -79,7 +79,10 @@ def test_alt_q_checks_both_routes_and_deducts_base_and_orb(monkeypatch):
     assert events[-1]["type"] == "done"
     text = "".join(e.get("text", "") for e in events)
     assert "Сфера алхимии, +3.5 ex" in text and "+0.75 ex" in text and "41.7%" in text
-    assert "35%" not in text and "25% increased movement speed" in text
+    assert "35%" not in text and "25%" in text
+    assert any(s["text"] == "#% increased movement speed" and s["min"] == 25 for s in calls[0]["stats"])
+    card = events[-2]["craft_result"]
+    assert card["action"] == "list" and card["price"] == "2 regal"  # No verified weights.
     assert {s["rarity"]: s["min_matches"] for s in calls} == {"magic": 1, "rare": 2}
     assert all(s["min_item_level"] == 75 and s["league"] == "Test" and not s["corrupted"] for s in calls)
 

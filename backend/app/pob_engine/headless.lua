@@ -497,7 +497,16 @@ local function rollableMods(item)
 		if (mod.type == "Prefix" or mod.type == "Suffix") and item:GetModSpawnWeight(mod) > 0 then
 			local lines = { }
 			for _, line in ipairs(mod) do lines[#lines + 1] = line end
-			mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level, group = mod.group, lines = lines }
+			-- PoB allows editing special Genesis Tree affixes on jewellery. These
+			-- cannot be rolled by an ordinary orb, but still matter for appraisal.
+			local special
+			for _, key in ipairs(mod.weightKey or {}) do
+				if item.base.tags[key] then
+					if key:match("^genesis_tree_") then special = true end
+					break
+				end
+			end
+			mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level, group = mod.group, lines = lines, genesis_only = special }
 		end
 	end
 	return mods

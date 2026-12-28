@@ -111,7 +111,10 @@ def test_profit_verdict_uses_failed_bases_and_never_endorses_incomplete_data(pri
     async def check(spec):
         return {"league": "test", "observations": [{"currency": "exalted", "amount": price,
                 "explicit_lines": 1, "rolls": {"A": 1}}] * 4}
-    text = asyncio.run(base_report(sale, goal("A"), check, True, pool))
+    card = {}
+    text = asyncio.run(base_report(sale, goal("A"), check, True, pool, card=card))
+    assert card["action"] == ("craft" if price == 50 and not missing else "list")
+    assert card["routes"][0]["ev"] == pytest.approx(price * .1 - 1.25)
     assert verdict in text and "шанс цели 10%" in text
     assert ("-0.45 ex" if price == 8 else "+3.75 ex") in text
 

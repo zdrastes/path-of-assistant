@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Hammer, Loader2, Pencil, Square, X } from "lucide-react";
-import { streamChat, type CraftSpec, type MobalyticsItem } from "@/lib/api";
+import { streamChat, type CraftResult, type CraftSpec, type MobalyticsItem } from "@/lib/api";
+import CraftDecision from "./CraftDecision";
 import { useI18n } from "@/lib/i18n";
 import MarkdownRenderer from "./MarkdownRenderer";
 
@@ -13,6 +14,7 @@ export function useCraftPlan(profile: string) {
   const { lang } = useI18n();
   const [form, setForm] = useState(blank);
   const [answer, setAnswer] = useState("");
+  const [result, setResult] = useState<(CraftResult & { retryAt: number }) | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(true);
@@ -23,6 +25,7 @@ export function useCraftPlan(profile: string) {
 
   useEffect(() => {
     setForm(blank);
+    setResult(null);
     setAnswer("");
     setError("");
     setBusy(false);
@@ -49,6 +52,7 @@ export function useCraftPlan(profile: string) {
     setDetailed(full);
     setCached(false);
     setBusy(true);
+    setResult(null);
     setAnswer("");
     setError("");
     setEditing(false);
@@ -64,6 +68,9 @@ export function useCraftPlan(profile: string) {
         if (event.type === "meta" && event.route_reason === "craft_cache") {
           setCached(true);
         } else if (event.type === "token") {
+          if (profit && event.craft_result) {
+            setResult({ ...event.craft_result, retryAt: Date.now() + event.craft_result.retry * 1000 });
+          }
           text += event.text;
           setAnswer(text);
         } else if (event.type === "error") {
@@ -92,7 +99,7 @@ export function useCraftPlan(profile: string) {
     setError(ru ? "Расчёт остановлен. План неполный." : "Stopped. This plan is incomplete.");
   }
 
-  return { form, setForm, ready, busy, answer, error, editing, setEditing, detailed, cached, generate, stop, forSale };
+  return { form, setForm, ready, busy, answer, result, error, editing, setEditing, detailed, cached, generate, stop, forSale };
 }
 
 function itemDescription(item: MobalyticsItem) {
@@ -196,16 +203,20 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
           <p className="mt-2 line-clamp-3 break-words text-[#dbc2a6]">{[form.goal || (improve ? (ru ? "Улучшить вещь" : "Improve item") : (ru ? "По образцу" : "Match example")), form.budget].filter(Boolean).join(" · ")}</p>
         )}
       </div>
-      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{profit ? (ru ? "Проверяю аналоги, курсы и доступные свойства…" : "Checking listings, rates and possible rolls…") : plan.detailed
+      {!editing && busy && !plan.result && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{profit ? (ru ? "Проверяю аналоги, курсы и доступные свойства…" : "Checking listings, rates and possible rolls…") : plan.detailed
         ? (ru ? "ИИ проверяет механику и источники…" : "Checking mechanics and sources…")
         : (ru ? "ИИ составляет быстрый план…" : "Preparing quick plan…")}</div>}
       {!editing && plan.cached && <p className="text-[11px] text-[#c5aa91]">{ru ? "План из памяти · не старше 10 минут" : "Cached plan · up to 10 minutes old"}</p>}
       {!editing && error && <p role="alert" className="break-words text-rose-300">{error}</p>}
-      {!editing && answer && <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>}
+      {!editing && answer && (profit && plan.result ? (
+        <CraftDecision result={plan.result} ru={ru} busy={busy} onRetry={() => plan.forSale(form.item)}>
+          <MarkdownRenderer content={answer} />
+        </CraftDecision>
+      ) : <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>)}
       {!editing && !busy && !plan.detailed && !profit && <button type="button" className={small + " py-2"} onClick={() => void plan.generate(session, build, true)}>
         {ru ? "Подробная проверка" : "Detailed check"}
       </button>}
-      <p className="text-[11px] leading-relaxed text-[#b49c90]">{ru ? "ИИ может ошибиться. Перед тратой валюты сверьте эффект с описанием в игре." : "AI can make mistakes. Check in-game effects before spending currency."}</p>
+      {(!profit || !plan.result) && <p className="text-[11px] leading-relaxed text-[#b49c90]">{ru ? "ИИ может ошибиться. Перед тратой валюты сверьте эффект с описанием в игре." : "AI can make mistakes. Check in-game effects before spending currency."}</p>}
     </section>
   );
 }
