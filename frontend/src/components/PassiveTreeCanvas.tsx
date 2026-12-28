@@ -37,6 +37,7 @@ interface PassiveTreeCanvasProps {
   characterClass: string;
   ascendancy: string;
   selectedIds: string[];
+  guideIds?: string[];
   onSelectElement: (el: AttachedBuildElement) => void;
   layoutData?: TreeLayoutData | null;
   highlightedNode?: PassiveNodeHighlight | null;
@@ -53,6 +54,7 @@ export default function PassiveTreeCanvas({
   characterClass,
   ascendancy,
   selectedIds,
+  guideIds,
   onSelectElement,
   layoutData,
   highlightedNode,
@@ -98,6 +100,7 @@ export default function PassiveTreeCanvas({
   });
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const guideSet = useMemo(() => new Set(guideIds), [guideIds]);
 
   const { nodeMap, adj } = useMemo(() => {
     const map = new Map<string, TreeLayoutNode>();
@@ -340,6 +343,12 @@ export default function PassiveTreeCanvas({
         ctx.lineWidth = 1.2;
         ctx.strokeStyle = pathColors.fill;
         ctx.stroke();
+      } else if (planNodes.size === 0 && guideSet.has(n.id)) {
+        ctx.fillStyle = "#12313a";
+        ctx.fill();
+        ctx.lineWidth = 1.7;
+        ctx.strokeStyle = "#67e8f9";
+        ctx.stroke();
       } else if (n.t === "keystone") {
         ctx.fillStyle = "#4d3519";
         ctx.fill();
@@ -473,7 +482,7 @@ export default function PassiveTreeCanvas({
       }
       ctx.restore();
     }
-  }, [layout, nodeMap, selectedSet, setOfNode, activeWeaponSet, planNodes, highlightedNode, previewPath, previewPathSet]);
+  }, [layout, nodeMap, selectedSet, guideSet, setOfNode, activeWeaponSet, planNodes, highlightedNode, previewPath, previewPathSet]);
 
   const stopCameraAnimation = useCallback(() => {
     if (camAnimRef.current != null) {

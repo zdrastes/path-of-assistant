@@ -7,6 +7,7 @@ Reading guide files was contributed by homiz400-tech (pull request 14).
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import io
 import json
@@ -16,7 +17,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from app.item_compare import SLOT_LABELS
+from app.passive_tree import get_passive_tree
 from app.pob_engine import find_pob2_install
+from app.pob_parser import _resolve_raw_code, decode_pob_xml, parse_pob_xml
 
 MAX_UPLOAD_BYTES = 5_000_000
 _MAX_FILE_BYTES = 2_000_000
@@ -112,6 +115,8 @@ def _parse_skills(raw_skills: Any) -> list[dict[str, Any]]:
     skills = []
     for raw in (raw_skills if isinstance(raw_skills, list) else [])[:_MAX_SKILLS]:
         raw = raw if isinstance(raw, dict) else {"id": raw}
+        if not isinstance(raw.get("id"), str):
+            continue
         name = _gem_name(raw.get("id"))
         if not name:
             continue
@@ -121,9 +126,29 @@ def _parse_skills(raw_skills: Any) -> list[dict[str, Any]]:
     return skills
 
 
+def _passive_targets(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, list) or not raw:
+        return {}
+    tree = get_passive_tree()
+    by_name = {node["stringId"]: nid for nid, node in tree.nodes.items() if node.get("stringId")}
+    targets, unresolved = {}, set()
+    for entry in raw[:500]:
+        key = entry.get("id") if isinstance(entry, dict) else entry
+        if type(key) not in (str, int) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", str(key)):
+            continue
+        nid = tree.canonical_id(by_name.get(str(key), str(key)))
+        node = tree.nodes.get(nid)
+        if not node:
+            unresolved.add(str(key))
+            continue
+        targets[nid] = node["name"] if node.get("isKeystone") or node.get("isNotable") else ""
+    return {"targets": targets, "unresolved": len(unresolved)}
+
+
 def _parse_stage(data: dict[str, Any], filename: str) -> dict[str, Any]:
     slots: dict[str, list[dict[str, Any]]] = {}
-    for raw in data.get("inventory_slots") or []:
+    inventory = data.get("inventory_slots")
+    for raw in inventory if isinstance(inventory, list) else []:
         if not isinstance(raw, dict):
             continue
         options = _SLOTS.get(re.sub(r"[^a-z0-9]", "", str(raw.get("inventory_id") or "").lower()))
@@ -140,11 +165,13 @@ def _parse_stage(data: dict[str, Any], filename: str) -> dict[str, Any]:
             e["levels"][0] <= levels[1] and levels[0] <= e["levels"][1] for e in slots.get(s, [])
         ))
         slots.setdefault(next(free, options[0]), []).append(entry)
+    name = str(data.get("name") or "").strip()
     return {
-        "name": str(data.get("name") or "").strip() or PurePosixPath(filename).stem,
+        "name": name if name and name != "Unnamed Build" else PurePosixPath(filename).stem,
         "description": " ".join(_plain(data.get("description")).split())[:2000],
         "slots": slots,
         "skills": _parse_skills(data.get("skills")),
+        **_passive_targets(data.get("passives")),
     }
 
 
@@ -172,7 +199,7 @@ def _load_json(raw: bytes, filename: str) -> dict[str, Any] | None:
         data = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"{filename} is not a readable .build file.") from exc
-    return data if isinstance(data, dict) and isinstance(data.get("inventory_slots"), list) else None
+    return data if isinstance(data, dict) else None
 
 
 def parse_guide(filename: str, content: bytes) -> dict[str, Any]:
@@ -203,14 +230,44 @@ def parse_guide(filename: str, content: bytes) -> dict[str, Any]:
         stages.sort(key=lambda s: _stage_levels(s) or (0, 0))
     else:
         stages.sort(key=_stage_order)
-    stages = [s for s in stages if s["slots"]]
+    stages = [s for s in stages if s["slots"] or s["skills"] or s.get("targets")]
     if not stages:
-        raise ValueError("This file has no item advice in it. Choose a .build file, or the .zip Mobalytics exports.")
+        raise ValueError("No readable equipment, skills or passive nodes in this guide.")
     return {
         "name": stages[0]["name"] if len(stages) == 1 else PurePosixPath(filename).stem,
         "stages": stages,
         "stage": 0,
     }
+
+
+def _pob_guide(raw: str) -> dict[str, Any]:
+    """Keep only active goals. No character import, snapshots, icon requests or CLI calls."""
+    xml = decode_pob_xml(raw)
+    if not re.match(r"^\ufeff?\s*(?:<\?xml[^?]*\?>\s*)?<PathOfBuilding2?\b", xml) or "<!DOCTYPE" in xml:
+        raise ValueError("Expected a Path of Building 2 export.")
+    build = parse_pob_xml(xml)
+    variant = build["variants"][0]
+    slots = {}
+    for item in variant["items"] + variant["swap_items"]:
+        slots[item["slot"]] = [{
+            "levels": [0, 100], "base": item["base_type"][:160],
+            "unique": item["name"][:160] if item["is_unique"] else "",
+            "wants": [_line(m, 240) for m in item["modifiers"][:32]], "notes": [],
+        }]
+    skills = [{"name": _line(s["name"]), "levels": [0, 100],
+               "supports": [_line(g["name"]) for g in s["supports"][:10]]}
+              for s in variant["skills"][:_MAX_SKILLS]]
+    targets = _passive_targets(variant["passives"]["selected_ids"])
+    if not (slots or skills or targets.get("targets")):
+        raise ValueError("No equipment, skills or passive nodes in the export.")
+    name = _line(build["title"])
+    stage = {"name": name, "description": "", "skills": skills, "slots": slots, **targets}
+    return {"name": name, "stages": [stage], "stage": 0}
+
+
+async def parse_pob_guide(code: str) -> dict[str, Any]:
+    raw, _ = await _resolve_raw_code(code.strip())
+    return await asyncio.to_thread(_pob_guide, raw)
 
 
 def suggest_stage(guide: dict[str, Any], level: int) -> int:
@@ -373,8 +430,13 @@ def guide_view(guide: dict[str, Any], build: dict[str, Any] | None, variant: int
             "wants": [{"text": w, "have": check_want(w, lines) if item else "no"} for w in entry["wants"]],
             "notes": entry["notes"],
         }
+    allocated = set(map(str, (equipped.get("passives") or {}).get("selected_ids") or []))
+    targets = stage.get("targets") or {}
+    missing = [nid for nid in targets if nid not in allocated]
     return {
         "name": guide["name"], "stages": [s["name"] for s in guide["stages"]], "stage": guide.get("stage") or 0,
+        "passives": {"total": len(targets), "missing": missing, "unresolved": stage.get("unresolved", 0),
+                     "missing_names": [targets[nid] for nid in missing if targets[nid]]},
         "description": stage["description"], "slots": slots,
         # Guides saved before skills were read have none
         "skills": _check_skills(stage.get("skills") or [], equipped.get("skills") or [], build_level(build)),
@@ -392,7 +454,7 @@ def format_guide_context(guide: dict[str, Any] | None, build: dict[str, Any] | N
     if not guide:
         return ""
     # The chat page sends the open variant's items and skills on the build itself
-    if build and not build.get("variants") and (build.get("items") or build.get("skills")):
+    if build and not build.get("variants") and (build.get("items") or build.get("skills") or build.get("passives")):
         build = {**build, "variants": [build]}
     view = guide_view(guide, build)
     compared = any(v.get("items") or v.get("skills") for v in (build or {}).get("variants") or [])
@@ -435,10 +497,15 @@ def format_guide_context(guide: dict[str, Any] | None, build: dict[str, Any] | N
         for s in view["skills"]
     ]
     # Most useful first: what does not fit is dropped from the end
-    if gear:
-        lines += ["- **Wanted gear, most important stat first:**", *gear]
+    tree = view["passives"]
+    if tree["total"]:
+        lines.append(f"- Passive targets: {tree['total']} nodes, {len(tree['missing'])} not allocated. "
+                     "Notables/keystones still needed: " + ", ".join(tree["missing_names"][:24]))
+        lines.append("- Target nodes not allocated (IDs, not path order): " + ", ".join(tree["missing"][:160]))
     if skills:
         lines += ["- **Wanted skills and supports:**", *skills]
+    if gear:
+        lines += ["- **Wanted gear:**", *gear]
     if view["description"]:
         lines.append(f"- **About this stage:** {_line(view['description'], 600)}")
     if notes:

@@ -34,6 +34,7 @@ from app.build_guide import (
     format_guide_context,
     guide_view,
     parse_guide,
+    parse_pob_guide,
     suggest_stage,
 )
 from app.cache import cache
@@ -285,6 +286,11 @@ class GuideUploadRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=100)
     filename: str = Field(..., min_length=1, max_length=255)
     content_base64: str = Field(..., min_length=1, max_length=MAX_UPLOAD_BYTES * 4 // 3 + 8)
+
+
+class GuidePoBRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=100)
+    code_or_url: str = Field(..., min_length=1, max_length=150000)
 
 
 class GuideStageRequest(BaseModel):
@@ -701,6 +707,18 @@ async def upload_build_guide_endpoint(req: GuideUploadRequest):
     guide["stage"] = suggest_stage(guide, build_level(session.get("loaded_build")))
     session_store.set_guide(session, guide)
     return {"guide": guide_view(guide, session.get("loaded_build"))}
+
+
+@app.post("/api/build-guide/pob")
+async def pob_build_guide_endpoint(req: GuidePoBRequest):
+    session = _guide_session(req.session_id)
+    try:
+        guide = await parse_pob_guide(req.code_or_url)
+    except (ValueError, OverflowError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid or empty PoB2 guide.") from exc
+    result = guide_view(guide, session.get("loaded_build"))
+    session_store.set_guide(session, guide)
+    return {"guide": result}
 
 
 @app.post("/api/build-guide/stage")

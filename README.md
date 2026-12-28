@@ -6,6 +6,8 @@
 
 **Fork with Alt+E appraisals, Alt+Q resale crafting, 24-hour sale forecasts and optional [merchant sync](docs/merchant-sales-ru.md).**
 
+Under **Equipment → Add guide**, paste a PoB2 export or a pobb.in link to compare your character with the active equipment, skills and passive tree in the export. Missing tree nodes appear in cyan. A game `.build` guide can contain just skills or passives. Matching its named passive IDs requires a compatible local PoB2 tree. Adding a guide keeps the character and chat intact.
+
 Hover an item in PoE 2 and press **Alt+Q** for a read-only comparison of selling as is versus adding one random modifier. The planner ranks supported outcomes by potential gain after material cost. Asking prices and break-even thresholds cannot predict the roll or guarantee a sale. No currency is spent.
 
 Use [releases from zdrastes](https://github.com/zdrastes/path-of-assistant/releases) for this edition. See [how upstream releases are integrated](docs/fork-updates-ru.md).

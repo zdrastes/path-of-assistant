@@ -344,6 +344,7 @@ def normalize_tree(raw: dict[str, Any], version: str) -> dict[str, Any]:
         nx, ny = _compute_xy(n)
         nodes[node_id] = {
             "id": node_id,
+            "stringId": n.get("stringId"),
             "name": name,
             "stats": stats,
             "x": nx,

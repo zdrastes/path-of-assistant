@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import zipfile
+import zlib
 
 import pytest
 from fastapi.testclient import TestClient
@@ -199,6 +200,53 @@ def test_skills_are_named_and_compared(monkeypatch, tmp_path):
     assert (tornado["name"], tornado["have"], tornado["from_level"]) == ("Tornado Shot", "no", 41)
     del guide["stages"][0]["skills"]  # saved by an older version
     assert guide_view(guide, build)["skills"] == []
+
+
+def test_planner_with_skills_and_passives_but_no_inventory(monkeypatch):
+    class Tree:
+        nodes = {"123": {"stringId": "test1", "name": "First", "isNotable": True}}
+
+        def canonical_id(self, nid):
+            return nid
+
+    monkeypatch.setattr(guide_mod, "get_passive_tree", Tree)
+    monkeypatch.setattr(guide_mod, "find_pob2_install", lambda: None)
+    data = {"name": "Unnamed Build", "passives": [{"id":"test1"}, {"id":"unknown"}],
+            "skills": [{"id":"SkillGemEarthshatter", "support_skills":[{"id":"SupportGemTestTwo"}]}]}
+    guide = parse_guide("Warrior.build", json.dumps(data).encode())
+    view = guide_view(guide, None)
+    assert view["name"] == "Warrior" and view["slots"] == {}
+    assert view["skills"][0]["supports"][0]["name"] == "Test II"
+    assert view["passives"] == {"total": 1, "missing": ["123"], "missing_names": ["First"], "unresolved": 1}
+    assert "First" in guide_mod.format_guide_context(guide)
+    assert guide_view(guide, {"variants":[{"passives":{"selected_ids":[123]}}]})["passives"]["missing"] == []
+
+
+def test_pob_guide_uses_active_sets_keeps_character_and_previous_guide(monkeypatch, tmp_path):
+    store = SessionStore(tmp_path / "guide.db")
+    monkeypatch.setattr(main_mod, "session_store", store)
+    client = TestClient(main_mod.app)
+    build = {"level":"12", "variants":[{"skills":[{"name":"Spark"}]}]}
+    sid = store.create_session(env_key="pob2://local", loaded_build=build)["id"]
+    xml = b'<?xml version="1.0"?>\n<PathOfBuilding2><Build className="Witch" level="80"/>' \
+          b'<Items activeItemSet="2"><Item id="1">\nRarity: RARE\nTest\nRuby Ring\nImplicits: 0\n+45 to maximum Life\n</Item>' \
+          b'<ItemSet id="1"/><ItemSet id="2"><Slot name="Ring 1" itemId="1"/></ItemSet></Items>' \
+          b'<Skills><Skill><Gem nameSpec="Spark"/><Gem nameSpec="Arcane Tempo"/></Skill></Skills>' \
+          b'<Tree><Spec nodes="4"/></Tree></PathOfBuilding2>'
+    code = base64.urlsafe_b64encode(zlib.compress(xml)).decode().rstrip("=")
+
+    def send(text):
+        return client.post("/api/build-guide/pob", json={"session_id":sid, "code_or_url":text})
+
+    view = send(code).json()["guide"]
+    assert view["slots"]["leftRing"]["base"] == "Ruby Ring"
+    assert view["skills"][0]["have"] == "yes" and view["skills"][0]["supports"][0]["have"] == "no"
+    assert view["passives"]["missing"] == ["4"]
+    for bad in ["broken", "https://example.com/abc", "<PathOfBuilding2></PathOfBuilding2>"]:
+        assert send(bad).status_code == 400
+    assert client.get("/api/build-guide", params={"session_id":sid}).json()["guide"] == view
+    assert store.get_session(sid, include_build=True)["loaded_build"] == build
+    assert len(store.list_sessions()) == 1
 
 
 def test_guide_context_names_what_is_missing():

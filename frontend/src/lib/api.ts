@@ -1277,6 +1277,7 @@ export interface BuildGuide {
   description: string;
   slots: Record<string, GuideSlot>;
   skills: GuideSkill[];
+  passives?: {total: number; missing: string[]; missing_names: string[]; unresolved: number};
 }
 
 async function guideRequest(query: string, init?: RequestInit): Promise<BuildGuide | null> {
@@ -1314,6 +1315,10 @@ export async function uploadBuildGuide(sessionId: string, file: File) {
     filename: file.name,
     content_base64: dataUrl.slice(dataUrl.indexOf(",") + 1),
   });
+}
+
+export function uploadPoBGuide(sessionId: string, code: string) {
+  return postGuide("/pob", { session_id: sessionId, code_or_url: code.trim() });
 }
 
 export function setBuildGuideStage(sessionId: string, stage: number) {

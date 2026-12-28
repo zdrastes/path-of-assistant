@@ -64,6 +64,7 @@ import {
   getOverlayState,
   getSession,
   importPoB2Build,
+  getBuildGuide,
   launchInGameOverlay,
   listSessions,
   parseMobalyticsBuild,
@@ -1367,6 +1368,17 @@ export default function ChatInterface() {
   );
 
   const selectedPassiveIds = activeVariant?.passives?.selected_ids ?? NO_PASSIVES;
+  const [guideNodes, setGuideNodes] = useState<string[]>([]);
+  useEffect(() => {
+    let current = true;
+    setGuideNodes([]);
+    if (activeSessionId && workspaceTab === "tree") {
+      getBuildGuide(activeSessionId, activeVariantIdx)
+        .then(guide => { if (current) setGuideNodes(guide?.passives?.missing ?? []); })
+        .catch(() => {});
+    }
+    return () => { current = false; };
+  }, [activeSessionId, activeVariantIdx, workspaceTab, selectedPassiveIds]);
   const allocatedNodeIdSet = useMemo(
     () => new Set(selectedPassiveIds),
     [selectedPassiveIds]
@@ -1785,8 +1797,15 @@ export default function ChatInterface() {
                   activeWeaponSet={activeVariant?.passives?.active_weapon_set || 1}
                   stale={planIsStale}
                 />
+                {guideNodes.length > 0 && !passivePlan && (
+                  <div className="flex items-center gap-2 text-xs text-[#67e8f9]">
+                    <span className="h-2.5 w-2.5 rounded-full border-2 border-current" />
+                    {lang === "ru" ? "Ещё не взяты по гайду" : "Unallocated guide nodes"} · {guideNodes.length}
+                  </div>
+                )}
                 <PassiveTreeCanvas
                   key={treeKey}
+                  guideIds={guideNodes}
                   characterClass={treeClass}
                   ascendancy={treeAscendancy}
                   selectedIds={selectedPassiveIds}

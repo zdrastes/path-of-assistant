@@ -21,6 +21,7 @@ import {
   setSquireItem,
   setSquireSkills,
   uploadBuildGuide,
+  uploadPoBGuide,
 } from "@/lib/api";
 import ItemAdvicePopover from "./ItemAdvicePopover";
 import ItemHoverCard, { RuneSocketPip, ratingColors, splitMods } from "./ItemHoverCard";
@@ -202,7 +203,8 @@ export default function EquipmentPaperdoll({
   variantIdx,
   onSelectElement,
 }: EquipmentPaperdollProps) {
-  const { t, ts } = useI18n();
+  const { t, ts, lang } = useI18n();
+  const tr = (ru: string, en: string) => lang === "ru" ? ru : en;
   const [hovered, setHoveredItem] = useState<MobalyticsItem | null>(null);
   const [hoveredBox, setHoveredBox] = useState<DOMRect | null>(null);
   const [ratings, setRatings] = useState(NO_RATINGS);
@@ -214,6 +216,11 @@ export default function EquipmentPaperdoll({
   const prevSessionIdRef = useRef<string | null>(null);
   const [guide, setGuide] = useState<BuildGuide | null>(null);
   const [guideBusy, setGuideBusy] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideError, setGuideError] = useState<string | null>(null);
+  const [guideCode, setGuideCode] = useState("");
+  const guideRequest = useRef(0);
+  const savingGuide = useRef(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   // The weapon set the player picked; until then the one PoB2 uses, or the first with weapons
   const [pickedSet, setPickedSet] = useState<number | null>(null);
@@ -248,10 +255,19 @@ export default function EquipmentPaperdoll({
   }, []);
 
   useEffect(() => {
+    setGuide(null);
+    guideRequest.current++;
+    savingGuide.current = false;
+    setGuideOpen(false);
+    setGuideCode("");
+    setGuideBusy(false);
+    setGuideError(null);
+  }, [sessionId, variantIdx]);
+
+  useEffect(() => {
     let current = true;
     setAdvised(null);
     setPickedSet(null);
-    setGuide(null);
     setSelectedSquire(null);
     setSquirePasteSlot(null);
     setSquireRawText("");
@@ -262,8 +278,9 @@ export default function EquipmentPaperdoll({
       applySquireState({});
     }
     if (sessionId) {
-      getBuildGuide(sessionId, variantIdx)
-        .then((found) => current && setGuide(found))
+      const request = guideRequest.current;
+      if (!savingGuide.current) getBuildGuide(sessionId, variantIdx)
+        .then((found) => current && request === guideRequest.current && setGuide(found))
         .catch(() => {});
       getSquireGear(sessionId)
         .then((state) => {
@@ -368,15 +385,27 @@ export default function EquipmentPaperdoll({
 
   const changeGuide = async (change: (sid: string) => Promise<BuildGuide | null>) => {
     if (!sessionId || guideBusy) return;
+    const request = ++guideRequest.current;
+    savingGuide.current = true;
     setGuideBusy(true);
-    setRatingError(null);
+    setGuideError(null);
     try {
       const changed = await change(sessionId);
-      setGuide(changed && variantIdx > 0 ? await getBuildGuide(sessionId, variantIdx) : changed);
+      const next = changed && variantIdx > 0 ? await getBuildGuide(sessionId, variantIdx) : changed;
+      if (request !== guideRequest.current) return;
+      setGuide(next);
+      setGuideOpen(false);
+      setGuideCode("");
     } catch (err) {
-      setRatingError(errorText("err.guide", err));
+      if (request !== guideRequest.current) return;
+      const invalid = err instanceof Error && err.message === "Invalid or empty PoB2 guide.";
+      setGuideError(invalid ? tr("Проверьте код или ссылку PoB2. Нужен экспорт с предметами, умениями или деревом.",
+        "Check the PoB2 code or link. Include gear, skills or a passive tree.") : errorText("err.guide", err));
     } finally {
-      setGuideBusy(false);
+      if (request === guideRequest.current) {
+        savingGuide.current = false;
+        setGuideBusy(false);
+      }
     }
   };
 
@@ -509,7 +538,7 @@ export default function EquipmentPaperdoll({
             if (file) void changeGuide((sid) => uploadBuildGuide(sid, file));
           }}
         />
-        {guide ? (
+        {guide && (
           <span className="inline-flex max-w-full items-center gap-1.5 rounded border border-[#33241a] px-2 py-1 text-[11px]">
             <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#dfba78]" />
             {guide.stages.length > 1 ? (
@@ -546,18 +575,18 @@ export default function EquipmentPaperdoll({
               <X className="h-3.5 w-3.5" />
             </button>
           </span>
-        ) : (
+        )}
           <button
             type="button"
-            onClick={() => fileRef.current?.click()}
+            aria-expanded={guideOpen}
+            onClick={() => {setGuideOpen(!guideOpen); setGuideError(null);}}
             disabled={guideBusy || !sessionId}
             className="inline-flex items-center gap-1 rounded border border-[#5c4527] bg-[#18110a] px-2 py-0.5 text-[11px] font-medium text-[#dfba78] transition hover:border-[#dfba78] disabled:opacity-50"
-            title={t("equip.add_guide_tip")}
+            title="PoB2 · pobb.in · .build · .zip"
           >
             {guideBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <BookOpen className="h-3 w-3" />}
-            {t("equip.add_guide")}
+            {guide ? tr("Заменить гайд", "Replace guide") : t("equip.add_guide")}
           </button>
-        )}
         </>
         ) : (
         <>
@@ -585,6 +614,37 @@ export default function EquipmentPaperdoll({
         </>
         )}
       </div>
+      {view === "character" && guideOpen && (
+        <section className="mx-auto mb-3 w-full max-w-xl rounded-lg border border-[#594026] bg-[#170e0b] p-3 text-left text-xs">
+          <label htmlFor="guide-code" className="font-semibold text-[#f4d18a]">{tr("Код или ссылка PoB2", "PoB2 code or link")}</label>
+          <p className="my-1.5 text-[#c2ada0]">{tr("Гайд задаёт цель для сравнения. Ваш персонаж и его экипировка останутся без изменений.", "Compare your character with a target build. Your equipment stays unchanged.")}</p>
+          <textarea id="guide-code" value={guideCode} rows={3} maxLength={150000} spellCheck={false}
+            disabled={guideBusy} placeholder={tr("Вставьте код экспорта PoB2 или https://pobb.in/…", "Paste a PoB2 export or https://pobb.in/…")}
+            onChange={e => setGuideCode(e.target.value)}
+            className="w-full resize-y break-all rounded border border-[#533a29] bg-[#0b080c] px-2 py-1.5 font-mono text-[#eee1d4] outline-none focus:border-[#dfba78]" />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={guideBusy || !guideCode.trim()} onClick={() => void changeGuide(sid => uploadPoBGuide(sid,guideCode))}
+              className="rounded border border-[#96682f] bg-[#432910] px-3 py-1.5 font-medium text-[#ffdb94] hover:bg-[#513417] disabled:opacity-50">
+              {tr("Создать гайд из PoB", "Use PoB as guide")}
+            </button>
+            <button type="button" disabled={guideBusy} onClick={() => fileRef.current?.click()}
+              className="rounded border border-[#594026] px-3 py-1.5 text-[#dfba78] hover:border-[#dfba78]">
+              {tr("Файл .build или .zip", "File .build or .zip")}
+            </button>
+          </div>
+        </section>
+      )}
+      {view === "character" && guide && !guideOpen && (
+        <div className="mb-2 text-center text-xs text-[#c2ada0]">
+          {Object.keys(guide.slots).length ? tr("Слотов", "Slots") + " " + Object.keys(guide.slots).length : tr("В гайде нет экипировки", "No gear in guide")}
+          {" · "}{tr("Умений", "Skills")} {guide.skills.length}
+          {!!guide.passives?.total && <>{" · "}{tr("Узлы гайда", "Guide nodes")} {guide.passives.total - guide.passives.missing.length}/{guide.passives.total}</>}
+          {!!guide.passives?.unresolved && <>{" · "}{tr("Не распознано узлов", "Unresolved nodes")} {guide.passives.unresolved}</>}
+        </div>
+      )}
+      {view === "character" && guideError && (
+        <div role="alert" className="mb-2 max-w-xl rounded border border-[#8f2929]/60 bg-[#240d0f] px-3 py-1 text-xs text-[#f2a7a7]">{guideError}</div>
+      )}
       {(view === "character" ? ratingError : squirePasteSlot === null ? squireError : null) && (
         <div className="mb-2 max-w-xl rounded border border-[#8f2929]/60 bg-[#240d0f] px-3 py-1 text-xs text-[#f2a7a7]">
           {view === "character" ? ratingError : squireError}
