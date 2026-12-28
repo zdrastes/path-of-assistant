@@ -4,7 +4,8 @@ import math
 import statistics
 
 from app.craft_plan import CraftSpec
-from app.craft_base import base_goals, base_report
+from app.craft_base import base_goals, base_report, preview_odds
+from app.craft_odds import craft_pool, expected_return, percent
 from app.item_parser import looks_like_item_copy, parse_single_item
 from app.item_ratings import RANGE, _signature
 from app.item_sale import ai_advice, craft_potential
@@ -80,11 +81,35 @@ def compare(pool, observations, rates, base, cost, upgrade=False):
         gain = q1 - before
         options.append(dict(key=key, roll=mid, after=q1, before=before, cost=cost,
                             net=gain-cost, needed=100*cost/gain if gain > cost else None,
-                            count=len(asks), control=len(without)))
+                            count=len(asks), control=len(without), minimum=min(v for _, v in with_roll)))
     return sorted(options, key=lambda x: (x["net"], x["count"]), reverse=True)
 
 
-async def estimate_routes(item, parsed, space, sale):
+def _price_rolls(options, pool, odds, unit, base, cost, floor):
+    """Only price single-line outcomes. Each add can land at most one such outcome."""
+    priced = []
+    for row in options:
+        key = row["key"]
+        if row["after"] < floor:
+            continue
+        # compare()'s quote is based on the full observed group, not only its best rolls.
+        threshold = row["minimum"]
+        intervals = [(max(lo, threshold), hi) for lo, hi, _ in pool[key] if hi >= threshold]
+        chance = odds.chance({key: intervals}, unit)
+        if chance:
+            priced.append({**row, "chance": chance, "roll": threshold, "cost": cost,
+                           "before": base, "net": row["after"] - base - cost})
+    if not priced:
+        return None
+    priced.sort(key=lambda r: r["chance"] * r["after"], reverse=True)
+    hit = sum(r["chance"] for r in priced)
+    revenue = sum(r["chance"] * r["after"] for r in priced)
+    return {**priced[0], "unit": unit, "alternatives": priced[1:3], "hit": hit,
+            "ev": expected_return(hit, revenue / hit, base, cost),
+            "preserved": expected_return(hit, revenue / hit, base, cost, base)}
+
+
+async def estimate_routes(item, parsed, space, sale, odds=None):
     market = sale.get("market") or {}
     plan = (market.get("plans") or {}).get("market")
     if not sale.get("_basis") or not plan or market.get("reference_count"):
@@ -102,6 +127,9 @@ async def estimate_routes(item, parsed, space, sale):
             return
         pool = targets(item, parsed.get("item_level"), slots)
         options = compare(pool, data.get("observations") or [], rates, base, rates[unit], unit == "regal")
+        if odds and (priced := _price_rolls(options, pool, odds, unit, base, rates[unit], rates.get("regal", 0))):
+            routes.append(priced)
+            return
         if options:
             routes.append({**options[0], "unit": unit, "alternatives": options[1:3]})
 
@@ -115,10 +143,30 @@ async def estimate_routes(item, parsed, space, sale):
             add("regal", rare, slots)
         except (OSError, ValueError, TimeoutError, KeyError):
             pass
-    return base, sorted(routes, key=lambda r: r["net"], reverse=True)
+    return base, sorted(routes, key=lambda r: ("ev" in r, r.get("ev", r["net"])), reverse=True)
 
 
-def report(base, routes, ru):
+def unpriced_odds(item, parsed, space, odds, ru):
+    """Keep local roll odds useful when the market is unavailable or too thin."""
+    if not odds:
+        return ""
+    magic = item["rarity"] == "MAGIC"
+    units = ([("aug", 0), ("regal", 2)] if magic else [("exalted", 0)])
+    result = []
+    for unit, extra in units:
+        slots = {k: space[k] + extra for k in ("prefixes", "suffixes")}
+        goals = base_goals(targets(item, parsed["item_level"], slots), odds)
+        options = []
+        for key, ranges in goals.items():
+            chance = odds.chance({key: ranges}, unit)
+            if chance:
+                options.append(f"{key.replace('#', f'{min(ranges)[0]:g}')} · {percent(chance)}")
+        if options:
+            result.append(f"**1 × {unit}**\n\n" + "\n".join(f"- {o}" for o in options))
+    return "\n\n" + "\n\n".join([odds.note(ru), *result]) if result else ""
+
+
+def report(base, routes, ru, odds=None):
     def tr(a, b):
         return a if ru else b
 
@@ -131,22 +179,38 @@ def report(base, routes, ru):
     best = routes[0]
     names = {"exalted": tr("Сфера возвышения", "Exalted Orb"),
              "regal": tr("Сфера царей", "Regal Orb"), "aug": tr("Сфера усиления", "Orb of Augmentation")}
-    if best["net"] <= 0:
+    if "ev" in best and not odds.complete:
+        verdict = tr("Модель неполная. Пока не рискуйте предметом.", "Incomplete model. Hold off.")
+    elif "ev" in best and best["ev"] > 0:
+        verdict = tr(f'По расчёту выгоднее {names[best["unit"]]} · {best["ev"]:+.3g} ex за попытку.',
+                     f'Best expected return · {names[best["unit"]]} · {best["ev"]:+.3g} ex per attempt.')
+    elif "ev" in best:
+        verdict = tr("Без выручки за промахи выгоднее продать как есть.", "Sell as is if misses have no resale value.")
+    elif best["net"] <= 0:
         verdict = tr("Не крафтить — выгоднее оставить как есть", "Skip crafting — keep as is")
     else:
         verdict = tr(f'Лучший вариант при удаче — {names[best["unit"]]}. Без подтверждённого шанса безопаснее продать как есть.',
                      f'Best on hit — {names[best["unit"]]}. Selling as is is safer without verified odds.')
     lines = [f"**{verdict}**"]
+    if "ev" in best:
+        lines.append(odds.note(ru))
     for row in routes:
         net = row["net"]
         name = names[row["unit"]]
         key = row["key"].replace("#", f'{row["roll"]:g}')
         lines.extend([f'**1 × {name}** · ≈ {row["cost"]:.3g} ex',
-                      tr(f'Цель при удаче — {key} ({row["count"]} аналогов с модом, {row["control"]} без).',
-                         f'Target on hit — {key} ({row["count"]} with, {row["control"]} without).'),
+                      tr(f'Цель от {key} ({row["count"]} аналогов с модом, {row["control"]} без).',
+                         f'Target from {key} ({row["count"]} with, {row["control"]} without).'),
                       tr(f'Сейчас ≈ {row["before"]:.3g} ex → при удаче ≈ {row["after"]:.3g} ex. Разница после затрат **{net:+.3g} ex**.',
                          f'Before ≈ {row["before"]:.3g} ex → hit ≈ {row["after"]:.3g} ex. Net change **{net:+.3g} ex**.')])
-        if row["needed"]:
+        if "ev" in row:
+            lines.append(tr(f'Шанс цели {percent(row["chance"])}. Любой оценённый исход {percent(row["hit"])}. '
+                            f'**В среднем {row["ev"]:+.3g} ex за попытку** при нулевой выручке за промах. '
+                            f'Если промах сохранит цену вещи, {row["preserved"]:+.3g} ex.',
+                            f'Target {percent(row["chance"])}. Any priced hit {percent(row["hit"])}. '
+                            f'**Average {row["ev"]:+.3g} ex per attempt** with worthless misses. '
+                            f'If misses retain full value, {row["preserved"]:+.3g} ex.'))
+        elif row["needed"]:
             threshold = math.ceil(row["needed"]*10)/10
             lines.append(tr(f'Для окупаемости нужно ≈ {threshold:g}% успеха, если промах не снизит цену.',
                             f'Break-even ≈ {threshold:g}% if a miss preserves the price.'))
@@ -154,7 +218,7 @@ def report(base, routes, ru):
             lines.append(tr("Другие исходы той же попытки", "Other outcomes of this roll") + " · " +
                          " · ".join(f'{r["key"].replace("#", str(r["roll"]))} ({r["net"]:+.3g} ex)'
                                     for r in row["alternatives"]))
-    if best["net"] > 0:
+    if best.get("ev", best["net"]) > 0 and ("ev" not in best or odds.complete):
         lines.append(tr("Мод случайный. Если риск приемлем, проверьте свободное место, используйте одну сферу и заново оцените предмет через Alt+E. При промахе остановитесь. Можно потерять цену сферы и ценность свободного места.",
                         "Random outcome. If accepting risk, check the open slot, use one orb and reprice with Alt+E. Stop on a miss. You risk the orb and the open slot."))
     lines.append(tr("Сравнение по объявлениям. Фактический шанс и цена сделки неизвестны. Другие моды тоже влияют на цену.",
@@ -165,7 +229,7 @@ def report(base, routes, ru):
 async def profit_plan(spec: CraftSpec, market_lookup):
     ru = spec.language == "ru"
     token = lambda text: {"type": "token", "text": text}
-    advice = None
+    advice = lookup = None
     try:
         facts = await asyncio.to_thread(inspect_item, spec.item.strip())
         if not facts:
@@ -183,17 +247,23 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             return
         if space["status"] == "base":
             pool = targets(item, parsed["item_level"], {"prefixes": 1, "suffixes": 1})
-            goals = base_goals(pool)
             label = f'**{parsed["base_type"]} · ilvl {parsed["item_level"]}**'
             yield token(label + (" · белая база\n\n" if ru else " · normal base\n\n"))
-            sale = await market_lookup(item, parsed, value, lambda _: None)
-            yield token(await base_report(sale, goals, price_check, ru))
+            lookup = asyncio.create_task(market_lookup(item, parsed, value, lambda _: None))
+            odds = await asyncio.to_thread(craft_pool, item, parsed)
+            goals = base_goals(pool, odds)
+            preview = preview_odds(goals, odds, ru)
+            if preview:
+                yield token(preview)
+            yield token(await base_report(await lookup, goals, price_check, ru, odds, bool(preview)))
             yield {"type": "done", "usage": {}}
             return
         advice = asyncio.create_task(ai_advice(item, parsed, value, space))
-        sale = await market_lookup(item, parsed, value, lambda _: None)
-        base, routes = await estimate_routes(item, parsed, space, sale)
-        yield token(report(base, routes, ru))
+        sale, odds = await asyncio.gather(market_lookup(item, parsed, value, lambda _: None),
+                                          asyncio.to_thread(craft_pool, item, parsed, value))
+        base, routes = await estimate_routes(item, parsed, space, sale, odds)
+        local = unpriced_odds(item, parsed, space, odds, ru) if not routes else ""
+        yield token(report(base, routes, ru, odds) + local)
         try:
             comment = await asyncio.wait_for(advice, timeout=12)
             if comment and comment.get("explanation"):
@@ -203,6 +273,7 @@ async def profit_plan(spec: CraftSpec, market_lookup):
     except Exception:
         yield token("**Не тратьте валюту.** Не удалось завершить сравнение." if ru else "**Hold off.** Comparison unavailable.")
     finally:
-        if advice is not None and not advice.done():
-            advice.cancel()
+        for task in (advice, lookup):
+            if task is not None and not task.done():
+                task.cancel()
     yield {"type": "done", "usage": {}}

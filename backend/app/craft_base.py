@@ -3,6 +3,8 @@ import asyncio
 import math
 from itertools import combinations
 
+from app.craft_odds import percent, priced_outcomes
+
 # Choose search filters, not prices. Every threshold must be a roll on this base at this ilvl.
 _PRIORITY = (
     "increased movement speed", "to level of all", "increased physical damage",
@@ -14,12 +16,18 @@ _PRIORITY = (
 )
 
 
-def base_goals(pool):
+def base_goals(pool, odds=None):
     goals = {}
+    used = set()
     for stat in _PRIORITY:
         for key in sorted(pool):
             if not key.endswith(stat) and not (stat == "to level of all" and stat in key):
                 continue
+            if odds:
+                families = odds.families(key)
+                if not odds.covers(key) or used & families:
+                    continue
+                used.update(families)
             tiers = pool[key]
             # Upper two attainable tiers. Do not mix in rolls requiring a higher base.
             minima = sorted({lo for lo, _, _ in tiers}, reverse=True)
@@ -27,11 +35,24 @@ def base_goals(pool):
             goals[key] = [(lo, hi) for lo, hi, _ in tiers if lo >= threshold]
             if len(goals) == 3:
                 return goals
-    return goals
+    return goals or (base_goals(pool) if odds else {})
 
 
 def _label(goals, keys):
-    return " + ".join(key.replace("#", f"{min(goals[key])[0]:g}") for key in keys)
+    return " / ".join(key.replace("#", f"{min(goals[key])[0]:g}") for key in keys)
+
+
+def preview_odds(goals, odds, ru):
+    """Local result can be streamed while the first trade request is running."""
+    if not odds or not goals or not all(odds.covers(k) for k in goals):
+        return ""
+    heading = "Сфера превращения · шанс за одну попытку" if ru else "Orb of Transmutation · chance per attempt"
+    parts = [odds.note(ru), f"**{heading}**"]
+    for key in goals:
+        chance = odds.chance({key: goals[key]}, "transmute")
+        if chance:
+            parts.append(f"- {_label(goals, [key])} · {percent(chance)}")
+    return "\n\n".join(parts[:2]) + "\n" + "\n".join(parts[2:]) + "\n\n"
 
 
 def _minimum(base, cost, rates):
@@ -66,10 +87,10 @@ def _peers(data, goals, rates, count):
         q1 = asks[(len(asks) - 1) // 4]
         if asks[math.ceil(3 * (len(asks) - 1) / 4)] <= 3 * q1:
             options.append((q1, len(asks), keys))
-    return max(options, default=None)
+    return options
 
 
-async def base_report(sale, goals, check, ru):
+async def base_report(sale, goals, check, ru, odds=None, previewed=False):
     def tr(a, b):
         return a if ru else b
 
@@ -84,6 +105,8 @@ async def base_report(sale, goals, check, ru):
     if plan and not market.get("reference_count") and not market.get("error"):
         base = plan["amount"] * rates.get(plan["currency"], 0) or None
     league = raw.get("league")
+    if odds and not all(odds.covers(k) for k in goals):
+        odds = None
     stats = [{"text": key, "min": min(ranges)[0], "type": "explicit"} for key, ranges in goals.items()]
 
     async def route(unit, rarity, count, name):
@@ -96,7 +119,12 @@ async def base_report(sale, goals, check, ru):
                 data = {"error": "network_error"}
         valid = (league and data.get("league") == league and not data.get("error")
                  and not (data.get("reliability") or {}).get("partial"))
-        peers = _peers(data, goals, rates, count) if valid else None
+        offers = _peers(data, goals, rates, count) if valid else []
+        if odds:
+            probabilities = {keys: odds.chance({k: goals[k] for k in keys}, unit)
+                             for keys in combinations(goals, count)}
+            offers = [o for o in offers if probabilities[o[2]] and o[0] >= rates.get("regal", 0)]
+        peers = max(offers, key=lambda o: o[0] * (probabilities[o[2]] if odds else 1), default=None)
         cost = rates.get(unit)
         text = f"**1 × {name}**"
         if cost:
@@ -110,6 +138,10 @@ async def base_report(sale, goals, check, ru):
                 why = tr("Нет курса сферы.", "Orb price unavailable.")
             else:
                 why = tr("Нет надёжной группы аналогов.", "No reliable group of comparable offers.")
+            if odds:
+                best = max(probabilities, key=lambda k: probabilities[k] or 0)
+                if probabilities[best]:
+                    line += f" {_label(goals, best)} · {percent(probabilities[best])}."
             if base and cost:
                 minimum = _minimum(base, cost, rates)
                 why += tr(f" Для прибыли с одной попытки нужна продажа от {minimum}.",
@@ -117,11 +149,22 @@ async def base_report(sale, goals, check, ru):
             return None, name, f"{text} · {line} {why}"
         price, n, keys = peers
         goal = _label(goals, keys)
+        if odds:
+            text += tr(f" · шанс цели {percent(probabilities[keys])}", f" · target chance {percent(probabilities[keys])}")
         text += tr(f" · цель от {goal}. При совпадении ≈ {price:.3g} ex по {n} объявлениям.",
                    f" · target at least {goal}. On hit ≈ {price:.3g} ex across {n} offers.")
         if not base:
             return None, name, text
         net = price - base - cost
+        if odds:
+            hit, revenue = priced_outcomes(odds, goals, unit, offers)
+            ev = revenue - base - cost
+            text += tr(f" При таком результате {net:+.3g} ex.", f" On this hit {net:+.3g} ex.")
+            if len(offers) > 1:
+                text += tr(f" Шанс любого из оценённых исходов {percent(hit)}.",
+                           f" Any priced outcome {percent(hit)}.")
+            text += tr(f" **В среднем {ev:+.3g} ex за попытку**.", f" **Average {ev:+.3g} ex per attempt**.")
+            return ev, name, text
         text += tr(f" После вычета базы и сферы **{net:+.3g} ex**.",
                    f" After base and orb **{net:+.3g} ex**.")
         if net > 0:
@@ -140,6 +183,15 @@ async def base_report(sale, goals, check, ru):
     net, name, _ = results[0]
     if net is None:
         verdict = tr("Окупаемость не подтверждена. Пока не тратьте валюту.", "Profit unconfirmed. Hold off.")
+    elif odds and not odds.complete:
+        verdict = tr("Веса неполные. Не рискуйте базой по этому прогнозу.",
+                     "Incomplete weights. Do not risk the base on this forecast.")
+    elif odds and net <= 0:
+        verdict = tr("Выгоднее продать базу. С учётом промахов прибыль не ожидается.",
+                     "Sell the base. No expected profit after misses.")
+    elif odds:
+        verdict = tr(f"По расчёту выгоднее {name} · {net:+.3g} ex за попытку.",
+                     f"Best expected return · {name} · {net:+.3g} ex per attempt.")
     elif net <= 0:
         verdict = tr("В проверенных вариантах выгоднее продать базу.", "Selling the base beats the priced routes.")
     else:
@@ -148,7 +200,13 @@ async def base_report(sale, goals, check, ru):
     start = (tr(f"Без крафта ≈ {base:.3g} ex.", f"As is ≈ {base:.3g} ex.") if base else
              tr("Надёжной цены базы нет.", "No reliable base quote."))
     targets = " / ".join(_label(goals, [k]) for k in goals)
-    return "\n\n".join([f"**{verdict}**", start + tr(" Цели по PoB2 от ", " PoB2 targets from ") + targets,
+    if odds and not previewed:
+        start += " " + odds.note(ru)
+    extra = tr("Расчёт на новую базу и одну сферу. Промах и исход без цены дают 0 выручки. Удачный результат оценён по объявлениям. Продажа за 24 часа не гарантирована.",
+               "Each attempt costs a fresh base and one orb. Misses and unpriced results return zero. Hits use asking prices. A sale within 24h is not guaranteed.")
+    if not previewed:
+        start += tr(" Цели по PoB2 от ", " PoB2 targets from ") + targets
+    return "\n\n".join([f"**{verdict}**", start,
                         *(row[2] for row in results),
-                        tr("Пути альтернативные. После одной сферы остановитесь и проверьте Alt+E. Это цены объявлений. Другие моды влияют на цену, шанс выпадения и продажи за сутки неизвестен.",
+                        extra if odds else tr("Пути альтернативные. После одной сферы остановитесь и проверьте Alt+E. Это цены объявлений. Другие моды влияют на цену, шанс выпадения и продажи за сутки неизвестен.",
                            "Choose one route. Stop after one orb and check Alt+E. These are asks. Other mods affect price. Roll and 24h sale odds are unknown.")])

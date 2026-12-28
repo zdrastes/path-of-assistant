@@ -517,6 +517,7 @@ function poa_item_mods(itemText)
 	return json.encode({
 		ok = true,
 		name = item.name,
+		base_name = item.baseName,
 		rarity = item.rarity,
 		type = item.type,
 		weapon = item.base.weapon and true or false,
