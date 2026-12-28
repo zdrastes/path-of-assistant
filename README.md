@@ -239,7 +239,9 @@ A frameless, always-on-top HUD over Path of Exile 2 powered by the same local se
 | **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Opens or hides the drawer. |
 | **5** | Press **Esc** or click **−** | Hides the card or drawer and keeps the shortcuts active. There is no timer. **×** exits the overlay. |
 
-On Windows, enable **Settings → Overlay → Start overlay with PoE 2** to start a background helper at sign-in. It checks for the game every two seconds and starts the overlay once per game session. Minimizing PoE 2 keeps it running. Closing the overlay manually leaves it off until you reopen it or start the game again. After you exit the game, the helper closes this installation's overlay, including a panel you opened yourself. The local server remains available for the workspace and merchant sync. Turn off the same setting to remove the Windows startup entry and stop the helper.
+On Windows, enable **Settings → Overlay → Start overlay with PoE 2** to start a background helper at sign-in. It checks for the game every two seconds and starts the overlay once per game session. Minimizing PoE 2 keeps it running. Closing the overlay manually leaves it off until you reopen it or start the game again. After you exit the game, the helper closes this installation's overlay and the server started for that game. Opening the main workspace before or during play keeps the server and merchant sync running. Otherwise sync pauses until the next launch. The helper stays ready for the next game. Turn off the same setting to remove the Windows startup entry and stop the helper.
+
+The main window has **Appraisal and sales history** and **Craft** tabs, also accessible from the chat header when the build panel is closed. History shows the same merchant receipts and saved appraisals as the overlay. Switching tabs preserves your current craft plan.
 
 <details>
 <summary>Overlay details, sale prices, PoB2 calculations and platform support</summary>

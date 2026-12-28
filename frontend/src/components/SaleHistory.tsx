@@ -14,7 +14,7 @@ function Snapshot({ entry }: { entry: SaleHistoryEntry }) {
 }
 
 /** Fetch snapshots on opening the tab only. Opening a row never re-appraises it. */
-export default function SaleHistory({ revision }: { revision: number }) {
+export default function SaleHistory({ revision, workspace = false }: { revision: number; workspace?: boolean }) {
   const { t, lang } = useI18n();
   const [rows, setRows] = useState<SaleHistoryEntry[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -44,8 +44,10 @@ export default function SaleHistory({ revision }: { revision: number }) {
     finally { setConfirm(false); setClearing(false); }
   };
   return (
-    <div data-sale-history className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-[11px] text-[#cbb5a1]">
-      <MerchantSales revision={revision} />
+    <div data-sale-history className={workspace
+      ? "mx-auto max-w-3xl space-y-3 py-1 text-xs text-[#cbb5a1]"
+      : "min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-[11px] text-[#cbb5a1]"}>
+      <MerchantSales revision={revision} initiallyOpen={workspace} />
       <div className="flex items-center justify-between gap-2">
         <h3 className="inline-flex items-center gap-1.5 font-semibold text-[#dfba78]">
           <History className="h-4 w-4" />{t("sale.history")} · {rows?.length ?? 0}/100

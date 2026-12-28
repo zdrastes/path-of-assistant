@@ -5,10 +5,10 @@ import { ChevronRight, Store } from "lucide-react";
 import { merchantRequest, MerchantState } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
-export default function MerchantSales({revision}: {revision: number}) {
+export default function MerchantSales({revision, initiallyOpen = false}: {revision: number; initiallyOpen?: boolean}) {
   const {lang} = useI18n();
   const tr = (ru: string, en: string) => lang === "ru" ? ru : en;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [state, setState] = useState<MerchantState>();
   const [key, setKey] = useState("");
   const [confirm, setConfirm] = useState(false);

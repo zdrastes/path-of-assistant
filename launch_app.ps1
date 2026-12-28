@@ -85,6 +85,13 @@ function Find-RunningPort {
 }
 
 function Find-FreePort {
+    # Keep the merchant extension paired across restarts when its previous port is free.
+    if (Test-Path $PortFile) {
+        $saved = (Get-Content -Path $PortFile -Raw -ErrorAction SilentlyContinue).Trim()
+        if ($saved -match '^\d{4}$' -and [int]$saved -in ($DefaultPort..$MaxPort) -and (Test-PortFree -CheckPort $saved)) {
+            return [int]$saved
+        }
+    }
     foreach ($p in ($DefaultPort..$MaxPort)) {
         if (Test-PortFree -CheckPort $p) { return $p }
     }

@@ -13,6 +13,7 @@ import {
   BookOpen,
   BookmarkCheck,
   Hammer,
+  History,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
@@ -85,6 +86,7 @@ import SettingsModal from "./SettingsModal";
 import { SUPPORT_URL, checkForUpdates } from "@/lib/settings";
 import MarkdownRenderer from "./MarkdownRenderer";
 import CraftPanel, { useCraftPlan } from "./CraftPanel";
+import SaleHistory from "./SaleHistory";
 import { DRAG_MIME } from "./MobalyticsPanel";
 import PassiveRespecPanel, { PassivePlanDetails, PassivePlanSummary } from "./PassiveRespecPanel";
 import PassiveTreeCanvas from "./PassiveTreeCanvas";
@@ -137,7 +139,7 @@ function isBuildSource(text: string): boolean {
   );
 }
 
-type WorkspaceTab = "equipment" | "skills" | "tree" | "craft";
+type WorkspaceTab = "equipment" | "skills" | "tree" | "history" | "craft";
 
 const EMPTY_MEMORY: CharacterMemory = {
   class_name: "",
@@ -387,6 +389,7 @@ export default function ChatInterface() {
   const [loadedBuild, setLoadedBuild] = useState<MobalyticsBuild | null>(null);
   const [activeVariantIdx, setActiveVariantIdx] = useState(0);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("equipment");
+  const [historyRevision, setHistoryRevision] = useState(0);
   const craftPlan = useCraftPlan(`${activeSessionId}:${activeVariantIdx}`);
   const [loadedLayout, setLoadedLayout] = useState<{ key: string; data: TreeLayoutData } | null>(null);
   const [hoveredPassive, setHoveredPassive] = useState<PassiveNodeHighlight | null>(null);
@@ -587,10 +590,14 @@ export default function ChatInterface() {
   }, [activeSessionId]);
 
   useEffect(() => {
-    const es = new EventSource(getOverlayEventsUrl());
+    const es = new EventSource(getOverlayEventsUrl() + "?workspace=1");
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === "sale_history_changed" || msg.type === "connected") {
+          setHistoryRevision((n) => n + 1);
+          return;
+        }
         if (msg.type === "client_log" && msg.payload) {
           setClientLog(msg.payload as ClientLogState);
           return;
@@ -1267,6 +1274,23 @@ export default function ChatInterface() {
     setInput((prev) => (prev.trim() ? `${prev.trim()}\n\n${rawItemText}` : rawItemText));
   };
 
+  const workspaceTools = (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {([
+        ["history", History, t("sale.workspace_history")],
+        ["craft", Hammer, t("craft.tab")],
+      ] as const).map(([id, Icon, label]) => (
+        <button key={id} type="button"
+          onClick={() => { setWorkspaceTab(id); setBuildStageOpen(true); }}
+          aria-pressed={buildStageOpen && workspaceTab === id}
+          className="inline-flex items-center gap-1.5 rounded border border-[#493025] bg-[#140c0a] px-2.5 py-1 text-xs font-medium text-[#dfba78] transition hover:border-[#7a5828] hover:text-[#f3e9dc] aria-pressed:border-[#b8873e] aria-pressed:bg-[#281a0d] aria-pressed:text-[#ffe4a8]"
+        >
+          <Icon className="h-3.5 w-3.5 shrink-0" />{label}
+        </button>
+      ))}
+    </div>
+  );
+
   const zoneChip = clientLog?.zone ? (
     <span
       className="inline-flex min-w-0 items-center gap-1 rounded border border-[#321e20] bg-[#190e10] px-2 py-1 text-[11px] text-[#d6c9bf]"
@@ -1667,9 +1691,9 @@ export default function ChatInterface() {
             )}
           </header>
 
-          {/* Workspace tabs stay in one row while the chat is resized. */}
-          <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-[#2a1618] bg-[#0c0709]/85 px-4 py-1.5 [scrollbar-width:none]">
-            <div className="flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap">
+          {/* Wrap whole groups so the tools stay visible beside a resized chat. */}
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[#2a1618] bg-[#0c0709]/85 px-4 py-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
               <button
                 onClick={() => setWorkspaceTab("equipment")}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition ${
@@ -1704,18 +1728,12 @@ export default function ChatInterface() {
                 <Network className="h-3.5 w-3.5" />
                 {t("nav.passive_tree")}
               </button>
-              <button
-                onClick={() => setWorkspaceTab("craft")}
-                aria-pressed={workspaceTab === "craft"}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-[#9c8985] transition hover:text-[#f3e9dc] aria-pressed:border aria-pressed:border-[#7a5828] aria-pressed:bg-[#1e130b] aria-pressed:text-[#f3dca4]"
-              >
-                <Hammer className="h-3.5 w-3.5" />{t("craft.tab")}
-              </button>
-              {zoneChip}
             </div>
+            {workspaceTools}
+            {zoneChip}
 
             {loadedBuild && (loadedBuild.variants.length > 1 || loadedBuild.url.startsWith("http")) && (
-              <div className="flex shrink-0 flex-nowrap items-center gap-2">
+              <div className="ml-auto flex max-w-full items-center gap-2 overflow-x-auto">
                 {loadedBuild.variants.length > 1 && (
                   <div className="flex shrink-0 items-center gap-1">
                     {loadedBuild.variants.map((v, idx) => (
@@ -1749,8 +1767,10 @@ export default function ChatInterface() {
           </div>
 
           {/* Görsel Build Sahnesi */}
-          <div className="flex-1 overflow-y-auto px-4 py-2">
-            {workspaceTab === "craft" ? (
+          <div key={workspaceTab} className="flex-1 overflow-y-auto px-4 py-2">
+            {workspaceTab === "history" ? (
+              <SaleHistory revision={historyRevision} workspace />
+            ) : workspaceTab === "craft" ? (
               <CraftPanel plan={craftPlan} session={activeSessionId} items={activeVariant?.items}
                 build={loadedBuild && activeVariant ? {
                   url: loadedBuild.url, title: loadedBuild.title, tags: loadedBuild.tags,
@@ -2137,6 +2157,7 @@ export default function ChatInterface() {
             </div>
 
             {/* Inline Build Import Bar when visual stage is hidden */}
+            {!buildStageOpen && workspaceTools}
             {!buildStageOpen && (
               <form
                 onSubmit={handleLoadMobalytics}

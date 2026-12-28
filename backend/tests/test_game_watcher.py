@@ -6,7 +6,64 @@ import pytest
 from fastapi.testclient import TestClient
 
 import game_watcher as watcher
+from game_server import SessionLifetime
 from app import main
+
+
+@pytest.mark.parametrize("overlay_alive", [True, False])
+def test_game_server_waits_for_exit_and_respects_workspace_takeover(monkeypatch, overlay_alive):
+    wait = Mock(return_value=258)
+    monkeypatch.setattr(watcher, "kernel", SimpleNamespace(WaitForSingleObject=wait), raising=False)
+    monkeypatch.setattr(watcher, "event_exists", lambda name: overlay_alive)
+    clock = Mock(return_value=10)
+    monkeypatch.setattr("game_server.time", SimpleNamespace(monotonic=clock))
+    state = SimpleNamespace()
+    session = SessionLifetime(42, state)
+    assert not session.finished()
+    wait.assert_called_once_with(42, 0)
+    wait.return_value = 0
+    assert session.finished() is (not overlay_alive)
+    clock.return_value = 14
+    assert session.finished()
+    state.workspace_opened = True
+    assert not session.finished()
+
+
+def test_only_local_workspace_stream_claims_the_server(monkeypatch):
+    import asyncio
+    from fastapi import Request
+    state = SimpleNamespace()
+    monkeypatch.setattr(main.app, "state", state)
+    monkeypatch.setattr(main.overlay_hub, "subscribe", Mock())
+    scope = dict(type="http", app=main.app, headers=[], client=("127.0.0.1", 55555))
+    asyncio.run(main.overlay_events_endpoint(Request(scope)))
+    assert not hasattr(state, "workspace_opened")
+    remote = Request(dict(scope, client=("192.0.2.1", 55555)))
+    asyncio.run(main.overlay_events_endpoint(remote, workspace=True))
+    assert not hasattr(state, "workspace_opened")
+    asyncio.run(main.overlay_events_endpoint(Request(scope), workspace=True))
+    assert state.workspace_opened
+
+
+def test_restart_prefers_saved_merchant_port(monkeypatch, tmp_path):
+    import overlay_app
+    import socket
+
+    (tmp_path / "data").mkdir()
+    port = tmp_path / "data" / "server_port.txt"
+    monkeypatch.setattr(overlay_app, "BACKEND_DIR", tmp_path)
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.setattr(watcher, "server_ports", lambda: set())
+    monkeypatch.setattr(overlay_app, "_http_get_json", lambda *args, **kwargs: None)
+    listener = Mock()
+    monkeypatch.setattr(socket, "socket", Mock(return_value=listener))
+    port.write_text("8769")
+    assert overlay_app._resolve_server_port() == 8769
+    listener.bind.side_effect = [OSError(), None]
+    assert overlay_app._resolve_server_port() == 8765
+    listener.bind.side_effect = None
+    port.write_text("9999")
+    assert overlay_app._resolve_server_port() == 8765
 
 
 def test_startup_api_accepts_only_local_boolean(monkeypatch):
@@ -76,6 +133,10 @@ def test_watch_tracks_process_and_respects_manual_close(monkeypatch, already_ope
     monkeypatch.setattr(watcher, "_launch", lambda: actions.append(("start", clock[0])))
 
     def event(name, *, signal=False):
+        if name == watcher.GAME_SERVER:
+            assert signal
+            actions.append(("release", clock[0]))
+            return True
         assert name == watcher.OVERLAY
         if signal:
             actions.append(("close", clock[0]))
@@ -83,7 +144,8 @@ def test_watch_tracks_process_and_respects_manual_close(monkeypatch, already_ope
 
     monkeypatch.setattr(watcher, "event_exists", event)
     watcher.watch()
-    assert actions == ([] if already_open else [("start", 2)]) + [("close", 16), ("start", 20)]
+    assert actions == ([] if already_open else [("start", 2)]) + [
+        ("close", 16), ("release", 16), ("start", 20)]
     assert watcher.kernel.CloseHandle.call_count == 3
 
 

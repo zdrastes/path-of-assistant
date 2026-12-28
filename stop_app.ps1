@@ -14,7 +14,9 @@ foreach ($p in ($Ports | Select-Object -Unique)) {
         $procId = $c.OwningProcess
         if (-not $procId -or $Stopped.ContainsKey($procId)) { continue }
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
-        if ($proc -and $proc.CommandLine -match 'uvicorn.*app\.main:app') {
+        $gameServer = [regex]::Escape((Join-Path $RootDir "backend\game_server.py"))
+        if ($proc -and ($proc.CommandLine -match 'uvicorn.*app\.main:app' -or
+            ($proc.Name -eq 'python.exe' -and $proc.CommandLine -match ('\s"?' + $gameServer + '"? ' + $p + '( --game-session)?\s*$')))) {
             Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
             $Stopped[$procId] = $true
         }

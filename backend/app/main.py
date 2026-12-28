@@ -2545,8 +2545,12 @@ async def overlay_launch_endpoint():
 
 
 @app.get("/api/overlay/events")
-async def overlay_events_endpoint():
+async def overlay_events_endpoint(request: Request, workspace: bool = False):
     """Live Server-Sent Events stream for the In-Game Overlay (clipboard compares, Client.txt zone/level, hotkeys)."""
+    if workspace:
+        _same_site_request(request)
+        if request.client and request.client.host in {"127.0.0.1", "::1"}:
+            request.app.state.workspace_opened = True
     queue = overlay_hub.subscribe()
 
     async def event_stream():
@@ -2620,4 +2624,13 @@ async def serve_overlay_page():
 
 
 if FRONTEND_OUT_DIR.exists():
+    @app.get("/", include_in_schema=False)
+    @app.get("/index.html", include_in_schema=False)
+    async def serve_workspace(request: Request):
+        # Claim the server before JS loads. Overlay, health checks and merchant sync never claim it.
+        if (request.headers.get("sec-fetch-dest") == "document" and
+                request.client and request.client.host in {"127.0.0.1", "::1"}):
+            request.app.state.workspace_opened = True
+        return FileResponse(FRONTEND_OUT_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
     app.mount("/", StaticFiles(directory=str(FRONTEND_OUT_DIR), html=True), name="frontend")

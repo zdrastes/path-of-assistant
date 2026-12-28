@@ -451,7 +451,7 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
     candidates: list[int] = []
     try:
         saved = port_file.read_text(encoding="utf-8").strip()
-        if saved.isdigit():
+        if saved.isdigit() and len(saved) == 4 and 8765 <= int(saved) <= 8775:
             candidates.append(int(saved))
     except OSError:
         pass
@@ -466,7 +466,8 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
         if _http_get_json(f"http://127.0.0.1:{p}/api/overlay/state", timeout=0.8):
             return p
 
-    for p in range(8765, 8776):
+    # Merchant pairing is scoped to the saved loopback port, even after a game-only shutdown.
+    for p in candidates:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.bind(("127.0.0.1", p))
@@ -478,7 +479,7 @@ def _resolve_server_port(explicit_port: int | None = None) -> int:
     return 8765
 
 
-def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
+def _ensure_backend_running(port: int, *, game_session: bool = False) -> subprocess.Popen[bytes] | None:
     """Start local FastAPI server if not already listening on 127.0.0.1:<port> with overlay support."""
     overlay_state_url = f"http://127.0.0.1:{port}/api/overlay/state"
     if (not IS_WINDOWS or port in game_watcher.server_ports()) and _http_get_json(overlay_state_url, timeout=1.5):
@@ -499,8 +500,14 @@ def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
         if candidate.is_file():
             python_exe = str(candidate)
 
+    if IS_WINDOWS:
+        command = [python_exe, str(BACKEND_DIR / "game_server.py"), str(port)]
+        if game_session:
+            command.append("--game-session")
+    else:
+        command = [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)]
     proc = subprocess.Popen(
-        [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        command,
         cwd=str(BACKEND_DIR),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1348,7 +1355,7 @@ def main() -> None:
     if IS_WINDOWS and not guard:
         return
     port = _resolve_server_port(args.port)
-    server_proc = _ensure_backend_running(port)
+    server_proc = _ensure_backend_running(port, game_session=args.game_session)
     controller = OverlayController(port=port)
     controller.exit_signal = guard
     bridge = OverlayBridge(controller)
@@ -1383,9 +1390,12 @@ def main() -> None:
         webview.start(_on_started, gui=gui_backend, debug=args.debug)
     finally:
         controller.stop()
-        # A game session may end while the user is still in the workspace or syncing sales.
+        # The login helper owns game sessions even if X closed the overlay early.
         if not args.game_session and server_proc is not None and server_proc.poll() is None:
-            server_proc.terminate()
+            if IS_WINDOWS:
+                game_watcher.event_exists(game_watcher.OVERLAY_SERVER, signal=True)
+            else:
+                server_proc.terminate()
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ COMMAND = f'"{PYTHONW}" -I "{ROOT / "game_watcher.py"}"'
 # Named objects are local to the Windows session and this installation.
 _PREFIX = "Local\\PathOfAssistant-" + hashlib.sha256(str(ROOT).casefold().encode()).hexdigest()[:20]
 OVERLAY = _PREFIX + "-Overlay"
+GAME_SERVER = _PREFIX + "-GameServer"
+OVERLAY_SERVER = _PREFIX + "-OverlayServer"
 WATCHER = _PREFIX + "-GameWatcher"
 WINDOWS = sys.platform == "win32"
 
@@ -198,6 +200,8 @@ def watch():
                     missing_since = time.monotonic()
                 elif time.monotonic() - missing_since >= 4:
                     event_exists(OVERLAY, signal=True)
+                    # The user may already have dismissed the overlay with X.
+                    event_exists(GAME_SERVER, signal=True)
                     in_session = False
             time.sleep(2)
     finally:
