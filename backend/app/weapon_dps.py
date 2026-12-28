@@ -6,19 +6,19 @@ same way the game and PoB2 do: base damage plus flat added damage, multiplied by
 local increased Physical Damage and then by quality (two separate multipliers, as in
 PoB2's ``Item.lua``: ``round(min * (1 + physInc / 100) * (1 + quality / 100))``), times
 local attack speed.
-Base stats come from ``data/weapon_bases.json`` (``scripts/update_weapon_bases.py``).
+Base stats come from the installed PoB2 or ``data/weapon_bases.json`` (``app/pob_data.py``).
 """
 
 from __future__ import annotations
 
-import json
 import math
 import re
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app import pob_data
 from app.item_text_table import split_trailing_tags
+from app.pob_data import FollowsPob2
 
 WEAPON_BASES_PATH = Path(__file__).resolve().parent.parent / "data" / "weapon_bases.json"
 DAMAGE_TYPES = ("physical", "fire", "cold", "lightning", "chaos")
@@ -42,12 +42,11 @@ _ANTONYMS = {"increased": "reduced", "reduced": "increased", "more": "less", "le
 DEFAULT_RANGE = 0.5
 
 
-@lru_cache(maxsize=1)
+_bases = FollowsPob2(lambda: pob_data.load_weapon_bases(WEAPON_BASES_PATH))
+
+
 def load_weapon_bases() -> dict[str, dict[str, Any]]:
-    try:
-        return json.loads(WEAPON_BASES_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return _bases.get()
 
 
 def _round_half_up(value: float, decimals: int = 0) -> float:

@@ -187,6 +187,62 @@ install_agy() {
     curl -fsSL https://antigravity.google/cli/install.sh | bash >>"$LOG_FILE" 2>&1
 }
 
+# Asks which AI to use and sets PROVIDER. The other tools are used as they are on this computer:
+# Setup installs and signs in to Antigravity only.
+choose_provider() {
+    local answer id name url sign_in
+    local guide="https://github.com/ariftahab/path-of-assistant/blob/main/LOCAL-AI-GUIDE.md"
+    local guide_file="${ROOT_DIR}/LOCAL-AI-GUIDE.md"
+    cli_state() { if command -v "$1" >/dev/null 2>&1; then echo "found on this computer"; else echo "not installed"; fi; }
+    while true; do
+        echo ""
+        echo "  Which AI should answer your questions?"
+        echo "    [1] Antigravity   free with a Google account, Setup installs it (recommended)"
+        echo "    [2] Codex         your own OpenAI Codex CLI ($(cli_state codex))"
+        echo "    [3] OpenCode      your own OpenCode CLI ($(cli_state opencode))"
+        echo "    [4] Claude Code   your own Claude Code CLI ($(cli_state claude))"
+        echo "    [5] Local AI      runs on your own computer: no account, no limits (opens the guide)"
+        echo "        Guide:      ${guide}"
+        if [ -f "$guide_file" ]; then echo "        Guide file: ${guide_file}"; fi
+        echo "  You can change this later in the app's Settings."
+        printf '  Your choice (Enter = 1): '
+        read -r answer || answer=""
+        case "$(printf '%s' "$answer" | tr -d '[:space:]')" in
+            ""|1) PROVIDER="agy"; return 0 ;;
+            2) id="codex"; name="Codex"; url="https://developers.openai.com/codex/cli"; sign_in="codex login" ;;
+            3) id="opencode"; name="OpenCode"; url="https://opencode.ai/docs/"; sign_in="opencode auth login" ;;
+            4) id="claude"; name="Claude Code"; url="https://code.claude.com/docs/en/setup"; sign_in="claude" ;;
+            5)
+                info_msg "The guide opens in your browser. It uses Ollama and OpenCode. When both are ready, choose 3 here."
+                info_msg "Or press Enter now and switch to it later in the app's Settings."
+                if command -v xdg-open >/dev/null 2>&1; then
+                    nohup xdg-open "${guide}#option-b--want-to-run-100-locally-for-0-with-zero-limits" >/dev/null 2>&1 </dev/null &
+                elif command -v open >/dev/null 2>&1; then
+                    open "${guide}#option-b--want-to-run-100-locally-for-0-with-zero-limits" >/dev/null 2>&1 || true
+                fi
+                continue
+                ;;
+            *) warn_msg "Please type a number from 1 to 5."; continue ;;
+        esac
+        if ! command -v "$id" >/dev/null 2>&1; then
+            warn_msg "${name} is not installed. Install it from ${url} and choose it again, or press Enter for Antigravity."
+            continue
+        fi
+        if [ "$id" = "claude" ]; then
+            echo ""
+            echo "  Anthropic does not allow Claude Pro/Max subscriptions in third-party apps and may"
+            echo "  suspend accounts. An Anthropic API key in Claude Code is the safe way."
+            printf '  Use Claude Code anyway? [y/N] '
+            read -r answer || answer=""
+            [[ "$answer" =~ ^[[:space:]]*[yY] ]] || continue
+        fi
+        info_msg "If you are not signed in to ${name} yet, run '${sign_in}' in a terminal."
+        if [ "$id" = "opencode" ]; then info_msg "With a local model no sign-in is needed."; fi
+        PROVIDER="$id"
+        return 0
+    done
+}
+
 write_default_env() {
     if [ -f "$ENV_FILE" ]; then
         ok_msg "Keeping your existing backend/.env settings."
@@ -197,15 +253,15 @@ write_default_env() {
     fi
     "$VENV_PYTHON" -c '
 import re, sys
-src, dst = sys.argv[1], sys.argv[2]
+src, dst, provider = sys.argv[1:4]
 text = open(src, encoding="utf-8").read()
-text = re.sub(r"(?m)^CLI_PROVIDER=.*$", "CLI_PROVIDER=agy", text)
+text = re.sub(r"(?m)^CLI_PROVIDER=.*$", "CLI_PROVIDER=" + provider, text)
 text = re.sub(r"(?m)^AGY_FAST_MODEL=.*$", "AGY_FAST_MODEL=gemini-4-hydrogen-low", text)
 text = re.sub(r"(?m)^AGY_AUTO_MODEL=.*$", "AGY_AUTO_MODEL=gemini-4-hydrogen-medium", text)
 text = re.sub(r"(?m)^AGY_DEEP_MODEL=.*$", "AGY_DEEP_MODEL=gemini-4-hydrogen-high", text)
 open(dst, "w", encoding="utf-8", newline="\n").write(text)
-' "$ENV_EXAMPLE_FILE" "$ENV_FILE"
-    ok_msg "Created backend/.env with free Google (Antigravity) defaults."
+' "$ENV_EXAMPLE_FILE" "$ENV_FILE" "$PROVIDER"
+    ok_msg "Created backend/.env (AI: ${PROVIDER})."
 }
 
 install_shortcuts() {
@@ -319,6 +375,10 @@ fi
 # [2/5] AI CLI & optional LuaJIT for PoB2 calc engine
 step_msg "2/5" "Checking AI CLI & PoB2 calc runtime..."
 PROVIDER="$(configured_provider)"
+# Asked on the first setup only
+if [ ! -f "$ENV_FILE" ] && [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
+    choose_provider
+fi
 AGY_BIN=""
 if [ "$PROVIDER" = "agy" ]; then
     AGY_BIN="$(find_agy || true)"
@@ -334,7 +394,7 @@ if [ "$PROVIDER" = "agy" ]; then
         info_msg "Or switch to another local CLI (codex, opencode, cursor, claude, etc.) in Settings."
     fi
 else
-    ok_msg "Keeping configured CLI provider: ${PROVIDER}"
+    ok_msg "Using ${PROVIDER} for the AI chat."
 fi
 
 if find_luajit; then
@@ -435,7 +495,7 @@ else
             printf '  Your choice: '
             read -r answer || answer="n"
             if [[ "$answer" =~ ^[nN] ]]; then
-                warn_msg "Skipped sign-in for now. You can sign in later by running 'agy login' (or 'agy login --no-browser')."
+                warn_msg "Skipped sign-in for now. You can sign in later in the app's chat."
                 break
             fi
             # Re-chosen on every failure, so Enter goes back to the browser after a code attempt

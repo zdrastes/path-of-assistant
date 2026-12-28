@@ -25,10 +25,22 @@ export interface CliSetting {
 
 export type UiLanguage = "en" | "tr" | "de" | "fr" | "es" | "pt" | "ru" | "ja" | "ko" | "zh-TW";
 
+export interface ApiKeySetting {
+  /** Whose key it is, e.g. "OpenAI" */
+  label: string;
+  /** Keys from another site can be used, with that site's address */
+  takes_address: boolean;
+  /** The last characters of the saved key, "" = none */
+  key_end: string;
+  base_url: string;
+}
+
 export interface AppSettings {
   cli: CliSetting;
   trade_price_check: PriceCheckSetting;
   open_in_app_window: boolean;
+  /** One entry per CLI; absent until the server restarts after an update */
+  api_keys?: Record<string, ApiKeySetting>;
   ui_language?: UiLanguage;
 }
 
@@ -207,6 +219,10 @@ export const setCliProvider = (provider: string) => saveSettings({ cli_provider:
 
 export const setCliFallback = (provider: string) =>
   saveSettings({ cli_fallback_provider: provider });
+
+/** `key`: null keeps the saved one, "" removes it. `baseUrl`: "" is the usual address. */
+export const setApiKey = (cli: string, key: string | null, baseUrl: string) =>
+  saveSettings({ api_key: { cli, key, base_url: baseUrl } });
 
 export const setCliModel = (cli: string, model: string) =>
   saveSettings({ cli_model: { cli, model } });

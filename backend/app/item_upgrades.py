@@ -21,7 +21,10 @@ _MOVE_SPEED_WEIGHT = 1.0
 _TARGET_MODS = 4
 _MAX_PER_TYPE = 3
 _CANDIDATES_KEPT = 15
-_TRADE_MODS = 3
+# An item with every mod of the target is rare: the search takes any that has most of them, at a slightly lower roll
+_LOOSE_MATCH = {"min_matches": 3, "roll_share": 0.8}
+# A mod this far ahead of the next one, or with this share of the whole gain, is what the upgrade is about
+_ANCHOR_LEAD, _ANCHOR_SHARE = 1.5, 0.4
 _MIN_GAIN = 3.0
 _LOOKAHEAD_LEVELS = 5
 # Waiting is only worth it when it clearly beats buying now
@@ -29,7 +32,7 @@ _WAIT_FACTOR = 1.25
 _WAIT_MIN_EXTRA = 4.0
 
 _COMPARE_STATS = (
-    ("TotalEHP", "Effective HP"), ("Life", "Life"), ("EnergyShield", "Energy Shield"),
+    ("TotalEHP", "Effective HP"), ("Life", "Life"), ("EnergyShield", "Energy Shield"), ("Ward", "Runic Ward"),
     ("FireResist", "Fire res"), ("ColdResist", "Cold res"), ("LightningResist", "Lightning res"),
     ("ChaosResist", "Chaos res"),
 )
@@ -143,10 +146,24 @@ def _advice(level: int, best_now: float | None, later: tuple[list[dict[str, Any]
     }
 
 
+def _anchor(mods: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The mod that carries the upgrade, so that a cheap item without it is no result. None when the gains are even.
+
+    Never a resistance: a rune, another slot or a mod for all elements can give it just as well.
+    """
+    if len(mods) < 3:
+        return None
+    first, second = sorted(mods, key=lambda mod: -float(mod.get("gain") or 0))[:2]
+    gain, total = float(first.get("gain") or 0), sum(float(mod.get("gain") or 0) for mod in mods)
+    ahead = gain >= _ANCHOR_LEAD * float(second.get("gain") or 0) or gain >= _ANCHOR_SHARE * total
+    return first if gain > 0 and ahead and "Resistance" not in " ".join(first["lines"]) else None
+
+
 def trade_spec(item_type: str, mods: list[dict[str, Any]], level: int) -> dict[str, Any]:
-    """Trade search for the most helpful mods at the lowest roll of the target tier."""
+    """Trade search for items with most of the target's mods, around the lowest roll of their tier."""
     stats = []
-    for mod in mods[:_TRADE_MODS]:
+    anchor = _anchor(mods)
+    for mod in mods:
         for line in mod["lines"]:
             lowest = RANGE.sub(lambda m: m[1] + str(min((m[2], m[3]), key=lambda v: abs(float(v)))), line)
             numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", lowest)]
@@ -154,8 +171,13 @@ def trade_spec(item_type: str, mods: list[dict[str, Any]], level: int) -> dict[s
             if re.match(r"Adds \S+ to \S+ ", lowest) and len(numbers) >= 2:
                 # The trade site compares "Adds # to #" by the average of the two
                 stat["min"] = (numbers[0] + numbers[1]) / 2
+            if mod is anchor:
+                stat["required"] = True
             stats.append(stat)
-    return {"category": item_type, "rarity": "nonunique", "max_level": level, "stats": stats}
+    spec = {"category": item_type, "rarity": "nonunique", "max_level": level, "stats": stats, **_LOOSE_MATCH}
+    # As many mods in total as without an anchor
+    spec["min_matches"] = max(1, spec["min_matches"] - sum(1 for stat in stats if stat.get("required")))
+    return spec
 
 
 def find_upgrades(audit: dict[str, Any], try_mods: TryMods, only: str | None = None) -> list[dict[str, Any]]:

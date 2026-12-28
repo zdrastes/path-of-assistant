@@ -11,7 +11,7 @@ Use this skill whenever answering Path of Exile 2 build/mechanics questions, deb
 
 Run from the `backend/` directory using the project's virtual environment Python (`.\.venv\Scripts\python.exe` on Windows, `./.venv/bin/python` on macOS/Linux):
 
-### Passive Skill Tree (PoE 2 v1.0 — 5,443 nodes, local `data/tree.json`)
+### Passive Skill Tree (PoE 2 v1.0 — 5,459 nodes, local `data/tree.json`)
 - **Search nodes:**
   ```bash
   python scripts/poe2_tool.py tree-search --query "lightning damage" --type notable --class-origin Ranger --limit 12
@@ -97,11 +97,13 @@ Run from the `backend/` directory using the project's virtual environment Python
   - **Failures:** `network_error`, `trade_site_blocked` (HTTP 403/503; a 5-minute pause follows), `unexpected_response`, `trade_http_error`, `state_unavailable`, `busy`, `trade_data_unavailable`: relay the `message`, give no price, do not retry in the same turn.
 - Pass `--category`, `--name` and `--stat` in **English** PoE 2 terms. Exact lines from the Turkish client (`--category "Yüzük" --stat "Maksimum cana +60"`) are translated with the game's own text table; other languages are not.
 
-## 2. Updating the Passive Tree for Newer PoE 2 Patches
+## 2. Game Data after a PoE 2 Patch
+
+The tree and the weapon bases follow the installed PoB2 by themselves. To refresh the copies in `backend/data/` (used without PoB2):
 
 ```bash
 cd backend
-python scripts/update_tree.py 1_0
+python -m scripts.update_pob2_data
 ```
 
 ## 3. Rules

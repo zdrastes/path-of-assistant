@@ -893,7 +893,10 @@ _TRADE_LINK_DESCRIPTION = (
     "Path of Building 2 weighs every mod by how much it improves that build and the link ranks items by the sum (`weights`, "
     "most helpful first); other filters such as `max_price` still apply. `link_type` is `pob2_weighted`, or `mod_filters` "
     "when PoB2 could not weigh the slot (`weighted_unavailable` says why) and only the filters you gave are used: tell the "
-    "user which one they got."
+    "user which one they got. The weighted search needs a trade site login and can show items without the mods you "
+    "recommended, so give it as a second link: the main one names those mods in `stats` with `min_matches`, "
+    "and a mod the item is useless without in `required_stats`. PoB2 gives no weight to a breakpoint that does nothing yet "
+    "(Spirit for one more reservation): put it in `required_stats` here too, and always pass the player's budget as `max_price`."
 )
 
 _TRADE_PRICE_DESCRIPTION = (
@@ -955,7 +958,15 @@ def _trade_tool(name: str, title: str, description: str, runner: Any, *, weighte
         ] = None,
         stats: Annotated[
             list[TradeStat] | None,
-            Field(description="Modifier filters (all must match). Use exact mod text; see `stat_candidates` in the result when one is left out."),
+            Field(description="Modifier filters (all must match, unless `min_matches` is given). Use exact mod text; see `stat_candidates` in the result when one is left out."),
+        ] = None,
+        required_stats: Annotated[
+            list[TradeStat] | None,
+            Field(description="Modifiers every result must have, like the one the build cannot do without ('+2 to Level of all Spell Skills', '+25 to Spirit'). `min_matches` counts `stats` only."),
+        ] = None,
+        min_matches: Annotated[
+            int | None,
+            Field(ge=1, description="At least this many of `stats` must match instead of all. For an upgrade with 4 wanted mods use 3: few items have all."),
         ] = None,
         min_pdps: Annotated[float | None, Field(description="Minimum physical DPS (weapons).")] = None,
         max_pdps: Annotated[float | None, Field(description="Maximum physical DPS (weapons).")] = None,
@@ -973,6 +984,8 @@ def _trade_tool(name: str, title: str, description: str, runner: Any, *, weighte
         max_evasion: Annotated[float | None, Field(description="Maximum evasion.")] = None,
         min_energy_shield: Annotated[float | None, Field(description="Minimum energy shield.")] = None,
         max_energy_shield: Annotated[float | None, Field(description="Maximum energy shield.")] = None,
+        min_runic_ward: Annotated[float | None, Field(description="Minimum Runic Ward.")] = None,
+        max_runic_ward: Annotated[float | None, Field(description="Maximum Runic Ward.")] = None,
         min_block: Annotated[float | None, Field(description="Minimum block chance of the shield, in percent.")] = None,
         max_block: Annotated[float | None, Field(description="Maximum block chance of the shield, in percent.")] = None,
         min_spirit: Annotated[float | None, Field(description="Minimum spirit.")] = None,
@@ -1006,8 +1019,9 @@ def _trade_tool(name: str, title: str, description: str, runner: Any, *, weighte
     ) -> dict[str, Any]:
         given = dict(locals())
         spec = {key: given[key] for key in _TRADE_SPEC_KEYS if given.get(key) is not None}
-        if stats:
-            spec["stats"] = [s.model_dump(exclude_none=True) if isinstance(s, TradeStat) else s for s in stats]
+        for key in ("stats", "required_stats"):
+            if given.get(key):
+                spec[key] = [s.model_dump(exclude_none=True) if isinstance(s, TradeStat) else s for s in given[key]]
         if build or slot:
             if not (build and slot):
                 return {"error": "invalid_input", "message": "A PoB2-weighted link needs both `build` and `slot`."}
@@ -1025,7 +1039,7 @@ def _trade_tool(name: str, title: str, description: str, runner: Any, *, weighte
 _TRADE_SPEC_KEYS = (
     "category", "rarity", "item_name", "base_type",
     *(f"{bound}_{key}" for key in EQUIPMENT_FILTERS for bound in ("min", "max")),
-    "max_level", "min_item_level", "corrupted", "max_price", "price_currency", "status", "league",
+    "min_matches", "max_level", "min_item_level", "corrupted", "max_price", "price_currency", "status", "league",
 )
 
 

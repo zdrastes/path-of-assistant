@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # One-command Linux installer for Path of Assistant:
-#   curl -fsSL https://raw.githubusercontent.com/ariftahab/path-of-assistant/main/installer/install-linux.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zdrastes/path-of-assistant/main/installer/install-linux.sh | bash
 #
 # Safe to re-run for updates: never overwrites backend/.env, backend/data/sessions.db,
 # backend/data/app_settings.json, backend/data/pob_builds/, or backend/.venv/.
 set -euo pipefail
 
-REPO="ariftahab/path-of-assistant"
+REPO="zdrastes/path-of-assistant"
 INSTALL_DIR="${POA_INSTALL_DIR:-$HOME/.local/share/PathOfAssistant}"
 ASSET_NAME="PathOfAssistant-linux.tar.gz"
 VERSION=""

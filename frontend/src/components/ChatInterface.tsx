@@ -77,6 +77,7 @@ import BuildMemoryModal from "./BuildMemoryModal";
 import EquipmentPaperdoll from "./EquipmentPaperdoll";
 import ChatItemComparison from "./ChatItemComparison";
 import CliQuotaAlert from "./CliQuotaAlert";
+import GoogleSignIn from "./GoogleSignIn";
 import ChatToolbar from "./ChatToolbar";
 import ItemPasteModal from "./ItemPasteModal";
 import SettingsModal from "./SettingsModal";
@@ -110,6 +111,8 @@ interface UIMessage {
   passivePlan?: PassivePlan | null;
   isStreaming?: boolean;
   error?: string;
+  /** No answer because the CLI has no Google account: offers the sign-in instead of the error */
+  signIn?: boolean;
 }
 
 function toUIMessage(m: StoredMessage): UIMessage {
@@ -1103,7 +1106,7 @@ export default function ChatInterface() {
                 return { ...msg, isStreaming: false };
               }
               if (event.type === "error") {
-                return { ...msg, isStreaming: false, error: event.message };
+                return { ...msg, isStreaming: false, error: event.message, signIn: event.sign_in };
               }
               return msg;
             })
@@ -1144,6 +1147,12 @@ export default function ChatInterface() {
   const handleAskAboutItem = (comparison: OverlayComparisonResult) => {
     const { prompt, element } = askAboutComparison(comparison);
     sendMessage(prompt, element);
+  };
+
+  /** Put the question before this unanswered message back into the box, unless something is typed there. */
+  const restoreQuestion = (answerId: string) => {
+    const question = messages[messages.findIndex((m) => m.id === answerId) - 1];
+    if (question?.role === "user" && !input.trim()) prefillInput(question.content);
   };
 
   // Put the start of a question before whatever is already typed
@@ -1892,6 +1901,14 @@ export default function ChatInterface() {
                                     </span>
                                   </span>
                                 )}
+                              {(loadedBuild.pob_stats.defence?.runic_ward ?? 0) > 0 && (
+                                <span title={ts("Runic Ward")}>
+                                  <span className="font-sans text-[9.5px] text-[#8c7873]">{ts("Runic Ward")} </span>
+                                  <span className="font-semibold text-[#7fd6c2]">
+                                    {Math.round(loadedBuild.pob_stats.defence?.runic_ward ?? 0).toLocaleString()}
+                                  </span>
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -2436,7 +2453,11 @@ export default function ChatInterface() {
                         <PassivePlanSummary plan={msg.passivePlan} onShow={showPlanOnTree} />
                       )}
 
-                      {msg.error && (
+                      {msg.signIn && (
+                        <GoogleSignIn onSignedIn={() => restoreQuestion(msg.id)} />
+                      )}
+
+                      {msg.error && !msg.signIn && (
                         <div className="mt-2.5 space-y-2 rounded-md border border-[#8f2929]/70 bg-[#220c0e] px-3.5 py-3 text-xs text-[#f3d4d4]">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="space-y-1">
@@ -2763,6 +2784,7 @@ export default function ChatInterface() {
 
       <BuildMemoryModal
         isOpen={memoryModalOpen}
+        sessionId={activeSessionId}
         sessionTitle={activeTitle}
         memory={activeMemory}
         onClose={() => setMemoryModalOpen(false)}

@@ -1,28 +1,14 @@
-"""Download the latest PoE 2 passive skill tree from PathOfBuilding-PoE2 and convert to JSON.
+"""Turn the passive tree of Path of Building 2 (``TreeData/<version>/tree.json`` or ``tree.lua``) into ours.
 
-Usage:
-    python scripts/update_tree.py [version]
-Example:
-    python scripts/update_tree.py 1_0
+Used for the tree of the installed PoB2 (``app/pob_data.py``) and for the copy we ship
+(``scripts/update_pob2_data.py``).
 """
 
 from __future__ import annotations
 
-import json
 import math
 import re
-import sys
-from pathlib import Path
 from typing import Any
-
-import httpx
-
-DEFAULT_VERSION = "1_0"
-RAW_URL_TEMPLATE = (
-    "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/"
-    "src/TreeData/{version}/tree.lua"
-)
-OUT_PATH = Path(__file__).resolve().parent.parent / "data" / "tree.json"
 
 
 class LuaTableParser:
@@ -195,6 +181,17 @@ def _regroup(new: list[str], old: list[str]) -> list[str]:
     return out
 
 
+def _join_known(lines: list[str], known: dict[tuple[str, ...], str]) -> list[str]:
+    """Join the lines that are one stat text elsewhere in the previous file."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(lines):
+        end = next((e for e in range(len(lines), pos + 1, -1) if tuple(lines[pos:e]) in known), None)
+        out.append(known[tuple(lines[pos:end])] if end else lines[pos])
+        pos = end or pos + 1
+    return out
+
+
 def _text_lines(stat: str) -> list[str]:
     return [line for line in stat.split("\n") if line.strip()]
 
@@ -206,9 +203,19 @@ def merge_previous(tree: dict[str, Any], previous: dict[str, Any]) -> dict[str, 
     default: other tools still write those ids, and ``canonical_id`` maps them to the node.
     """
     old_nodes = previous.get("nodes") or {}
+    same_tree = tree.get("version") == previous.get("version")  # another tree can reuse the ids
+    # By their lines: a patch can move a passive to a node with another id
+    known = {
+        tuple(_text_lines(stat)): stat
+        for old in old_nodes.values()
+        for stat in old.get("stats") or []
+        if len(_text_lines(stat)) > 1
+    }
     for nid, node in tree["nodes"].items():
         old = old_nodes.get(nid)
-        if not old:
+        if not same_tree or not old or old.get("name") != node["name"]:
+            node["stats"] = _join_known(node["stats"], known)
+        if not same_tree or not old:
             continue
         node["stats"] = _regroup(node["stats"], old.get("stats") or [])
         for key, old_option in (old.get("options") or {}).items():
@@ -374,38 +381,3 @@ def normalize_tree(raw: dict[str, Any], version: str) -> dict[str, Any]:
         "classes": classes,
         "nodes": nodes,
     }
-
-
-def main() -> None:
-    version = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_VERSION
-    url = RAW_URL_TEMPLATE.format(version=version)
-    print(f"Downloading PoE 2 tree ({version}) from {url} ...")
-    resp = httpx.get(url, headers={"User-Agent": "PoE2BuildAssistant/1.0"}, timeout=60.0)
-    resp.raise_for_status()
-    print(f"Downloaded {len(resp.text):,} bytes. Parsing Lua table...")
-
-    raw = LuaTableParser(resp.text).parse()
-    normalized = normalize_tree(raw, version)
-    if OUT_PATH.exists():
-        previous = json.loads(OUT_PATH.read_text(encoding="utf-8"))
-        if previous.get("version") == version:
-            normalized = merge_previous(normalized, previous)
-
-    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(json.dumps(normalized, ensure_ascii=False), encoding="utf-8")
-
-    nodes = normalized["nodes"]
-    keystones = sum(1 for n in nodes.values() if n["isKeystone"])
-    notables = sum(1 for n in nodes.values() if n["isNotable"])
-    asc_nodes = sum(1 for n in nodes.values() if n["ascendancyName"])
-    with_edges = sum(1 for n in nodes.values() if n["neighbors"])
-    print(
-        f"Saved {OUT_PATH} ({OUT_PATH.stat().st_size / 1024:.1f} KB): "
-        f"{len(nodes)} nodes ({keystones} Keystones, {notables} Notables, "
-        f"{asc_nodes} Ascendancy, {with_edges} with graph edges)."
-    )
-    print("Classes:", [c["name"] for c in normalized["classes"]])
-
-
-if __name__ == "__main__":
-    main()

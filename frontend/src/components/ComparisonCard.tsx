@@ -7,6 +7,7 @@ import { type MessageKey, statLabel } from "@/lib/translate";
 import { RuneSocketPip } from "./ItemHoverCard";
 import ItemValueSection from "./ItemValueSection";
 import ItemSaleSection from "./ItemSaleSection";
+import JewelSocketList from "./JewelSocketList";
 
 interface ComparisonCardProps {
   comparison: OverlayComparisonResult;
@@ -107,10 +108,12 @@ export default function ComparisonCard({
   const eqSockets = Math.max(comparison.equipped?.sockets ?? 0, eqFilled);
   const { candidate, equipped } = comparison;
   const valueLines = (comparison.item_value?.mods || []).flatMap((m) => m.lines);
+  const jewelSockets = comparison.jewel_sockets || [];
+  const jewelNames = jewelSockets.flatMap((s) => [...s.path, s.replaces, s.elsewhere?.dps?.name, s.elsewhere?.ehp?.name]);
   const { locName, locStat } = useLocalizedGameTexts(
-    [candidate.name, candidate.base_type, candidate.item_class, equipped?.name, applied?.replaced, ...eqRunes].filter(
-      (name): name is string => Boolean(name)
-    ),
+    [
+      candidate.name, candidate.base_type, candidate.item_class, equipped?.name, applied?.replaced, ...eqRunes, ...jewelNames,
+    ].filter((name): name is string => Boolean(name)),
     [...(candidate.mods || []), ...candRuneMods, ...eqRuneMods, ...valueLines]
   );
   // Mods listed with their tier further down are not listed twice
@@ -120,6 +123,8 @@ export default function ComparisonCard({
   // "Equipped" needs PoB2's result for exactly the slot shown (for rings: the one selected)
   const canEquip =
     !applied &&
+    // A jewel also needs its passives allocated: that is done in PoB2
+    jewelSockets.length === 0 &&
     characterShown &&
     Boolean(comparison.session_id) &&
     Boolean(comparison.matched_slot) &&
@@ -286,6 +291,7 @@ export default function ComparisonCard({
               [
                 [ts("Life"), character.life_before, character.life_after],
                 ["ES", character.energy_shield_before, character.energy_shield_after],
+                [ts("Runic Ward"), character.runic_ward_before, character.runic_ward_after],
                 ["EHP", character.ehp_before, character.ehp_after],
               ] as [string, number | undefined, number | undefined][]
             )
@@ -325,6 +331,14 @@ export default function ComparisonCard({
             </div>
           )}
         </div>
+      )}
+      {jewelSockets.length > 0 && (
+        <JewelSocketList
+          sockets={jewelSockets}
+          selected={comparison.matched_slot}
+          locName={locName}
+          onSelect={onSelectSlot}
+        />
       )}
       {characterPending && !pendingTimedOut && (
         <div className="rounded-lg border border-[#dfba78]/25 bg-[#120a0b] p-2.5 text-[11px] text-[#c9a86a]">

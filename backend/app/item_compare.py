@@ -102,6 +102,7 @@ SLOT_CLASS_MAP: dict[str, list[str]] = {
     "life flasks": ["flask1", "flask2"],
     "mana flasks": ["flask2", "flask1"],
     "charms": ["charm1", "charm2", "charm3"],
+    "jewels": ["jewel"],
     # Turkish
     "miğfer": ["helmet"],
     "miğferler": ["helmet"],
@@ -131,7 +132,14 @@ SLOT_CLASS_MAP: dict[str, list[str]] = {
     "mana şişeleri": ["flask2", "flask1"],
     "tılsım": ["charm1", "charm2", "charm3"],
     "tılsımlar": ["charm1", "charm2", "charm3"],
+    "mücevher": ["jewel"],
+    "mücevherler": ["jewel"],
 }
+# A jewel socket of the passive tree: "jewel:<node id>". Not in SLOT_LABELS, because "Equipped" cannot fill it
+_JEWEL_SLOT = "jewel"
+_JEWEL_LABEL = "Jewel Socket"
+_JEWEL_BASES = frozenset({"ruby", "emerald", "sapphire", "diamond"})
+_JEWEL_REMINDER = "Place into an allocated Jewel Socket"
 
 SLOT_LABELS: dict[str, str] = {
     "mainHand": "Main Hand",
@@ -228,6 +236,8 @@ def infer_candidate_slots(item: dict[str, Any]) -> list[str]:
         return ["charm1", "charm2", "charm3"]
     if any(k in base for k in ("flask", "şişe")):
         return ["flask1", "flask2"]
+    if base.removeprefix("time-lost ") in _JEWEL_BASES:
+        return [_JEWEL_SLOT]
     return []
 
 
@@ -290,6 +300,10 @@ def _extract_metrics_from_equipped(equipped: dict[str, Any]) -> dict[str, Any]:
             m = _POB_STAT_NUM_RE.search(line.split(":", 1)[1])
             if m:
                 defences["energy_shield"] = float(m.group(1))
+        elif low.startswith("runic ward:"):
+            m = _POB_STAT_NUM_RE.search(line.split(":", 1)[1])
+            if m:
+                defences["runic_ward"] = float(m.group(1))
         elif low.startswith("block chance:"):
             m = _POB_STAT_NUM_RE.search(line.split(":", 1)[1])
             if m:
@@ -465,6 +479,7 @@ CHARACTER_UNAVAILABLE_MESSAGES: dict[str, str] = {
     "pob2_build_unreadable": "PoB2 could not load this session's build.",
     "pob2_item_unreadable": "PoB2 could not read this item.",
     "pob2_slot_mismatch": "PoB2 found no matching slot for this item in this build.",
+    "no_jewel_socket": "This build has no socket for this jewel, neither allocated nor within 8 passive points.",
     "engine_paused": "The PoB2 engine is paused after repeated failures.",
     "translation_failed": "The item could not be translated to English for PoB2.",
 }
@@ -548,8 +563,30 @@ def character_impact_from_pob(
         (s for s in slots if matched_slot and _paperdoll_slot_in_use(s.get("slot")) == matched_slot),
         None,
     )
-    if chosen is None:
-        return None
+    return _character_impact(pob_calc, chosen, matched_slot) if chosen else None
+
+
+def _attributes_short(base: dict[str, Any], after: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """Attributes the swap leaves below what the worn gear and gems need. PoB2's DPS does not show it."""
+    out = {}
+    for key in ("Str", "Dex", "Int"):
+        lacks = (after.get(f"Req{key}") or 0) - (after.get(key) or 0)
+        if lacks > 0 and lacks > (base.get(f"Req{key}") or 0) - (base.get(key) or 0):
+            out[key] = {"has": round(after.get(key) or 0), "needed": round(after[f"Req{key}"])}
+    return out
+
+
+def _attribute_warnings(short: dict[str, dict[str, int]] | None) -> list[str]:
+    """One line per attribute in ``attributes_short``."""
+    names = {"Str": "Strength", "Dex": "Dexterity", "Int": "Intelligence"}
+    return [
+        f"Not enough {names[key]} for your gear and gems after this swap: {lack['has']} of {lack['needed']} (PoB2)."
+        for key, lack in (short or {}).items()
+    ]
+
+
+def _character_impact(pob_calc: dict[str, Any], chosen: dict[str, Any], matched_slot: str | None) -> dict[str, Any]:
+    """Before/after character stats of one entry of PoB2's ``slots``."""
     base = pob_calc.get("base") or {}
     after = chosen.get("stats") or {}
     dps_stat = str(pob_calc.get("dps_stat") or "CombinedDPS")
@@ -583,7 +620,7 @@ def character_impact_from_pob(
         impact["dps_before_without_barrage"] = round(float(off_before or 0), 1)
         impact["dps_after_without_barrage"] = round(float(off_after), 1)
 
-    for key, label in (("Life", "life"), ("EnergyShield", "energy_shield"), ("TotalEHP", "ehp")):
+    for key, label in (("Life", "life"), ("EnergyShield", "energy_shield"), ("Ward", "runic_ward"), ("TotalEHP", "ehp")):
         b, a = _num(base, key), _num(after, key)
         if b is not None and a is not None:
             impact[f"{label}_before"] = round(b, 1)
@@ -610,6 +647,8 @@ def character_impact_from_pob(
     if have_totals:
         impact["resistance_totals"] = totals
         impact["ele_res_delta"] = int(round(ele_delta))
+    if short := _attributes_short(base, after):
+        impact["attributes_short"] = short
     if "life_before" in impact:
         impact["life_delta"] = int(round(impact["life_after"] - impact["life_before"]))
     return impact
@@ -633,6 +672,141 @@ def apply_english_metrics(item: dict[str, Any], english_text: str) -> None:
             item.pop(key, None)
 
 
+def _gain_pct(before: Any, after: Any) -> float | None:
+    if not isinstance(before, (int, float)) or not isinstance(after, (int, float)) or before <= 0:
+        return None
+    return round((after - before) / before * 100.0, 1)
+
+
+def _jewel_socket_row(
+    pob_calc: dict[str, Any], entry: dict[str, Any], elsewhere: dict[int, dict[str, Any]]
+) -> dict[str, Any]:
+    """One jewel socket for the card and the chat: its cost in passive points and what the jewel gives there."""
+    base, stats = pob_calc.get("base") or {}, entry.get("stats") or {}
+    keys = {"dps": str(pob_calc.get("dps_stat") or "CombinedDPS"), "ehp": "TotalEHP"}
+    points = int(entry.get("points") or 0)
+    row: dict[str, Any] = {
+        "slot": f"{_JEWEL_SLOT}:{entry['node_id']}",
+        "points": points,
+        "path": list(entry.get("path") or []),
+        "replaces": entry.get("equipped") or None,
+        **({"already_socketed": True} if entry.get("worn") else {}),
+        **{f"{kind}_pct": _gain_pct(base.get(key), stats.get(key)) for kind, key in keys.items()},
+    }
+    if warnings := _attribute_warnings(_attributes_short(base, stats)):
+        row["warnings"] = warnings
+    if entry.get("path_stats"):
+        # What the passives on the way give by themselves: that part is not the jewel's
+        for kind, key in keys.items():
+            row[f"path_{kind}_pct"] = _gain_pct(base.get(key), entry["path_stats"].get(key))
+    best = elsewhere.get(points)
+    if best:
+        row["elsewhere"] = {
+            kind: {"name": best[kind]["name"], "points": best[kind]["points"], "pct": _gain_pct(base.get(key), best[kind]["value"])}
+            for kind, key in keys.items()
+            if best.get(kind)
+        }
+    return row
+
+
+def _jewel_verdict(row: dict[str, Any]) -> str:
+    """Damage decides, EHP when the damage hardly changes. A new socket must also beat the best other passive.
+
+    Never an upgrade when gear or gems would lack an attribute (``warnings``).
+    """
+    kind = "dps" if abs(row["dps_pct"] or 0) >= _CHARACTER_DPS_THRESHOLD_PCT else "ehp"
+    pct = row[f"{kind}_pct"] or 0
+    if abs(pct) < _CHARACTER_DPS_THRESHOLD_PCT:
+        return "sidegrade"
+    if pct < 0:
+        return "downgrade"
+    other = ((row.get("elsewhere") or {}).get(kind) or {}).get("pct") or 0
+    return "upgrade" if pct > other and not row.get("warnings") else "sidegrade"
+
+
+def _compare_jewel(
+    candidate: dict[str, Any],
+    loaded_build: dict[str, Any] | None,
+    slot_override: str | None,
+    pob_calc: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The comparison of a jewel: only PoB2 can judge it, once per socket (``jewel_sockets``)."""
+    if slot_override and slot_override.split(":")[0] != _JEWEL_SLOT:
+        raise SlotOverrideError(
+            f"This item cannot go in {SLOT_LABELS.get(slot_override, slot_override)} (it fits: {_JEWEL_LABEL})."
+        )
+    candidate = {**candidate, "mods": [m for m in candidate.get("mods") or [] if not str(m).startswith(_JEWEL_REMINDER)]}
+    name = candidate.get("name") or candidate.get("base_type") or "Jewel"
+    result: dict[str, Any] = {
+        "verdict": "inspect",
+        "matched_slot": _JEWEL_SLOT,
+        "matched_slot_label": _JEWEL_LABEL,
+        "available_slots": [],
+        "jewel_sockets": [],
+        "candidate": candidate,
+        "equipped": None,
+        "deltas": {},
+        "resistance_impact": [],
+        "warnings": [],
+        "summary": f"Parsed {name} (PoB2 has not tried it in a jewel socket).",
+    }
+    if not pob_calc or not pob_calc.get("ok"):
+        return result
+    entries = [e for e in pob_calc.get("slots") or [] if e.get("node_id") is not None]
+    if not entries:
+        result["character_unavailable"] = character_unavailable("no_jewel_socket")
+        return result
+
+    elsewhere = {int(e["points"]): e for e in pob_calc.get("elsewhere") or []}
+    rows = {f"{_JEWEL_SLOT}:{e['node_id']}": (_jewel_socket_row(pob_calc, e, elsewhere), e) for e in entries}
+
+    def helps(row: dict[str, Any]) -> float:
+        return (row["dps_pct"] or 0) + (row["ehp_pct"] or 0)
+
+    def rank(slot: str) -> tuple[bool, bool, int, float]:
+        # The cheapest socket where the jewel is an upgrade; one that is already allocated costs nothing
+        option = rows[slot][0]
+        return _jewel_verdict(option) != "upgrade", helps(option) <= 0, option["points"], -helps(option)
+
+    ranked = sorted(rows, key=rank)
+    slot = slot_override if slot_override in rows else ranked[0]
+    row, entry = rows[slot]
+    character = _character_impact(pob_calc, entry, slot)
+
+    parts = [
+        f"{'+' if pct > 0 else ''}{pct}% {label} (PoB2)"
+        for pct, label in ((row["dps_pct"], "Character DPS"), (row["ehp_pct"], "EHP"))
+        if pct
+    ]
+    cost = f"costs {row['points']} passive point{'s' if row['points'] != 1 else ''}" if row["points"] else "already allocated"
+    result.update(
+        verdict=_jewel_verdict(row),
+        matched_slot=slot,
+        jewel_sockets=[r for r, _ in rows.values()],
+        deltas={"character": character},
+        summary=f"{name} in a {_JEWEL_LABEL} ({cost}): " + (" · ".join(parts) or "no change in DPS or EHP (PoB2)"),
+    )
+    if row.get("already_socketed"):
+        result["summary"] = f"{name} is already in a {_JEWEL_LABEL} of this build, so its effect is in the current numbers."
+    result["warnings"] = _attribute_warnings(character.get("attributes_short"))
+    if character["dps_after"] == 0 and (character["dps_before"] or 0) > 0:
+        result["warnings"].insert(0, "Your main skill cannot use this item (PoB2: 0 DPS).")
+    if row["replaces"]:
+        variant = ((loaded_build or {}).get("variants") or [{}])[0] or {}
+        jewels = (variant.get("passives") or {}).get("jewels") or []
+        worn = next((j for j in jewels if str(j.get("node_id")) == str(entry["node_id"])), {})
+        result["equipped"] = {
+            "slot": slot,
+            "name": worn.get("name") or row["replaces"],
+            "rarity": worn.get("rarity"),
+            "item_class": worn.get("item_class"),
+            "icon_url": worn.get("icon_url") or "",
+            "stats": worn.get("stats") or [],
+            "modifiers": worn.get("modifiers") or [],
+        }
+    return result
+
+
 def compare_item_against_build(
     raw_text: str,
     loaded_build: dict[str, Any] | None = None,
@@ -642,7 +816,8 @@ def compare_item_against_build(
     """Parse a PoE 2 Ctrl+C item and compare it deterministically against the equipped slot in loaded_build.
 
     ``pob_calc`` is the optional result of equipping the item in the user's own PoB2
-    (see ``app.pob_engine``); when present the verdict follows PoB2's character DPS.
+    (see ``app.pob_engine``); when present the verdict follows PoB2's character DPS, unless its EHP
+    moves the other way by at least as much.
     """
     if not looks_like_item_copy(raw_text):
         raise ValueError(NOT_AN_ITEM_MESSAGE)
@@ -663,6 +838,8 @@ def compare_item_against_build(
 
     candidate_slots = infer_candidate_slots(candidate)
     slot_override = normalise_slot(slot_override) or slot_override
+    if candidate_slots == [_JEWEL_SLOT]:
+        return _compare_jewel(candidate, loaded_build, slot_override, pob_calc)
     if slot_override and candidate_slots:
         allowed = set(candidate_slots)
         if "leftRing" in allowed:
@@ -745,7 +922,7 @@ def compare_item_against_build(
     cand_def = candidate.get("defences") or {}
     eq_def = eq_metrics.get("defences") or {}
     def_deltas: dict[str, float] = {}
-    for key in ("armour", "evasion_rating", "energy_shield", "block_chance", "spirit"):
+    for key in ("armour", "evasion_rating", "energy_shield", "runic_ward", "block_chance", "spirit"):
         c_val = cand_def.get(key)
         e_val = eq_def.get(key)
         if c_val is not None or e_val is not None:
@@ -770,7 +947,7 @@ def compare_item_against_build(
     cand_hi = candidate.get("highlights") or {}
     eq_hi = eq_metrics.get("highlights") or {}
     hi_deltas: dict[str, int] = {}
-    for key in ("max_life", "max_es", "max_mana", "spirit", "movement_speed"):
+    for key in ("max_life", "max_es", "max_ward", "max_mana", "spirit", "movement_speed"):
         diff = int(cand_hi.get(key, 0)) - int(eq_hi.get(key, 0))
         if diff != 0:
             hi_deltas[key] = diff
@@ -786,6 +963,7 @@ def compare_item_against_build(
     character_missing: dict[str, Any] | None = None
     if character:
         deltas["character"] = character
+        warnings[:0] = _attribute_warnings(character.get("attributes_short"))
     elif pob_calc and pob_calc.get("ok"):
         offered = [str(s.get("slot")) for s in (pob_calc.get("slots") or []) if s.get("slot")]
         wanted = SLOT_LABELS.get(matched_slot or "", matched_slot or "this")
@@ -808,6 +986,9 @@ def compare_item_against_build(
         summary_parts.append(f"{sign}{char_pct}% Character DPS (PoB2)")
         if character.get("dps_after") == 0 and (character.get("dps_before") or 0) > 0:
             warnings.insert(0, "Your main skill cannot use this item (PoB2: 0 DPS).")
+    ehp_pct = _gain_pct(character.get("ehp_before"), character.get("ehp_after")) if character else None
+    if ehp_pct:
+        summary_parts.append(f"{'+' if ehp_pct > 0 else ''}{ehp_pct}% EHP (PoB2)")
     if "dps" in deltas:
         pct = deltas["dps"]["pct"]
         summary_parts.append(f"{'+' if pct > 0 else ''}{pct}% Weapon DPS")
@@ -836,6 +1017,9 @@ def compare_item_against_build(
 
     if char_pct is not None and abs(char_pct) >= _CHARACTER_DPS_THRESHOLD_PCT:
         verdict = "upgrade" if char_pct > 0 else "downgrade"
+        # Damage bought with at least as much survivability (or the other way round) is a trade-off
+        if character.get("dps_after") != 0 and char_pct * (ehp_pct or 0) < 0 and abs(ehp_pct) >= abs(char_pct):
+            verdict = "sidegrade"
     elif "dps" in deltas and char_pct is None:
         pct = deltas["dps"]["pct"]
         if pct >= 3.0:
@@ -864,6 +1048,9 @@ def compare_item_against_build(
             verdict = "upgrade"
         elif score <= -1 or (warnings and score <= 0):
             verdict = "downgrade"
+    # PoB2's numbers still count the gear and gems that this swap leaves short of an attribute
+    if verdict == "upgrade" and character and character.get("attributes_short"):
+        verdict = "sidegrade"
 
     if life_delta:
         summary_parts.append(f"{'+' if life_delta > 0 else ''}{life_delta} Life")

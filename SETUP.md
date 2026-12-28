@@ -1,7 +1,7 @@
 # PoE 2 Oracle — Setup Guide
 
 > **Windows users (easiest way — no terminal, Git, or Node.js):**
-> Download **[`PathOfAssistant-Setup.exe`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe)**, double-click it (if Windows shows *"Windows protected your PC"*, click **More info → Run anyway**), sign in with your free Google account when your browser opens, and launch from the Desktop icon. It installs to `%LOCALAPPDATA%\PathOfAssistant` without admin rights.
+> Download **[`PathOfAssistant-Setup.exe`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe)**, double-click it (if Windows shows *"Windows protected your PC"*, click **More info → Run anyway**), press Enter when Setup asks which AI to use (or pick your own Codex, OpenCode or Claude Code), sign in with your free Google account when your browser opens, and launch from the Desktop icon. It installs to `%LOCALAPPDATA%\PathOfAssistant` without admin rights.
 >
 > **Linux users (easiest way — no Git or Node.js):**
 > Run `curl -fsSL https://github.com/ariftahab/path-of-assistant/releases/latest/download/install-linux.sh | bash` (or extract **[`PathOfAssistant-linux.tar.gz`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-linux.tar.gz)** and run `./installer/setup.sh`). It installs to `~/.local/share/PathOfAssistant` without sudo and adds an Applications menu shortcut. For PoB2 Item Ratings / Upgrades / character DPS on Linux, install `libluajit-5.1-2` (Debian/Ubuntu) or `luajit` (Arch/Fedora).
@@ -38,7 +38,7 @@
   - **`amp`** — Sourcegraph Amp CLI (`amp -x --stream-json`)
   - **`goose`** — Block Goose CLI (`goose run --output-format stream-json`)
 - **Deterministic PoE 2 Engines (100% Free, Local):**
-  - `backend/data/tree.json`: Full PoE 2 v1.0 Passive Skill Tree (5,443 nodes, x/y coordinates, BFS shortest-path & stat aggregation).
+  - `backend/data/tree.json`: Full PoE 2 v1.0 Passive Skill Tree (5,459 nodes, x/y coordinates, BFS shortest-path & stat aggregation).
   - `backend/app/item_parser.py`: Deterministic PoE 2 `Ctrl+C` item DPS & resistance calculator.
   - `backend/app/pob_parser.py`: Path of Building 2 (PoB2) importer (share code, `pobb.in`, and 1-click local PoB2 XML refresh) extracting authoritative `<PlayerStat>` calculations (DPS, Life/ES/Spirit, EHP, Act-adjusted resistances) and `<Config>` settings, plus `poe2wiki.net` artwork enrichment.
   - `backend/app/tools/wiki.py`: Official `poe2wiki.net` MediaWiki + Cargo JSON API (12h cache).
@@ -202,13 +202,13 @@ The assistant can build `pathofexile.com/trade2` search links without any settin
 - **While it is off:** nothing is sent; the tool returns `error: price_check_disabled` and the assistant passes on the explanation and a trade search link instead of a price.
 - **While it is on:** every result carries a `disclosure` with the notice above. The tool uses at most half of each of GGG's rate-limit rules and at most 4 new checks per minute, and answers "try again in N seconds/minutes" instead of going further.
 
-### Refresh PoE 2 Passive Skill Tree (Optional — `tree.json` is already bundled)
-To update `backend/data/tree.json` for a newer PoE 2 patch:
+### Game data after a PoE 2 patch (nothing to do)
+The passive tree and the weapon bases are read from your installed Path of Building 2, so updating PoB2 is enough. Without PoB2 the app uses the copies in `backend/data/`, which come with every release. To refresh those copies yourself:
 ```bash
 # Windows
-.\.venv\Scripts\python.exe scripts\update_tree.py 1_0
+.\.venv\Scripts\python.exe -m scripts.update_pob2_data
 # macOS / Linux
-./.venv/bin/python scripts/update_tree.py 1_0
+./.venv/bin/python -m scripts.update_pob2_data
 ```
 
 ### Verify Backend Tests

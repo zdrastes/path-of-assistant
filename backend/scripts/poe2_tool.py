@@ -2,7 +2,7 @@
 
 Usage (from backend/):
   python scripts/poe2_tool.py wiki-search "<query>"
-  python scripts/poe2_tool.py wiki-page "<exact title>"
+  python scripts/poe2_tool.py wiki-page "<exact title>" ["<another title>" ...]
   python scripts/poe2_tool.py items [--name ...] [--item-class ...] [--rarity ...] [--stat ...]
   python scripts/poe2_tool.py skills [--name ...] [--weapon ...] [--stat ...]
   python scripts/poe2_tool.py gems [--name ...] [--for-skill "<skill>"] [--query "<words>"] [--type all|skill|support]
@@ -10,6 +10,11 @@ Usage (from backend/):
   python scripts/poe2_tool.py support-gems --id <build id> [--skill "<skill>"] [--max-tier 1-5]
       Which supports raise a skill's damage: each one that fits is put into the skill in Path of Building 2.
       Without --skill the three skills with the most damage. --max-tier is the level of the uncut support gem.
+  python scripts/poe2_tool.py try-skill --id <build id> --skill "<skill>" [--instead-of "<skill of the build>"] [--level N] [--max-tier 1-5]
+      A skill the build does NOT have, calculated in a copy of the build in Path of Building 2, with its best supports.
+      --instead-of takes one of the build's skills out for it. support-gems does the same for a skill the build lacks.
+  python scripts/poe2_tool.py spirit-skills --id <build id> [--level N]
+      Every Spirit skill the build's free Spirit pays for, measured in Path of Building 2: damage and defences now and while active.
   python scripts/poe2_tool.py runes --id <build id> [--slot "Weapon 1"] [--try "Weapon 1=<rune>, <rune>" ...]
       Runes measured in Path of Building 2 without socketing them: the best ones for each equipped item, or with --try
       the build with exactly those runes (name the rune of every socket of that item; None = empty).
@@ -26,7 +31,7 @@ Usage (from backend/):
       Which passives to take next (--mode next: N new points) or to swap (respec: refund up to N and spend them again),
       measured with the installed Path of Building 2. --session asks the running app and shows it on the passive tree.
   python scripts/poe2_tool.py trade-link [--category ...] [--rarity ...] [--name ...] [--stat "+80 to maximum Life" ...]
-                                         [--min-pdps N] [--max-pdps N] [--max-level N] [--max-price N --currency exalted] [--league ...]
+                                         [--min-pdps N] [--max-pdps N] [--min-matches N] [--max-level N] [--max-price N --currency exalted] [--league ...]
       --stat takes exact mod text; a type prefix picks the mod source: "pseudo:+60 total maximum Life",
       "implicit:+30 to maximum Life", "rune:+12% to Fire Resistance" (also fractured, crafted, enchant, desecrated, sanctum, skill).
       Text that could mean several trade stats is left out of the link and listed in `stat_candidates`: run it again
@@ -67,16 +72,21 @@ from app.passive_respec import GOALS, MAX_POINTS, MODES
 from app.tools.equip_compared import equip_last_compared
 from app.tools.passive_respec_tool import respec_for_build, respec_for_session, stored_build_xml
 from app.rune_advice import rune_advice, try_runes
+from app.item_trial import try_item
+from app.skill_trial import spirit_skills, try_skill
 from app.support_advice import MAX_TIER, support_advice
 from app.tools.trade import EQUIPMENT_FILTERS, STAT_TYPE_ALIASES, STAT_TYPES, build_trade_search_link
 from app.tools.trade_price import price_check
+from app.build_check import build_check
+from app.build_mechanics import explain_conditions
 from app.tools.wiki import (
     get_poe2_wiki_page,
+    get_poe2_wiki_pages,
     query_poe2_items,
     query_poe2_skills,
     search_poe2_wiki,
 )
-from app.weighted_trade import build_trade_link
+from app.weighted_trade import build_trade_link, slot_mods
 
 
 def split_stat_type(raw: str) -> dict[str, str] | str:
@@ -105,7 +115,7 @@ def main() -> None:
     p_ws.add_argument("--limit", type=int, default=5)
 
     p_wp = sub.add_parser("wiki-page")
-    p_wp.add_argument("title")
+    p_wp.add_argument("title", nargs="+", help="Exact page titles; several are read at once, without their level tables")
 
     p_it = sub.add_parser("items")
     p_it.add_argument("--name", default=None)
@@ -131,6 +141,28 @@ def main() -> None:
     p_su.add_argument("--id", required=True)
     p_su.add_argument("--skill", default=None, help="One skill of the build; without it the three with the most damage")
     p_su.add_argument("--max-tier", type=int, default=None, choices=range(1, MAX_TIER + 1), help="Level of the uncut support gem")
+
+    p_sk2 = sub.add_parser("try-skill", help="A skill the loaded build does not have, measured with the installed PoB2")
+    p_sk2.add_argument("--id", required=True)
+    p_sk2.add_argument("--skill", required=True)
+    p_sk2.add_argument("--instead-of", default=None, help="The skill of the build it would replace")
+    p_sk2.add_argument("--level", type=int, default=None, help="Gem level; without it that of the replaced or main skill")
+    p_sk2.add_argument("--max-tier", type=int, default=None, choices=range(1, MAX_TIER + 1), help="Level of the uncut support gem")
+
+    p_sp = sub.add_parser("spirit-skills", help="What the loaded build's free Spirit could buy, measured with the installed PoB2")
+    p_sp.add_argument("--id", required=True)
+    p_sp.add_argument("--level", type=int, default=None, help="Gem level; without it that of the main skill")
+
+    p_ti = sub.add_parser("try-item", help="Any item, or a worn one after a craft, measured with the installed PoB2")
+    p_ti.add_argument("--id", required=True)
+    p_ti.add_argument("--base", default=None, help="English base type, e.g. 'Lapis Amulet'; without it that of the item worn in --slot")
+    p_ti.add_argument("--mod", dest="mods", action="append", default=[], help="One English mod line, repeatable; implicits and runes too")
+    p_ti.add_argument("--slot", default=None, help="PoB2 slot, e.g. 'Ring 1'; without it every slot the item fits")
+    p_ti.add_argument("--change", default=None, metavar="SLOT", help="Start from the item worn here: --mod adds, --remove takes out")
+    p_ti.add_argument("--remove", action="append", default=[], help="Text of a mod to take out of the --change item")
+    p_ti.add_argument("--name", default=None)
+    p_ti.add_argument("--rarity", default="rare", choices=("normal", "magic", "rare", "unique"))
+    p_ti.add_argument("--quality", type=int, default=None)
 
     p_ru = sub.add_parser("runes", help="Runes for a loaded build, measured with the installed PoB2")
     p_ru.add_argument("--id", required=True)
@@ -172,6 +204,15 @@ def main() -> None:
     p_tn.add_argument("--class", dest="class_name", default=None, help="Character class for class-specific passives")
     p_tn.add_argument("--ascendancy", default=None, help="Character ascendancy for ascendancy-specific passives")
 
+    p_bc = sub.add_parser("build-check", help="Supports, runes, Spirit and next passives of a build, measured side by side")
+    p_bc.add_argument("--id", required=True, help="PoB2 build id (40 characters)")
+    p_bc.add_argument("--session", default=None, help="Session id of the chat: the app then marks the passives on its tree")
+    p_bc.add_argument("--api", default=None, help="Path of Assistant server address")
+    p_bc.add_argument("--points", type=int, default=5, choices=range(1, MAX_POINTS + 1), metavar=f"1-{MAX_POINTS}")
+
+    p_sm = sub.add_parser("slot-mods", help="The weakest worn items and the mods worth most in each slot")
+    p_sm.add_argument("--id", required=True, help="PoB2 build id (40 characters)")
+
     p_pr = sub.add_parser("passive-respec", help="Next passive points or a respec, measured with the installed PoB2")
     p_source = p_pr.add_mutually_exclusive_group(required=True)
     p_source.add_argument("--session", default=None, help="Session id of the chat: calculated by the running app")
@@ -203,12 +244,17 @@ def main() -> None:
             "desecrated, sanctum, skill). Text that could mean several stats is left out and listed in "
             "`stat_candidates`; repeat it with the exact text of one candidate.",
         )
+        p_trade.add_argument(
+            "--must-stat", dest="required_stats", action="append", default=[],
+            help="A mod every result must have, written like --stat. Repeatable; --min-matches does not count it.",
+        )
         for key in EQUIPMENT_FILTERS:
             p_trade.add_argument(f"--min-{key.replace('_', '-')}", dest=f"min_{key}", type=float, default=None)
             p_trade.add_argument(f"--max-{key.replace('_', '-')}", dest=f"max_{key}", type=float, default=None)
         p_trade.add_argument("--max-level", type=int, default=None, help="Max required character level")
         p_trade.add_argument("--min-item-level", type=int, default=None)
         p_trade.add_argument("--corrupted", choices=["yes", "no"], default=None)
+        p_trade.add_argument("--min-matches", type=int, default=None, help="At least N of the --stat mods instead of all (--must-stat mods always match)")
         p_trade.add_argument("--max-price", type=float, default=None)
         p_trade.add_argument("--currency", dest="price_currency", default=None, help="exalted (default), divine, chaos...")
         p_trade.add_argument(
@@ -232,7 +278,7 @@ def main() -> None:
     if args.cmd == "wiki-search":
         out = asyncio.run(search_poe2_wiki(args.query, limit=args.limit))
     elif args.cmd == "wiki-page":
-        out = asyncio.run(get_poe2_wiki_page(args.title))
+        out = asyncio.run(get_poe2_wiki_page(args.title[0]) if len(args.title) == 1 else get_poe2_wiki_pages(args.title))
     elif args.cmd == "items":
         out = asyncio.run(
             query_poe2_items(
@@ -261,7 +307,37 @@ def main() -> None:
         out = stored_build_xml(args.id)
         if isinstance(out, str):
             try:
-                out = support_advice(out, pob_engine, args.skill, args.max_tier)
+                build_xml, out = out, support_advice(out, pob_engine, args.skill, args.max_tier)
+                if out.get("error") == "unknown_skill":
+                    # Not in the build: calculate it in a copy instead of giving up
+                    trial = try_skill(build_xml, pob_engine, args.skill, max_tier=args.max_tier)
+                    out = trial if trial.get("ok") else out
+            finally:
+                pob_engine.shutdown()
+    elif args.cmd == "try-skill":
+        out = stored_build_xml(args.id)
+        if isinstance(out, str):
+            try:
+                out = try_skill(out, pob_engine, args.skill, args.instead_of, args.level, args.max_tier)
+            finally:
+                pob_engine.shutdown()
+    elif args.cmd == "spirit-skills":
+        out = stored_build_xml(args.id)
+        if isinstance(out, str):
+            try:
+                build_xml, out = out, spirit_skills(out, pob_engine, args.level)
+                if out.get("ok"):
+                    rows = [*out["raise_damage"][:6], *out["raise_defences"][:4]]
+                    out["how_the_conditions_work"] = explain_conditions(build_xml, rows)
+            finally:
+                pob_engine.shutdown()
+    elif args.cmd == "try-item":
+        out = stored_build_xml(args.id)
+        if isinstance(out, str):
+            try:
+                out = try_item(
+                    out, pob_engine, args.base, args.mods, args.slot, args.change, args.remove, args.name, args.rarity, args.quality
+                )
             finally:
                 pob_engine.shutdown()
     elif args.cmd == "runes":
@@ -269,6 +345,16 @@ def main() -> None:
         if isinstance(out, str):
             try:
                 out = try_runes(out, pob_engine, args.tries) if args.tries else rune_advice(out, pob_engine, args.slot)
+            finally:
+                pob_engine.shutdown()
+    elif args.cmd == "build-check":
+        found = stored_build_xml(args.id)
+        out = build_check(args.id, args.session, args.api, args.points) if isinstance(found, str) else found
+    elif args.cmd == "slot-mods":
+        out = stored_build_xml(args.id)
+        if isinstance(out, str):
+            try:
+                out = slot_mods(out)
             finally:
                 pob_engine.shutdown()
     elif args.cmd == "pob-build":
@@ -332,9 +418,9 @@ def main() -> None:
         }
         if args.corrupted:
             spec["corrupted"] = args.corrupted == "yes"
-        stats = [split_stat_type(raw) for raw in args.stats]
-        if stats:
-            spec["stats"] = stats
+        for key in ("stats", "required_stats"):
+            if key in spec:
+                spec[key] = [split_stat_type(raw) for raw in spec[key]]
         if args.cmd == "trade-price":
             out = asyncio.run(price_check(spec))
         elif args.build_id and args.slot:

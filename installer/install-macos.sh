@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # One-command macOS installer for Path of Assistant:
-#   curl -fsSL https://raw.githubusercontent.com/ariftahab/path-of-assistant/main/installer/install-macos.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zdrastes/path-of-assistant/main/installer/install-macos.sh | bash
 #
 # Safe to re-run for updates: never overwrites backend/.env, backend/data/sessions.db,
 # backend/data/app_settings.json, backend/data/pob_builds/, or backend/.venv/.
 set -euo pipefail
 
-REPO="ariftahab/path-of-assistant"
+REPO="zdrastes/path-of-assistant"
 INSTALL_DIR="${POA_INSTALL_DIR:-$HOME/Library/Application Support/PathOfAssistant}"
 ASSET_NAME="PathOfAssistant-macos.tar.gz"
 VERSION=""

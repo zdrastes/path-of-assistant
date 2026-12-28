@@ -16,6 +16,8 @@ from typing import Any, Literal, get_args
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, field_validator
 
+from app.cli_api_keys import API_KEYS_KEY, api_key_status, checked_api_key, saved_api_keys
+from app.cli_models import forget_account_models
 from app.config import CliProvider, get_settings
 from app.tools import trade_price
 
@@ -66,6 +68,7 @@ def save_setting(key: str, value: Any, path: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.chmod(0o600)  # the file can hold an API key
     os.replace(tmp, path)
 
 
@@ -153,6 +156,7 @@ def current_settings() -> dict[str, Any]:
                 for cli in get_args(CliProvider)
             ],
         },
+        "api_keys": api_key_status(),
         "open_in_app_window": open_in_app_window if isinstance(open_in_app_window, bool) else True,
         "ui_language": ui_language(),
     }
@@ -172,6 +176,12 @@ class CliModelChoice(BaseModel):
         return value
 
 
+class ApiKeyPatch(BaseModel):
+    cli: CliProvider
+    key: str | None = None  # None = keep the saved one, "" = remove it
+    base_url: str = ""  # "" = the usual one
+
+
 class SettingsPatch(BaseModel):
     trade_price_check_enabled: bool | None = None
     open_in_app_window: bool | None = None
@@ -179,6 +189,7 @@ class SettingsPatch(BaseModel):
     cli_provider: CliProvider | None = None
     cli_fallback_provider: CliProvider | Literal[""] | None = None  # "" = no fallback
     cli_model: CliModelChoice | None = None
+    api_key: ApiKeyPatch | None = None
 
 
 @router.get("/api/settings")
@@ -211,6 +222,21 @@ async def update_settings_endpoint(patch: SettingsPatch) -> dict[str, Any]:
             save_setting(UI_LANGUAGE_KEY, patch.ui_language)
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not save the setting: {exc}")
+    if patch.api_key is not None:
+        cli = patch.api_key.cli
+        try:
+            value = checked_api_key(cli, patch.api_key.key, patch.api_key.base_url)
+            others = {name: api for name, api in saved_api_keys().items() if name != cli}
+            save_setting(API_KEYS_KEY, {**others, cli: value} if value else others)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not save the setting: {exc}")
+        from app.agent import forget_quota_cooldowns  # agent imports this module
+
+        # The key has its own quota and models
+        forget_quota_cooldowns(cli)
+        forget_account_models(cli)
     cli_changes = _cli_changes(patch)
     if cli_changes:
         try:

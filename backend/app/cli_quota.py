@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from app.agent import _cli_subprocess_kwargs, _kill_cli
+from app.cli_api_keys import saved_api_keys
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,8 @@ def cli_quota(provider: str) -> list[dict[str, Any]] | None:
     Empty when the CLI has no way to report it, None when it has one but could not be read now.
     """
     if provider != "agy":  # the only supported CLI with a non-interactive quota command
+        return []
+    if provider in saved_api_keys():  # the account's quota says nothing about the key
         return []
     now = time.monotonic()
     cached = _cache.get(provider)

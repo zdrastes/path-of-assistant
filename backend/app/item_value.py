@@ -114,7 +114,7 @@ def _line_use(line: str, kind: str) -> tuple[Use, bool]:
         return {"any": _CORE}, True
     if "maximum life" in text or "spirit" in text or "rarity of items" in text or "to maximum" in text and "resistance" in text:
         return {"any": _CORE}, False
-    if re.search(r"resistance|armour|evasion|energy shield|block|deflection", text):
+    if re.search(r"resistance|armour|evasion|energy shield|runic ward|block|deflection", text):
         return {"any": 0.75}, False
     if re.search(r"to (?:strength|dexterity|intelligence|all attributes)|life regeneration|flask|charm", text):
         return {"any": _MINOR}, False

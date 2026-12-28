@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import time
 from collections.abc import Callable
 
+from app.cli_api_keys import api_key_args, api_key_env
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,38 @@ _LISTERS: dict[str, tuple[list[str], Callable[[str], ModelList]]] = {
 _CLAUDE_ALIASES = [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus"), ("fable", "Fable")]
 
 
+# Models of `agy` this Google account does not have -> the one used instead. Happens with the
+# Gemini Neon defaults of .env.example on a free account, or when a paid plan ends.
+_substitutes: dict[str, str] = {}
+
+
+def usable_model(provider: str, model: str) -> str:
+    """The model to ask for: ``model``, or its substitute once the account turned out not to have it."""
+    return _substitutes.get(model, model) if provider == "agy" else model
+
+
+def find_substitute(model: str) -> str | None:
+    """Pick and remember an `agy` model this account does have, with the same effort ("-high") if possible.
+
+    Gemini Hydrogen first, the model Setup configures for new installs.
+    """
+    offered = [m["id"] for m in list_cli_models("agy")]
+    if not offered or model in offered:
+        return None
+    effort = model.rsplit("-", 1)[-1]
+    best = min(offered, key=lambda m: (not m.endswith(f"-{effort}"), "hydrogen" not in m))
+    _substitutes[model] = best
+    logger.info("This account has no %s; using %s", model, best)
+    return best
+
+
+def forget_account_models(provider: str = "agy") -> None:
+    """After a sign-in or a new API key: another account can have other models."""
+    if provider == "agy":
+        _substitutes.clear()
+    _cache.pop(provider, None)
+
+
 def list_cli_models(provider: str) -> ModelList:
     """Selectable models of one CLI (cached 5 min), or the ones set in ``.env`` when it cannot list them."""
     if provider == "claude":
@@ -94,7 +128,8 @@ def list_cli_models(provider: str) -> ModelList:
         args, parse = _LISTERS[provider]
         try:
             proc = subprocess.run(
-                [bin_path, *args],
+                [bin_path, *api_key_args(provider), *args],
+                env={**os.environ, **api_key_env(provider)},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,

@@ -132,6 +132,8 @@ DEFENCE_PREFIX_MAP = {
     "Kaçınma:": "evasion_rating",
     "Energy Shield:": "energy_shield",
     "Enerji Kalkanı:": "energy_shield",
+    "Runic Ward:": "runic_ward",
+    "Rünik Koruma:": "runic_ward",
     "Block chance:": "block_chance",
     "Blok Şansı:": "block_chance",
     "Spirit:": "spirit",
@@ -150,6 +152,7 @@ HIGHLIGHT_PATTERNS = {
     "max_life": re.compile(r"\+(\d+) to maximum Life", re.IGNORECASE),
     "max_mana": re.compile(r"\+(\d+) to maximum Mana", re.IGNORECASE),
     "max_es": re.compile(r"\+(\d+) to maximum Energy Shield", re.IGNORECASE),
+    "max_ward": re.compile(r"\+(\d+) to maximum Runic Ward", re.IGNORECASE),
     "spirit": re.compile(r"\+(\d+) to Spirit", re.IGNORECASE),
     "movement_speed": re.compile(r"(\d+)% increased Movement Speed", re.IGNORECASE),
 }

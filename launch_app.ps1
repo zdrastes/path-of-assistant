@@ -31,6 +31,19 @@ if ($CombinedPaths) {
     $env:PATH = ($CombinedPaths -join ';')
 }
 
+# A silent install (winget) only copies the files, and a setup that was closed leaves no packages: finish it first,
+# in its own window. It starts the app itself when it is done.
+$SetupScript = Join-Path $RootDir "installer\setup.ps1"
+if (-not (Test-Path (Join-Path $BackendDir ".venv\Lib\site-packages\uvicorn")) -and (Test-Path $SetupScript)) {
+    # Not a second time next to one that still runs: it would remove the environment the first one is filling
+    $SetupRunning = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($SetupScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+    if (-not $SetupRunning) {
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$SetupScript`"", "-SkipShortcuts"
+    }
+    exit
+}
+
 function Test-ServerReady {
     param([int]$CheckPort)
     try {

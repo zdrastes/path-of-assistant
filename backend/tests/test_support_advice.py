@@ -176,7 +176,7 @@ def test_skills_that_deal_no_damage_unknown_skills_and_no_pob2_are_said_plainly(
 
 
 def test_the_agent_must_measure_supports():
-    assert "support-gems --id" in BASE_SYSTEM_PROMPT and "NEVER recommend a support for damage from its text" in BASE_SYSTEM_PROMPT
+    assert "support-gems --id" in BASE_SYSTEM_PROMPT and "never put your own estimate in its place" in BASE_SYSTEM_PROMPT
     assert "`condition_off`" in BASE_SYSTEM_PROMPT and "dps_percent_if_met" in BASE_SYSTEM_PROMPT
     assert "`nothing_calculated`" in BASE_SYSTEM_PROMPT
     assert "support gems" in _describe_agy_tool("run_command", {"command": "x poe2_tool.py support-gems --id a"})

@@ -1208,6 +1208,9 @@ export default function OverlayHUD() {
           {pobDef?.energy_shield ? (
             <span className="text-[#8fc7f8]">ES {fmtCompact(pobDef.energy_shield)}</span>
           ) : null}
+          {pobDef?.runic_ward ? (
+            <span className="text-[#7fd6c2]">{ts("Runic Ward")} {fmtCompact(pobDef.runic_ward)}</span>
+          ) : null}
           {pobDef?.ehp ? (
             <span className="text-[#d6c9bf]">EHP {fmtCompact(pobDef.ehp)}</span>
           ) : null}
@@ -1383,7 +1386,7 @@ export default function OverlayHUD() {
                 >
                   {m.role === "assistant" ? (
                     m.error ? (
-                      <span className="text-rose-300">{m.error}</span>
+                      <span className="text-rose-300">{ts(m.error)}</span>
                     ) : m.content ? (
                       <div className="prose prose-invert max-w-none text-xs leading-relaxed">
                         <MarkdownRenderer content={m.content} />

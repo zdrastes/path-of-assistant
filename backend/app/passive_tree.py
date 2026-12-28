@@ -8,6 +8,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.pob_data import FollowsPob2, load_tree
+
 TREE_JSON_PATH = Path(__file__).resolve().parent.parent / "data" / "tree.json"
 
 NUMBER_TOKEN_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
@@ -51,12 +53,12 @@ def _aggregate_stats(stat_lines: list[str]) -> list[str]:
 class PassiveTreeEngine:
     """Deterministic PoE 2 passive skill tree search, BFS pathing, and stat aggregation engine."""
 
-    def __init__(self, tree_path: Path = TREE_JSON_PATH) -> None:
-        if not tree_path.exists():
+    def __init__(self, tree_path: Path = TREE_JSON_PATH, data: dict[str, Any] | None = None) -> None:
+        if data is None and not tree_path.exists():
             raise FileNotFoundError(
-                f"Passive tree data not found at {tree_path}. Run `python scripts/update_tree.py`."
+                f"Passive tree data not found at {tree_path}. Run `python -m scripts.update_pob2_data`."
             )
-        raw = json.loads(tree_path.read_text(encoding="utf-8"))
+        raw = data if data is not None else json.loads(tree_path.read_text(encoding="utf-8"))
         self.version: str = raw.get("version", "unknown")
         self.classes: list[dict[str, Any]] = raw.get("classes", [])
         self.nodes: dict[str, dict[str, Any]] = raw.get("nodes", {})
@@ -705,6 +707,9 @@ class PassiveTreeEngine:
         }
 
 
-@lru_cache
+_tree = FollowsPob2(lambda: PassiveTreeEngine(data=load_tree(TREE_JSON_PATH)))
+
+
 def get_passive_tree() -> PassiveTreeEngine:
-    return PassiveTreeEngine()
+    """The tree of the installed PoB2 when it is up to date, else the one we ship."""
+    return _tree.get()

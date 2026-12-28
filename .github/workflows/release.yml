@@ -91,7 +91,10 @@ jobs:
         run: |
           gh release upload "$env:TAG_NAME" dist/PathOfAssistant-Setup.exe dist/PathOfAssistant-win.zip --clobber
 
+  # Also builds the macOS bundle: it holds no compiled files, and GitHub often has no free macOS runner.
+  # The tests on a real macOS runner are in macos-tests.yml.
   build-linux:
+    name: build-linux-macos
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -102,9 +105,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libluajit-5.1-2
 
-      - name: Check Linux shell scripts syntax
+      - name: Check shell scripts syntax
         run: |
-          bash -n launch_app.sh stop_app.sh installer/setup.sh installer/install-linux.sh
+          for script in launch_app.sh stop_app.sh installer/setup.sh installer/install-linux.sh installer/install-macos.sh; do
+            bash -n "$script"
+          done
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -139,21 +144,24 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pytest -v
 
-      - name: Build Linux tar.gz release bundle
+      - name: Build Linux and macOS tar.gz release bundles
         run: |
           python installer/build_release.py --platform linux
+          python installer/build_release.py --platform macos
 
-      - name: Verify Linux bundle layout and script permissions
+      - name: Verify bundle layout and script permissions
         run: |
-          TMP_CHECK="$(mktemp -d)"
-          tar -xzf dist/PathOfAssistant-linux.tar.gz -C "$TMP_CHECK"
-          test -f "$TMP_CHECK/PathOfAssistant/frontend/out/index.html"
-          test -x "$TMP_CHECK/PathOfAssistant/launch_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/stop_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/installer/setup.sh"
-          rm -rf "$TMP_CHECK"
+          for platform in linux macos; do
+            TMP_CHECK="$(mktemp -d)"
+            tar -xzf "dist/PathOfAssistant-${platform}.tar.gz" -C "$TMP_CHECK"
+            test -f "$TMP_CHECK/PathOfAssistant/frontend/out/index.html"
+            test -x "$TMP_CHECK/PathOfAssistant/launch_app.sh"
+            test -x "$TMP_CHECK/PathOfAssistant/stop_app.sh"
+            test -x "$TMP_CHECK/PathOfAssistant/installer/setup.sh"
+            rm -rf "$TMP_CHECK"
+          done
 
-      - name: Upload workflow artifacts
+      - name: Upload Linux workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: path-of-assistant-linux
@@ -162,76 +170,7 @@ jobs:
             installer/install-linux.sh
           if-no-files-found: error
 
-      - name: Attach Linux assets to GitHub Release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          gh release upload "$TAG_NAME" dist/PathOfAssistant-linux.tar.gz installer/install-linux.sh --clobber
-
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install LuaJIT runtime for PoB2 engine tests
-        run: |
-          brew install luajit
-
-      - name: Check macOS shell scripts syntax
-        run: |
-          bash -n launch_app.sh stop_app.sh installer/setup.sh installer/install-macos.sh
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build static frontend
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          for attempt in 1 2 3; do
-            if NODE_OPTIONS="--dns-result-order=ipv4first" NEXT_PUBLIC_API_URL="" npm run build; then
-              exit 0
-            fi
-            echo "Frontend build attempt ${attempt} failed (e.g. transient next/font fetch); retrying..."
-            sleep 3
-          done
-          exit 1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
-
-      - name: Run backend tests on macOS
-        working-directory: backend
-        run: |
-          python -m pip install -r requirements.txt
-          python -m pytest -v
-
-      - name: Build macOS tar.gz release bundle
-        run: |
-          python installer/build_release.py --platform macos
-
-      - name: Verify macOS bundle layout and script permissions
-        run: |
-          TMP_CHECK="$(mktemp -d)"
-          tar -xzf dist/PathOfAssistant-macos.tar.gz -C "$TMP_CHECK"
-          test -f "$TMP_CHECK/PathOfAssistant/frontend/out/index.html"
-          test -x "$TMP_CHECK/PathOfAssistant/launch_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/stop_app.sh"
-          test -x "$TMP_CHECK/PathOfAssistant/installer/setup.sh"
-          rm -rf "$TMP_CHECK"
-
-      - name: Upload workflow artifacts
+      - name: Upload macOS workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: path-of-assistant-macos
@@ -240,10 +179,13 @@ jobs:
             installer/install-macos.sh
           if-no-files-found: error
 
-      - name: Attach macOS assets to GitHub Release
+      - name: Attach Linux and macOS assets to GitHub Release
         if: github.event_name == 'release' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
         run: |
-          gh release upload "$TAG_NAME" dist/PathOfAssistant-macos.tar.gz installer/install-macos.sh --clobber
+          gh release upload "$TAG_NAME" \
+            dist/PathOfAssistant-linux.tar.gz installer/install-linux.sh \
+            dist/PathOfAssistant-macos.tar.gz installer/install-macos.sh \
+            --clobber

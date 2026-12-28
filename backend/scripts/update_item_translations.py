@@ -3,29 +3,11 @@
 The overlay uses it to turn a Ctrl+C copy from a non-English client into the English
 text Path of Building 2 reads, instantly and without asking an LLM.
 
-Input is an export made with SnosMe's `pathofexile-dat` (npm) from your PoE 2 install.
-In an empty folder, create config.json:
-
-    {
-      "steam": "C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common\\\\Path of Exile 2",
-      "files": ["data/statdescriptions/stat_descriptions.csd"],
-      "translations": ["English", "Turkish"],
-      "tables": [
-        {"name": "BaseItemTypes", "columns": ["Id", "Name"]},
-        {"name": "ItemClasses", "columns": ["Id", "Name"]},
-        {"name": "Words", "columns": ["Text", "Text2"]},
-        {"name": "ClientStrings", "columns": ["Id", "Text"]}
-      ]
-    }
-
-run `npx pathofexile-dat` there, then:
-
-    python scripts/update_item_translations.py --export-dir <that folder> [--language Turkish]
+Used by update_translations.py, which downloads the game files and writes data/.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 from pathlib import Path
@@ -238,20 +220,5 @@ def build(export: Path, language: str) -> dict:
     }
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--export-dir", required=True, type=Path)
-    ap.add_argument("--language", default="Turkish")
-    args = ap.parse_args()
-    data = build(args.export_dir, args.language)
-    slug = "_".join(args.language.lower().split())
-    out = DATA_DIR / f"item_text_{slug}.json"
-    out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(
-        f"Wrote {out}: {len(data['stats'])} mod templates ({len(data['english_only_stats'])} English-only), {len(data['base_types'])} base types, "
-        f"{len(data['item_classes'])} item classes, {len(data['words'])} words, {len(data['labels'])} labels"
-    )
-
-
-if __name__ == "__main__":
-    main()
+def output_name(language: str) -> str:
+    return f"item_text_{'_'.join(language.lower().split())}.json"

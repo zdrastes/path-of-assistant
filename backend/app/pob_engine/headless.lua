@@ -160,10 +160,11 @@ local json = l_require("dkjson")
 
 local STAT_KEYS = {
 	"FullDPS", "CombinedDPS", "TotalDPS", "AverageDamage",
-	"Life", "EnergyShield", "Mana", "Spirit", "Armour", "Evasion",
+	"Life", "EnergyShield", "Ward", "Mana", "Spirit", "Armour", "Evasion",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"FireResistTotal", "ColdResistTotal", "LightningResistTotal", "ChaosResistTotal",
-	"TotalEHP",
+	"TotalEHP", "ManaRegen", "LifeRegen", "MovementSpeedMod",
+	"Str", "ReqStr", "Dex", "ReqDex", "Int", "ReqInt",
 }
 
 local function pickStats(output)
@@ -382,6 +383,17 @@ function poa_equip(argText)
 	})
 end
 
+-- Mod lines PoB2 could not parse (shown red in PoB2): lets callers reject a bad translation
+local function unsupportedItemLines(item)
+	local unsupported = { }
+	for _, list in ipairs({ item.runeModLines, item.enchantModLines, item.implicitModLines, item.explicitModLines }) do
+		for _, modLine in ipairs(list or { }) do
+			if modLine.extra then unsupported[#unsupported + 1] = modLine.line end
+		end
+	end
+	return unsupported
+end
+
 function poa_compare(itemText)
 	local build = currentBuild()
 	if not build or not build.itemsTab then
@@ -392,6 +404,8 @@ function poa_compare(itemText)
 	if not item.base then
 		return json.encode({ ok = false, error = "PoB2 could not read this item." })
 	end
+
+	if item.type == "Jewel" then return poa_compare_jewel(build, item) end
 
 	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
 	local useFullDPS = (calcBase and (calcBase.FullDPS or 0) > 0) or false
@@ -419,19 +433,10 @@ function poa_compare(itemText)
 		end
 		return { before = pickStats(useFullDPS and calc({ }, true) or calcedBase)[stat], after = after }
 	end)
-	-- Mod lines PoB2 could not parse (shown red in PoB2): lets callers reject a bad translation
-	local unsupported = { }
-	for _, list in ipairs({ item.runeModLines, item.enchantModLines, item.implicitModLines, item.explicitModLines }) do
-		for _, modLine in ipairs(list or { }) do
-			if modLine.extra then
-				unsupported[#unsupported + 1] = modLine.line
-			end
-		end
-	end
 	return json.encode({
 		ok = true,
 		item = item.name,
-		unsupported = unsupported,
+		unsupported = unsupportedItemLines(item),
 		dps_stat = stat,
 		without_barrage = noBarrage,
 		base = pickStats(base),
@@ -748,6 +753,13 @@ function poa_gems()
 				entry.gems_only = effect.supportGemsOnly and true or nil
 			else
 				entry.types = sortedTypeNames(effect.skillTypes)
+				entry.skill_id = effect.id
+				if #(effect.statSets or { }) > 1 then
+					entry.parts = { }
+					for i, set in ipairs(effect.statSets) do
+						entry.parts[i] = (set.label or "") ~= "" and set.label or ("Part " .. i)
+					end
+				end
 				entry.minion_types = sortedTypeNames(effect.minionSkillTypes)
 				entry.unsupportable = effect.cannotBeSupported and true or nil
 				if maxLevel > 1 then entry.effects_max = gemEffectLines(gem, maxLevel, 0) end
@@ -795,6 +807,9 @@ function poa_skills()
 					local v = output[key]
 					if type(v) == "number" and v == v and v ~= 0 and math.abs(v) ~= math.huge then entry.stats[key] = v end
 				end
+				-- What minions deal is a separate output: without it their skill looks as if it had no damage
+				local minionDPS = output.Minion and output.Minion.CombinedDPS
+				if type(minionDPS) == "number" and minionDPS > 0 and minionDPS < math.huge then entry.stats.MinionDPS = minionDPS end
 			end
 		end
 		skills[#skills + 1] = entry
@@ -1061,12 +1076,174 @@ function poa_support_conditions(argText)
 	return json.encode({ ok = true, supports = supports })
 end
 
+-- What a buff brings with it, or needs, that PoB2's Config has off: { granted = mods, enemy = mods, needed = mods, one = mods,
+-- labels = { ... }, needs = { ... }, counted = { ... } }. `granted` belongs to the buff (Combat Frenzy's Frenzy Charges, a planted
+-- Banner), `needed` must come from elsewhere (the charges Charge Regulation uses), `enemyBase` is what the enemy is anyway. `one` is `granted` with a single charge.
+local CHARGES = { "Frenzy", "Power", "Endurance" }
+local buffOptions
+local function buffStates(build, env, skill)
+	local effect = skill.activeEffect.grantedEffect
+	local out = { granted = new("ModList"):ModList(), enemy = new("ModList"):ModList(), needed = new("ModList"):ModList(), one = new("ModList"):ModList(),
+		enemyBase = new("ModList"):ModList(), labels = { }, needs = { }, counted = { } }
+	local limited, stats = { }, { }
+	local function read(mods)
+		for _, mod in ipairs(mods or { }) do
+			if mod.name == "Condition:CanWither" then
+				out.enemy:NewMod("Multiplier:WitheredStack", "BASE", 10, "Config")
+				out.labels[#out.labels + 1] = "10 Withered on the enemy"
+			end
+			for _, tag in ipairs(mod) do
+				if tag.type == "Multiplier" and tag.var == "EnemyPresenceSeconds" and not limited[tag.var] then
+					-- Attrition grows with every second a rare or unique enemy has been near; its limit takes longer than most fights
+					out.enemy:NewMod("Multiplier:EnemyPresenceSeconds", "BASE", 30, "Config")
+					-- The build's own bonuses against such enemies are not its gain: on in the comparison too
+					out.enemy:NewMod("Condition:RareOrUnique", "FLAG", true, "Config")
+					out.enemyBase:NewMod("Condition:RareOrUnique", "FLAG", true, "Config")
+					out.labels[#out.labels + 1] = "a rare or unique enemy in your Presence for 30 seconds"
+				end
+				if tag.type == "Multiplier" and tag.var and (tag.limit or tag.limitVar) then limited[tag.var] = true end
+				for _, stat in ipairs(tag.type == "StatThreshold" and (tag.statList or { tag.stat }) or { }) do stats[stat] = true end
+			end
+		end
+	end
+	for _, buff in ipairs(skill.buffList or { }) do read(buff.modList) end
+	read(skill.baseSkillModList)
+	for _, kind in ipairs(CHARGES) do
+		local flag, name = "Condition:Use" .. kind .. "Charges", kind .. " Charges"
+		local grants = effect.skillTypes[SkillType.GeneratesCharges] and (effect.description or ""):find(kind .. " Charge", 1, true)
+		if grants or stats[kind .. "Charges"] then
+			if env.modDB:Flag(nil, flag) then
+				out.counted[#out.counted + 1] = name
+			else
+				local at = ("%s at maximum (%d)"):format(name, env.player.output[kind .. "ChargesMax"] or 0)
+				local list = grants and out.labels or out.needs
+				list[#list + 1] = at
+				;(grants and out.granted or out.needed):NewMod(flag, "FLAG", true, "Config")
+				if grants then
+					out.one:NewMod(flag, "FLAG", true, "Config")
+					out.one:NewMod(kind .. "Charges", "OVERRIDE", 1, "Config")
+				end
+			end
+		end
+	end
+	buffOptions = buffOptions or LoadModule("Modules/ConfigOptions")
+	for _, option in ipairs(buffOptions) do
+		local mine = false
+		for _, name in ipairs(type(option.ifSkill) == "table" and option.ifSkill or { option.ifSkill }) do mine = mine or name == effect.name end
+		if mine and option.apply and build.configTab.input[option.var] == nil then
+			local value, label = nil, StripEscapes(tostring(option.label or option.var)):gsub("[:?]%s*$", "")
+			if option.type == "check" then
+				value = true
+			elseif option.type == "count" or option.type == "countAllowZero" then
+				-- A number is only known when PoB2 has a usual one or caps it itself
+				local var
+				pcall(option.apply, 1, { NewMod = function(_, name) var = var or tostring(name):match("^Multiplier:(.+)$") end }, { NewMod = function() end })
+				value = option.defaultState or (var and limited[var] and 1000) or option.defaultPlaceholderState
+				label = label .. (value == 1000 and ": maximum" or (": %s"):format(tostring(value)))
+			end
+			if value and pcall(option.apply, value, out.granted, out.enemy, build) then out.labels[#out.labels + 1] = label end
+		end
+	end
+	return out
+end
+
+-- The build's main skill and defences with one more buff skill in the build: what a Spirit skill would add.
+-- argText is JSON: { gems = { { id, level }, ... }, without = <socket group number to take out> or nil, budget_ms }.
+-- One answer per gem: "skipped" out of time, false when PoB2 cannot calculate it, else { stats, effects (its text at that level), disabled, modelled } and with
+-- conditions PoB2's Config has off (buffStates) `active`, `active_one_charge` and, when part of them is not the buff's doing, `active_base`.
+-- The loaded build is put back afterwards.
+local BUFF_STAT_KEYS = { "CombinedDPS", "Speed", "TotalEHP", "Life", "EnergyShield", "Mana", "Armour", "Evasion", "BlockChance", "LifeRegen",
+	"MovementSpeedMod", "FireResist", "ColdResist", "LightningResist", "ChaosResist", "SpiritUnreserved",
+	"Str", "ReqStr", "Dex", "ReqDex", "Int", "ReqInt" }
+function poa_try_buffs(argText)
+	local args = json.decode(argText)
+	local build = currentBuild()
+	if not build or not build.skillsTab then return json.encode({ ok = false, error = "No build loaded." }) end
+	local groups, calcs = build.skillsTab.socketGroupList, build.calcsTab.calcs
+	local without = groups[tonumber(args.without) or 0]
+	local count, wasEnabled = #groups, without and without.enabled
+	local deadline = os.clock() + (tonumber(args.budget_ms) or 30000) / 1000
+	local function calculate()
+		wipeGlobalCache()
+		local env = calcs.initEnv(build, "CALCULATOR")
+		calcs.perform(env)
+		local stats = { }
+		for _, key in ipairs(BUFF_STAT_KEYS) do
+			local v = env.player.output[key]
+			if type(v) == "number" and v == v and math.abs(v) ~= math.huge then stats[key] = v end
+		end
+		local minion = env.player.output.Minion
+		if minion and type(minion.CombinedDPS) == "number" then stats.MinionDPS = minion.CombinedDPS end
+		return stats, env
+	end
+	local function calculateWith(granted, enemy, needed)
+		local missing = { self = { }, enemy = { } }
+		for _, mods in ipairs({ granted, needed }) do
+			for _, mod in ipairs(mods) do table.insert(missing.self, mod) end
+		end
+		for _, mod in ipairs(enemy) do table.insert(missing.enemy, mod) end
+		local ok, stats = withConditions(build, missing, function() return (calculate()) end)
+		return ok and stats or nil
+	end
+	local function one(gem)
+		local gemData = assert(data.gems[gem.id], "unknown gem")
+		local group = { label = "", enabled = true, set1 = true, set2 = true, set3 = true, mainActiveSkill = 1, mainActiveSkillCalcs = 1, gemList = { {
+			level = tonumber(gem.level) or 1, quality = 0, count = 1, enabled = true, enableGlobal1 = true, enableGlobal2 = true,
+			gemId = gem.id, nameSpec = gemData.name, statSet = { }, statSetCalcs = { }, skillMinionSkillStatSetIndexLookup = { },
+		} } }
+		build.skillsTab:ProcessSocketGroup(group)
+		groups[count + 1] = group
+		if without then without.enabled = false end
+		local stats, env = calculate()
+		local entry, skill = { stats = stats, effects = gemEffectLines(gemData, tonumber(gem.level) or 1, 0) }, nil
+		for _, active in ipairs(env.player.activeSkillList) do
+			if active.socketGroup == group then skill = skill or active end
+		end
+		if not skill then entry.modelled = false return entry end
+		entry.disabled = skill.activeEffect.statSet.skillFlags.disable and true or false
+		entry.modelled = #(skill.buffList or { }) > 0
+		if entry.disabled then return entry end
+		local states = buffStates(build, env, skill)
+		entry.counted = states.counted
+		if #states.labels + #states.needs > 0 then
+			entry.labels, entry.needs = states.labels, states.needs
+			entry.active = calculateWith(states.granted, states.enemy, states.needed)
+			if #states.one > 0 then entry.active_one_charge = calculateWith(states.one, states.enemy, states.needed) end
+			if #states.needs + #states.enemyBase > 0 then
+				groups[count + 1] = nil
+				if without then without.enabled = wasEnabled end
+				entry.active_base = calculateWith({ }, states.enemyBase, states.needed)
+			end
+		end
+		return entry
+	end
+	local function restore()
+		groups[count + 1] = nil
+		if without then without.enabled = wasEnabled end
+	end
+	local ok, base = pcall(function() return (calculate()) end)
+	if not ok then return json.encode({ ok = false, error = tostring(base):sub(1, 300) }) end
+	local results = { }
+	for i, gem in ipairs(args.gems or { }) do
+		if os.clock() > deadline then
+			results[i] = "skipped"
+		else
+			local done, entry = pcall(one, gem)
+			restore()
+			results[i] = done and entry or false
+			if not done and args.debug then results[i] = { error = tostring(entry) } end
+		end
+	end
+	wipeGlobalCache()
+	return json.encode({ ok = true, base = base, results = results })
+end
+
 -- Runes: which fit the equipped items, and the build's stats with others in the sockets.
 -- argText is JSON: { variants = { { ["<PoB2 slot name>"] = { "<rune name>" or "None", ... }, ... }, ... }, budget_ms }.
 -- Without variants it answers { slots = { { slot, item, runes, options }, ... } }; with them one answer per
 -- variant: its stats, false when PoB2 cannot calculate it, or "skipped" out of time. The loaded build is put back.
 local RUNE_STAT_KEYS = {
-	"FullDPS", "CombinedDPS", "TotalEHP", "Life", "EnergyShield", "Mana", "Armour", "Evasion", "Speed", "CritChance",
+	"FullDPS", "CombinedDPS", "TotalEHP", "Life", "EnergyShield", "Ward", "Mana", "Armour", "Evasion", "Speed", "CritChance",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist", "FireResistTotal", "ColdResistTotal", "LightningResistTotal",
 	"ChaosResistTotal", "MovementSpeedMod", "LifeRegen", "ManaRegen", "SpiritUnreserved", "Str", "ReqStr", "Dex", "ReqDex", "Int", "ReqInt",
 }
@@ -1641,6 +1818,156 @@ do
 		local restored = json.decode(poa_load_build(args.xml))
 		result.restored = restored and restored.ok and true or false
 		return json.encode(result)
+	end
+
+	-- Jewels: a socket away from the tree costs passive points, so it is tried together with the path to it
+	local JEWEL_MAX_POINTS, JEWEL_MAX_NEW_SOCKETS = 8, 6
+	-- The best other passive is only searched for this many points: further out there are too many
+	local ELSEWHERE_MAX_POINTS, ELSEWHERE_BUDGET_S = 2, 2
+
+	-- The unallocated passives from the tree up to this one as if allocated, or nil when one cannot be taken
+	local function pathAsAllocated(spec, node)
+		if not node.path or #node.path == 0 then return nil end
+		-- A route that starts at a weapon set's passive costs more: those passives have to become shared first
+		if node.pathRoot and (node.pathRoot.allocMode or 0) ~= 0 then return nil end
+		local addNodes = { }
+		for _, step in ipairs(node.path) do
+			local copy = nodeAsAllocated(spec, { id = step.id })
+			if not copy then return nil end
+			addNodes[copy] = true
+		end
+		return addNodes
+	end
+
+	-- For each number of points the new sockets cost: the best single passive within reach of as many points
+	local function bestElsewhere(build, calc, stat, useFullDPS, wanted)
+		local spec, farthest = build.spec, 0
+		for points in pairs(wanted) do
+			if points <= ELSEWHERE_MAX_POINTS then farthest = math.max(farthest, points) end
+		end
+		local targets = { }
+		for _, node in pairs(spec.nodes) do
+			if not node.alloc and node.type ~= "Socket" and not node.isAttribute and canAdd(node) and (node.pathDist or 1000) <= farthest then
+				targets[#targets + 1] = node
+			end
+		end
+		table.sort(targets, function(a, b)
+			if a.pathDist ~= b.pathDist then return a.pathDist < b.pathDist end
+			return a.id < b.id
+		end)
+		local deadline = os.clock() + ELSEWHERE_BUDGET_S
+		local out, best, index = { }, { }, 1
+		for points = 1, farthest do
+			while targets[index] and targets[index].pathDist <= points do
+				-- Half a search is no answer to "is there anything better"
+				if os.clock() > deadline then return out end
+				local node = targets[index]
+				index = index + 1
+				local addNodes = pathAsAllocated(spec, node)
+				local ok, output = pcall(calc, { addNodes = addNodes }, useFullDPS)
+				if addNodes and ok and type(output) == "table" then
+					local stats = pickStats(output)
+					for kind, key in pairs({ dps = stat, ehp = "TotalEHP" }) do
+						if stats[key] and (not best[kind] or stats[key] > best[kind].value + 1e-6) then
+							best[kind] = { value = stats[key], name = node.dn or node.name, points = node.pathDist }
+						end
+					end
+				end
+			end
+			if wanted[points] and next(best) then
+				out[#out + 1] = { points = points, dps = best.dps, ehp = best.ehp }
+			end
+		end
+		return out
+	end
+
+	-- The answer of poa_compare for a jewel: one entry in "slots" per allocated socket it fits and per nearby
+	-- socket that could be allocated for it ("points" = passive points up to and with the socket)
+	function poa_compare_jewel(build, item)
+		local itemsTab, spec = build.itemsTab, build.spec
+		local calc, calcBase = build.calcsTab:GetMiscCalculator()
+		local useFullDPS = (calcBase and (calcBase.FullDPS or 0) > 0) or false
+		local base = pickStats(useFullDPS and calc({ }, true) or calcBase)
+		local stat = dpsStat(base, useFullDPS)
+
+		-- "Limited to: 1": with that many of it socketed, it can only take the place of one of them
+		local function limitKey(jewel)
+			return jewel.base and jewel.base.subType == "Timeless" and "Historic" or jewel.title
+		end
+		local function sameLimit(jewel)
+			return item.limit and jewel and limitKey(jewel) == limitKey(item) or false
+		end
+		local socketed, allocated, new = 0, { }, { }
+		for id, slot in pairs(itemsTab.sockets) do
+			local node = spec.nodes[id]
+			if node and not slot.inactive and itemsTab:IsItemValidForSlot(item, slot.slotName) then
+				local entry = { id = id, slot = slot, node = node, points = 0 }
+				if spec.allocNodes[id] then
+					entry.current = itemsTab.items[slot.selItemId]
+					if sameLimit(entry.current) then socketed = socketed + 1 end
+					allocated[#allocated + 1] = entry
+				elseif (node.pathDist or 1000) <= JEWEL_MAX_POINTS then
+					entry.points = node.pathDist
+					entry.addNodes = pathAsAllocated(spec, node)
+					if entry.addNodes then new[#new + 1] = entry end
+				end
+			end
+		end
+		local function nearest(a, b)
+			if a.points ~= b.points then return a.points < b.points end
+			return a.id < b.id
+		end
+		table.sort(allocated, nearest)
+		table.sort(new, nearest)
+		-- The name is no help here: the copy can be a translation. The same base with the same rolls is the same jewel
+		local function rolls(jewel)
+			local lines = explicitLines(jewel)
+			table.sort(lines)
+			return jewel.baseName .. "\n" .. table.concat(lines, "\n")
+		end
+		for _, entry in ipairs(allocated) do
+			if entry.current and rolls(entry.current) == rolls(item) then
+				entry.worn = true
+				allocated, new = { entry }, { }
+				break
+			end
+		end
+		local full = item.limit and socketed >= item.limit
+		local tries = { }
+		for _, entry in ipairs(allocated) do
+			if not full or sameLimit(entry.current) then tries[#tries + 1] = entry end
+		end
+		for i = 1, full and 0 or math.min(#new, JEWEL_MAX_NEW_SOCKETS) do tries[#tries + 1] = new[i] end
+
+		local function with(run, entry)
+			return pickStats(run({ addNodes = entry.addNodes, repSlotName = entry.slot.slotName, repItem = item }, useFullDPS))
+		end
+		local slots, wanted = { }, { }
+		for _, entry in ipairs(tries) do
+			local path = { }
+			for _, step in ipairs(entry.addNodes and entry.node.path or { }) do
+				if step.id ~= entry.id then table.insert(path, 1, step.dn or step.name) end
+			end
+			if entry.points > 0 then wanted[entry.points] = true end
+			slots[#slots + 1] = {
+				slot = entry.slot.slotName, node_id = entry.id, points = entry.points, path = path,
+				equipped = entry.current and entry.current.name or nil, worn = entry.worn,
+				stats = with(calc, entry),
+				path_stats = #path > 0 and pickStats(calc({ addNodes = entry.addNodes }, useFullDPS)) or nil,
+			}
+		end
+		local noBarrage = withoutBarrage(build, function(run, calcedBase)
+			local after = { }
+			for _, entry in ipairs(tries) do after[entry.slot.slotName] = with(run, entry)[stat] end
+			return { before = pickStats(useFullDPS and run({ }, true) or calcedBase)[stat], after = after }
+		end)
+		-- withoutBarrage may have rebuilt the calculator's state: take a new one
+		calc = build.calcsTab:GetMiscCalculator()
+		return json.encode({
+			ok = true, jewel = true, item = item.name, unsupported = unsupportedItemLines(item),
+			dps_stat = stat, without_barrage = noBarrage, base = base, slots = slots,
+			elsewhere = next(wanted) and bestElsewhere(build, calc, stat, useFullDPS, wanted) or nil,
+		})
 	end
 end
 -- <<< END passive respec --------------------------------------------------------------------------

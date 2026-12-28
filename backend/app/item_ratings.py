@@ -35,6 +35,7 @@ _RATINGS = ((0.7, "Excellent"), (0.5, "Good"), (0.33, "OK"), (0.17, "Weak"), (0.
 # (stat, label, decimals, suffix); DPS is added separately because its stat depends on the build
 _IMPACT_STATS = (
     ("TotalEHP", "Effective HP", 0, ""), ("Life", "Life", 0, ""), ("EnergyShield", "Energy Shield", 0, ""),
+    ("Ward", "Runic Ward", 0, ""),
     ("Mana", "Mana", 0, ""), ("Spirit", "Spirit", 0, ""), ("Armour", "Armour", 0, ""),
     ("Evasion", "Evasion", 0, ""), ("FireResist", "Fire res", 0, "%"), ("ColdResist", "Cold res", 0, "%"),
     ("LightningResist", "Lightning res", 0, "%"), ("ChaosResist", "Chaos res", 0, "%"),

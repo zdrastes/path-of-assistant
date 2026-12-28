@@ -23,14 +23,14 @@
   "attacks_per_second": 1.2
  },
  "Aegis Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 63,
   "physical_max": 104,
   "crit_chance": 10,
   "attacks_per_second": 1.3
  },
  "Aeonic Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 49,
   "physical_max": 82,
   "crit_chance": 10,
@@ -79,7 +79,7 @@
   "attacks_per_second": 1.25
  },
  "Anima Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 47,
   "physical_max": 79,
   "crit_chance": 10,
@@ -114,7 +114,7 @@
   "attacks_per_second": 1.15
  },
  "Arcing Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 13,
   "physical_max": 53,
   "lightning_min": 1,
@@ -183,7 +183,7 @@
   "attacks_per_second": 1.4
  },
  "Barbarous Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 42,
   "physical_max": 70,
   "crit_chance": 13,
@@ -197,7 +197,7 @@
   "attacks_per_second": 1.5
  },
  "Barrier Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 37,
   "physical_max": 62,
   "crit_chance": 10,
@@ -255,7 +255,7 @@
   "attacks_per_second": 1.1
  },
  "Bladed Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 44,
   "physical_max": 91,
   "crit_chance": 10,
@@ -297,7 +297,7 @@
   "attacks_per_second": 1.55
  },
  "Bolting Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 23,
   "physical_max": 93,
   "lightning_min": 1,
@@ -549,7 +549,7 @@
   "attacks_per_second": 1.25
  },
  "Crackling Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 6,
   "physical_max": 23,
   "lightning_min": 1,
@@ -572,7 +572,7 @@
   "attacks_per_second": 1.8
  },
  "Crescent Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 18,
   "physical_max": 38,
   "crit_chance": 10,
@@ -716,7 +716,7 @@
   "attacks_per_second": 1.2
  },
  "Dreaming Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 97,
   "physical_max": 131,
   "crit_chance": 0,
@@ -885,6 +885,13 @@
   "crit_chance": 5,
   "attacks_per_second": 1.2
  },
+ "Fishing Rod": {
+  "type": "Fishing Rod",
+  "physical_min": 9,
+  "physical_max": 17,
+  "crit_chance": 5,
+  "attacks_per_second": 1.2
+ },
  "Flamberge": {
   "type": "Two Hand Sword",
   "physical_min": 57,
@@ -1019,7 +1026,7 @@
   "attacks_per_second": 1.55
  },
  "Gothic Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 16,
   "physical_max": 26,
   "crit_chance": 13,
@@ -1033,7 +1040,7 @@
   "attacks_per_second": 1.45
  },
  "Graceful Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 42,
   "physical_max": 78,
   "crit_chance": 12,
@@ -1089,7 +1096,7 @@
   "attacks_per_second": 1.15
  },
  "Guardian Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 55,
   "physical_max": 92,
   "crit_chance": 10,
@@ -1138,7 +1145,7 @@
   "attacks_per_second": 1.5
  },
  "Hefty Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 37,
   "physical_max": 78,
   "crit_chance": 10,
@@ -1387,7 +1394,7 @@
   "attacks_per_second": 1.3
  },
  "Long Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 8,
   "physical_max": 17,
   "crit_chance": 10,
@@ -1408,7 +1415,7 @@
   "attacks_per_second": 1.45
  },
  "Lunar Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 44,
   "physical_max": 91,
   "crit_chance": 10,
@@ -1657,7 +1664,7 @@
   "attacks_per_second": 1.55
  },
  "Pious Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 59,
   "physical_max": 98,
   "crit_chance": 10,
@@ -1741,7 +1748,7 @@
   "attacks_per_second": 1.2
  },
  "Razor Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 62,
   "physical_max": 104,
   "crit_chance": 10,
@@ -1755,7 +1762,7 @@
   "attacks_per_second": 1.6
  },
  "Reaching Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 34,
   "physical_max": 70,
   "crit_chance": 10,
@@ -1855,8 +1862,8 @@
  "Runeforged Arced Blade": {
   "type": "Two Hand Sword",
   "physical_min": 46,
-  "physical_max": 86,
-  "crit_chance": 5,
+  "physical_max": 85,
+  "crit_chance": 10,
   "attacks_per_second": 1.4
  },
  "Runeforged Barbed Spear": {
@@ -1874,6 +1881,13 @@
   "physical_max": 96,
   "crit_chance": 5,
   "attacks_per_second": 1.35
+ },
+ "Runeforged Bloodletting Dagger": {
+  "type": "Dagger",
+  "physical_min": 20,
+  "physical_max": 53,
+  "crit_chance": 16,
+  "attacks_per_second": 1.7
  },
  "Runeforged Bombard Crossbow": {
   "type": "Crossbow",
@@ -1897,13 +1911,22 @@
   "attacks_per_second": 1.2
  },
  "Runeforged Crescent Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "cold_min": 38,
   "cold_max": 79,
   "lightning_min": 38,
   "lightning_max": 79,
   "crit_chance": 10,
   "attacks_per_second": 1.4
+ },
+ "Runeforged Crone Knife": {
+  "type": "Dagger",
+  "physical_min": 20,
+  "physical_max": 41,
+  "cold_min": 6,
+  "cold_max": 13,
+  "crit_chance": 17,
+  "attacks_per_second": 1.8
  },
  "Runeforged Crude Bow": {
   "type": "Bow",
@@ -1968,8 +1991,15 @@
   "crit_chance": 7,
   "attacks_per_second": 1.6
  },
+ "Runeforged Glass Shank": {
+  "type": "Dagger",
+  "cold_min": 30,
+  "cold_max": 56,
+  "crit_chance": 15,
+  "attacks_per_second": 1.85
+ },
  "Runeforged Gothic Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "fire_min": 72,
   "fire_max": 120,
   "crit_chance": 13,
@@ -2011,7 +2041,7 @@
   "attacks_per_second": 1.1
  },
  "Runeforged Long Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 20,
   "physical_max": 42,
   "crit_chance": 10,
@@ -2054,6 +2084,13 @@
   "crit_chance": 5,
   "attacks_per_second": 1.05
  },
+ "Runeforged Piercing Crossbow": {
+  "type": "Crossbow",
+  "physical_min": 27,
+  "physical_max": 129,
+  "crit_chance": 12,
+  "attacks_per_second": 1.55
+ },
  "Runeforged Pointed Maul": {
   "type": "Two Hand Mace",
   "physical_min": 114,
@@ -2068,12 +2105,26 @@
   "crit_chance": 5,
   "attacks_per_second": 1.1
  },
+ "Runeforged Sanctuary Sword": {
+  "type": "One Hand Sword",
+  "physical_min": 57,
+  "physical_max": 95,
+  "crit_chance": 5,
+  "attacks_per_second": 1.45
+ },
  "Runeforged Shortbow": {
   "type": "Bow",
   "physical_min": 44,
   "physical_max": 81,
   "crit_chance": 5,
   "attacks_per_second": 1.4
+ },
+ "Runeforged Shortsword": {
+  "type": "One Hand Sword",
+  "physical_min": 47,
+  "physical_max": 71,
+  "crit_chance": 8,
+  "attacks_per_second": 1.55
  },
  "Runeforged Slim Mace": {
   "type": "One Hand Mace",
@@ -2092,7 +2143,7 @@
   "attacks_per_second": 1.4
  },
  "Runeforged Steelpoint Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 87,
   "physical_max": 161,
   "crit_chance": 10,
@@ -2173,7 +2224,7 @@
   "attacks_per_second": 1.45
  },
  "Runeforged Wrapped Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 85,
   "physical_max": 141,
   "crit_chance": 10,
@@ -2219,7 +2270,7 @@
   "attacks_per_second": 1.2
  },
  "Runemastered Gothic Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "fire_min": 98,
   "fire_max": 163,
   "crit_chance": 13,
@@ -2233,7 +2284,7 @@
   "attacks_per_second": 1.25
  },
  "Runemastered Long Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "cold_min": 37,
   "cold_max": 76,
   "crit_chance": 10,
@@ -2284,7 +2335,7 @@
   "attacks_per_second": 1.45
  },
  "Runemastered Warding Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 78,
   "physical_max": 129,
   "crit_chance": 10,
@@ -2403,7 +2454,7 @@
   "attacks_per_second": 1.9
  },
  "Sinister Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 54,
   "physical_max": 90,
   "crit_chance": 13,
@@ -2417,7 +2468,7 @@
   "attacks_per_second": 1.7
  },
  "Skullcrusher Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 57,
   "physical_max": 118,
   "crit_chance": 10,
@@ -2438,7 +2489,7 @@
   "attacks_per_second": 1.5
  },
  "Slicing Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 28,
   "physical_max": 58,
   "crit_chance": 10,
@@ -2461,7 +2512,7 @@
   "attacks_per_second": 1.4
  },
  "Smooth Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 57,
   "physical_max": 78,
   "crit_chance": 0,
@@ -2566,7 +2617,7 @@
   "attacks_per_second": 1.6
  },
  "Steelpoint Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 27,
   "physical_max": 49,
   "crit_chance": 10,
@@ -2603,7 +2654,7 @@
   "attacks_per_second": 1.4
  },
  "Striking Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 51,
   "physical_max": 107,
   "crit_chance": 10,
@@ -2865,7 +2916,7 @@
   "attacks_per_second": 1.15
  },
  "Warding Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 47,
   "physical_max": 78,
   "crit_chance": 10,
@@ -2886,7 +2937,7 @@
   "attacks_per_second": 1.4
  },
  "Waxing Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 39,
   "physical_max": 80,
   "crit_chance": 10,
@@ -2935,7 +2986,7 @@
   "attacks_per_second": 1.45
  },
  "Wrapped Quarterstaff": {
-  "type": "Warstaff Staff",
+  "type": "Quarterstaff",
   "physical_min": 7,
   "physical_max": 12,
   "crit_chance": 10,

@@ -35,7 +35,7 @@ import re
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import httpx
@@ -45,7 +45,7 @@ TRADE_DATA_URL = TRADE_SITE + "/api/trade2/data/{kind}"
 TRADE_SEARCH_URL = TRADE_SITE + "/trade2/search/poe2/{league}"
 # Keep in step with the FastAPI app version in app/main.py (importing it here would be
 # circular); tests/test_trade.py fails when the two drift apart.
-APP_VERSION = "1.10.1"
+APP_VERSION = "1.12.1"
 # Shape required by GGG's developer docs: {name}/{version} (contact: {contact}).
 HEADERS = {
     "User-Agent": (
@@ -103,6 +103,7 @@ EQUIPMENT_FILTERS = {
     "armour": "ar",
     "evasion": "ev",
     "energy_shield": "es",
+    "runic_ward": "ward",
     "spirit": "spirit",
     "block": "block",
     "rune_sockets": "rune_sockets",
@@ -760,6 +761,73 @@ def _has_non_ascii_letter(text: str) -> bool:
     return any(ord(ch) > 127 and ch.isalpha() for ch in text)
 
 
+class _WantedStat(NamedTuple):
+    """One mod of the search: its filters (several when the site lists the mod under several IDs)."""
+
+    members: list[dict[str, Any]]
+    required: bool
+    implicit_ids: list[str]
+
+
+def _implicit_twins(
+    hit: dict[str, Any], stat_type: str | None, by_id: bool, stats_data: list[dict[str, Any]]
+) -> list[str]:
+    """IDs of the implicit with the text of explicit mod ``hit``, when only a sum finds both on one item.
+
+    A Solar Amulet has '# to Spirit' twice, as implicit and as explicit. The site has a pseudo total for
+    life or resistances but none for Spirit. Empty when the caller asked for one mod source.
+    """
+    if stat_type or by_id or hit["type"] != "explicit" or hit["text"].count("#") != 1:
+        return []
+
+    def bare(text: str) -> list[str]:
+        return [word for word in text.lower().lstrip("+").split() if word not in ("total", "to")]
+
+    entries = [e for group in stats_data for e in group.get("entries") or []]
+    if any(e.get("type") == "pseudo" and bare(str(e.get("text"))) == bare(hit["text"]) for e in entries):
+        return []
+    return [e["id"] for e in entries if e.get("type") == "implicit" and e.get("text") == hit["text"]]
+
+
+def _stat_groups(wanted: list[_WantedStat], min_matches: Any, sum_implicit: bool) -> list[dict[str, Any]]:
+    """The stat groups of a search: ``min_matches`` counts the optional mods only, a required one is always asked for.
+
+    ``sum_implicit`` adds a required mod up with its implicit twin. The site refuses such a sum without a
+    login, so it is for searches that need one anyway.
+    """
+    musts = [stat for stat in wanted if stat.required]
+    optional = [stat for stat in wanted if not stat.required]
+    if min_matches:
+        # A mod given both ways is one mod: the required one already counts as a match
+        repeated = [stat for stat in optional if any(stat.members == must.members for must in musts)]
+        optional = [stat for stat in optional if stat not in repeated]
+        min_matches = max(1, int(min_matches) - len(repeated))
+    if not min_matches or len(optional) <= min_matches:
+        musts, optional = wanted, []
+    all_of: list[dict[str, Any]] = []
+    groups: list[dict[str, Any]] = []
+    for stat in musts:
+        minimum = (stat.members[0].get("value") or {}).get("min")
+        if sum_implicit and stat.implicit_ids and minimum and minimum > 0 and "max" not in stat.members[0]["value"]:
+            ids = [member["id"] for member in stat.members] + stat.implicit_ids
+            groups.append({
+                "type": "weight",
+                "value": {"min": minimum},
+                "filters": [{"id": sid, "value": {"weight": 1}} for sid in ids],
+            })
+        elif len(stat.members) == 1:
+            all_of += stat.members
+        else:
+            groups.append({"type": "count", "value": {"min": 1}, "filters": stat.members, "disabled": False})
+    if all_of:
+        groups.insert(0, {"type": "and", "filters": all_of, "disabled": False})
+    if optional:
+        # One group for all: the site cannot nest groups, so a mod with several IDs counts as several
+        members = [member for stat in optional for member in stat.members]
+        groups.append({"type": "count", "value": {"min": min_matches}, "filters": members, "disabled": False})
+    return groups
+
+
 def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     """Build the trade2 query JSON + URL from a friendly spec and official trade data.
 
@@ -771,6 +839,9 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
     ``spec["weighted_sum"]`` ({min, mods: [{id, text, weight}], max_filters}, best mod first; made by
     ``app.weighted_trade``) puts a "weight" group in front of the others and sorts by it; ``weights``
     in the result lists the mods it uses.
+
+    ``spec["min_matches"]`` asks for at least that many of the ``stats`` instead of all of them, and
+    ``spec["roll_share"]`` (made by ``app.item_upgrades``) lowers their minimums, e.g. 0.8 for 80%.
 
     ``query.stats`` is a list of groups: one "and" group with the ordinary mod filters, then
     one "count" group (at least 1) for each mod the trade site lists under several stat IDs.
@@ -966,17 +1037,21 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
     stats_data = data.get("stats", [])
     resolved_stats: list[dict[str, Any]] = []
     stat_candidates: list[dict[str, Any]] = []
-    # One 'count' group (at least 1 of N) per mod the trade site lists under several IDs.
-    either_groups: list[dict[str, Any]] = []
-    raw_stats = spec.get("stats")
-    if raw_stats is None:
-        raw_stats = []
-    elif isinstance(raw_stats, (str, dict)):
-        raw_stats = [raw_stats]
-    elif not isinstance(raw_stats, (list, tuple)):
-        reject("stats", raw_stats, "expected a list of mod lines")
-        raw_stats = []
-    for raw in raw_stats:
+    wanted: list[_WantedStat] = []
+    min_matches = amount("min_matches")
+    roll_share = spec.get("roll_share") or 1
+    raw_stats: list[tuple[Any, bool]] = []
+    for key in ("required_stats", "stats"):
+        given = spec.get(key)
+        if given is None:
+            continue
+        if isinstance(given, (str, dict)):
+            given = [given]
+        elif not isinstance(given, (list, tuple)):
+            reject(key, given, "expected a list of mod lines")
+            continue
+        raw_stats += [(raw, key == "required_stats" or isinstance(raw, dict) and raw.get("required") is True) for raw in given]
+    for raw, required in raw_stats:
         if isinstance(raw, str):
             item = {"text": raw}
         elif isinstance(raw, dict):
@@ -1047,13 +1122,12 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
                 min_value = first_number(text.partition(" ")[2])
             else:
                 min_value = first_number(english or lookup, hit["text"])
+        if roll_share != 1 and min_value is not None and min_value > 0:
+            min_value = _num(round(min_value * roll_share, 1))
         value = _range(min_value, max_value)
         ids = hit.get("ids") or [hit["id"]]
         members = [{"id": sid, "disabled": False, **({"value": value} if value else {})} for sid in ids]
-        if len(members) == 1:
-            query["stats"][0]["filters"].append(members[0])
-        else:
-            either_groups.append({"type": "count", "value": {"min": 1}, "filters": members, "disabled": False})
+        wanted.append(_WantedStat(members, required, _implicit_twins(hit, stat_type, by_id, stats_data) if required else []))
         resolved_stats.append(
             {
                 "requested": text,
@@ -1062,6 +1136,7 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
                 "id": hit["id"],
                 "type": hit["type"],
                 "exact": hit["exact"],
+                **({"required": True} if required else {}),
                 **({"value": value} if value else {}),
                 **({"alternatives": hit["alternatives"]} if hit["alternatives"] and not hit["exact"] else {}),
                 **(
@@ -1083,11 +1158,9 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
                 "the only trade stat it can mean. Check that this is the mod that is meant."
             )
 
-    if not query["stats"][0]["filters"]:
-        query["stats"] = []
-    query["stats"].extend(either_groups)
     weights: list[dict[str, Any]] = []
     weighted_sum = spec.get("weighted_sum")
+    query["stats"] = _stat_groups(wanted, min_matches, sum_implicit=bool(weighted_sum))
     if weighted_sum:
         # An ID the site does not know makes it refuse the whole search
         known = {e.get("id") for group in stats_data for e in group.get("entries") or []}

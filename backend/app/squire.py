@@ -23,7 +23,7 @@ SQUIRE_SLOT_LABELS: dict[str, str] = dict(SQUIRE_SLOTS)
 MAX_SQUIRE_SKILLS = 5
 _RUNE_TAG_RE = re.compile(r"\s*\((?:rune|r[uü]n)\)\s*$", re.IGNORECASE)
 _ROMAN_TIER_RE = re.compile(r"\s+(?:I|II|III|IV|V)$")
-_TWO_HAND_BASE_TYPES = {"Two Hand Sword", "Two Hand Axe", "Two Hand Mace", "Warstaff Staff"}
+_TWO_HAND_BASE_TYPES = {"Two Hand Sword", "Two Hand Axe", "Two Hand Mace", "Quarterstaff"}
 
 _ONE_HAND_MELEE = {
     "one hand swords",

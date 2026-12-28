@@ -52,6 +52,7 @@ PROTECTED_PREFIXES = (
     "frontend/.next/",
     "backend/data/tmp_uploads/",
     "backend/data/pob_builds/",
+    "backend/data/item_icons/",
 )
 PROTECTED_DATA_PREFIXES = (
     "sessions.db",

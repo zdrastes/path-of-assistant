@@ -4,17 +4,22 @@
 
 # Path of Assistant
 
-**Local-first Path of Exile 2 build workspace, Path of Building 2 companion & AI mechanics advisor.**
-Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
+**Fork with Alt+E appraisals, 24-hour sale forecasts and optional [merchant sync](docs/merchant-sales-ru.md).**
+
+Use [releases from zdrastes](https://github.com/zdrastes/path-of-assistant/releases) for this edition. See [how upstream releases are integrated](docs/fork-updates-ru.md).
+
+**Ask anything about Path of Exile 2. The AI knows the game, and your build too.**
+Mechanics, skills, items, crafting, bosses, or what to upgrade next.<br />
+Free and open source · Windows, macOS and Linux · 10 languages
 
 <p>
-  <a href="https://github.com/ariftahab/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/ariftahab/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/zdrastes/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/zdrastes/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ariftahab/path-of-assistant?style=flat-square&color=5c1d23&labelColor=161113" alt="MIT License" /></a>
   <a href="https://buymeacoffee.com/ariftahab"><img src="https://img.shields.io/badge/support-%E2%99%A5-c4272c?style=flat-square&labelColor=161113" alt="Support Path of Assistant" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe"><img src="https://img.shields.io/badge/Windows-Setup.exe-9a2c2c?style=for-the-badge&logo=windows&logoColor=white&labelColor=161113" alt="Download for Windows" /></a>
+  <a href="https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe"><img src="https://img.shields.io/badge/Windows-Setup.exe-9a2c2c?style=for-the-badge&logo=windows&logoColor=white&labelColor=161113" alt="Download for Windows" /></a>
   &nbsp;
   <a href="#macos"><img src="https://img.shields.io/badge/macOS-One--Line_Install-5c1d23?style=for-the-badge&logo=apple&logoColor=white&labelColor=161113" alt="Download for macOS" /></a>
   &nbsp;
@@ -25,6 +30,10 @@ Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engin
   <a href="https://pathofassistant.ariftahab.dev/">Website</a>
   &nbsp;·&nbsp;
   <a href="https://pathofassistant.ariftahab.dev/#workspace">Videos</a>
+  &nbsp;·&nbsp;
+  <a href="https://pathofassistant.ariftahab.dev/dps-calculator/">Weapon DPS Calculator</a>
+  &nbsp;·&nbsp;
+  <a href="https://pathofassistant.ariftahab.dev/pob2-ai/">How It Uses PoB2</a>
   &nbsp;·&nbsp;
   <a href="mcp-setup.md">MCP Server</a>
   &nbsp;·&nbsp;
@@ -37,9 +46,22 @@ Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engin
   <img src="docs/assets/screen-equipment.png" alt="Path of Assistant workspace showing Equipment Paperdoll with rune sockets, 3-card PoB2 summary, and AI build chat" width="920" />
 </a>
 
-<sub><em>Equipment Paperdoll with visual rune sockets, live 3-card PoB2 summary (Offence / Defence / Resistances with Act penalties), and grounded AI build chat.</em></sub>
+<sub><em>Your gear, your Path of Building 2 stats and an AI chat that sees both.</em></sub>
 
 </div>
+
+## What It Does
+
+- **Ask anything about the game:** how a mechanic works, what a unique does, how to craft an item. The chat looks it up on the PoE 2 wiki, no build needed
+- **Ask about your own build:** import it from Path of Building 2 and the chat knows your gear, gems, passive tree and stats
+- **Item compare in game:** press Ctrl+C on an item and see your DPS and defences before and after
+- **Upgrade finder:** your weakest slots, and the mods that add the most to your build
+- **Support gems, runes and passives:** Path of Building 2 tests them before you spend anything
+- **Stash screenshots:** drop one in the chat; currency, runes, essences and gems are named with their stack sizes
+- **Trade search:** describe the item you want and open the official trade site with the filters set
+- **MCP server:** the PoE 2 tools for Claude, Cursor, Codex and other AI clients
+
+Character numbers are calculated by your own Path of Building 2, not guessed by the AI. The app never reads game memory and never sends inputs to the game. For the AI chat, a free Google account, an API key or a local model is enough.
 
 ---
 
@@ -47,27 +69,27 @@ Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engin
 
 | Platform | Recommended | Archive | Headless PoB2 Engine |
 | :--- | :--- | :--- | :--- |
-| **Windows 10/11** | **[⬇ `PathOfAssistant-Setup.exe`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe)** *(1-click)* | [`PathOfAssistant-win.zip`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-win.zip) | Built-in (`lua51.dll`) |
-| **macOS** | **[One-line install](#macos)** *(creates `.app`)* | [`PathOfAssistant-macos.tar.gz`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-macos.tar.gz) | Optional: `brew install luajit` |
-| **Linux** | **[One-line install](#linux)** *(no `sudo`)* | [`PathOfAssistant-linux.tar.gz`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-linux.tar.gz) | Optional: `libluajit-5.1` |
+| **Windows 10/11** | **[⬇ `PathOfAssistant-Setup.exe`](https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe)** *(1-click)* | [`PathOfAssistant-win.zip`](https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-win.zip) | Built-in (`lua51.dll`) |
+| **macOS** | **[One-line install](#macos)** *(creates `.app`)* | [`PathOfAssistant-macos.tar.gz`](https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-macos.tar.gz) | Optional: `brew install luajit` |
+| **Linux** | **[One-line install](#linux)** *(no `sudo`)* | [`PathOfAssistant-linux.tar.gz`](https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-linux.tar.gz) | Optional: `libluajit-5.1` |
 
 ### Windows
 
 <sub>No terminal, Git, Node.js, admin rights, or paid API keys required.</sub>
 
-1. **Download and double-click [`PathOfAssistant-Setup.exe`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe).**
+1. **Download and double-click [`PathOfAssistant-Setup.exe`](https://github.com/zdrastes/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe).**
    *(Unsigned open-source app — if Windows SmartScreen shows **"Windows protected your PC"**, click **More info → Run anyway**.)*
-2. **Sign in with your free Google account** when your browser opens (Setup installs Python and the free Antigravity CLI automatically if missing).
-3. **Done.** The installer launches the app and adds a desktop shortcut.
+2. **Choose the AI** when Setup asks: press Enter for the free Antigravity (Setup installs it) and **sign in with your free Google account** in the browser, or pick your own Codex, OpenCode or Claude Code. Setup also installs Python if it is missing.
+3. **Done.** Launches automatically, adds a Desktop shortcut, and updates inside the app (**Settings → Update**).
 
-This fork checks [zdrastes/path-of-assistant releases](https://github.com/zdrastes/path-of-assistant/releases) for updates. Choose **Settings → Update** and confirm the displayed release to install it. Closing the window never installs an update. A release can overwrite local code changes. The upstream installers linked in this guide install the original distribution.
+Choose **Settings → Update** and confirm the displayed release to install it. Closing the window never installs an update.
 
 ### macOS
 
 <sub>No Node.js, Git, or <code>sudo</code> required (Python 3.11+). Installs to <code>~/Library/Application Support/PathOfAssistant</code> and creates <code>~/Applications/Path of Assistant.app</code> (Spotlight / Finder / Dock). Safe to re-run — never overwrites <code>backend/.env</code> or <code>backend/data/</code>.</sub>
 
 ```bash
-curl -fsSL https://github.com/ariftahab/path-of-assistant/releases/latest/download/install-macos.sh | bash
+curl -fsSL https://github.com/zdrastes/path-of-assistant/releases/latest/download/install-macos.sh | bash
 ```
 
 <sub>The native <a href="https://github.com/stevep51/PathOfBuilding-PoE2-MacOS">Path of Building (PoE2).app</a> is found in your Applications folder. If item ratings say LuaJIT is missing, run <code>brew install luajit</code> for headless PoB2 Item Ratings, Upgrades &amp; exact character DPS swaps.</sub>
@@ -77,7 +99,7 @@ curl -fsSL https://github.com/ariftahab/path-of-assistant/releases/latest/downlo
 <sub>No Node.js, Git, or <code>sudo</code> required (Python 3.11+). Installs to <code>~/.local/share/PathOfAssistant</code> and adds an Applications menu entry. Safe to re-run — never overwrites <code>backend/.env</code> or <code>backend/data/</code>.</sub>
 
 ```bash
-curl -fsSL https://github.com/ariftahab/path-of-assistant/releases/latest/download/install-linux.sh | bash
+curl -fsSL https://github.com/zdrastes/path-of-assistant/releases/latest/download/install-linux.sh | bash
 ```
 
 <details>
@@ -112,11 +134,11 @@ Or follow [`SETUP.md`](SETUP.md) manually (Windows, macOS, Linux) or [`mcp-setup
   <tr>
     <td width="50%" align="center">
       <a href="https://pathofassistant.ariftahab.dev/#workspace">
-        <img src="docs/assets/videos/gems-runes.jpg" alt="Video: test support gems and runes in your own Path of Building 2" width="100%" />
+        <img src="docs/assets/videos/stash.jpg" alt="Video: a stash screenshot, read by its icons" width="100%" />
       </a>
       <br />
-      <strong><a href="https://pathofassistant.ariftahab.dev/#workspace">▶ Test Gems &amp; Runes First</a></strong><br />
-      <sub>Your own PoB2 tries support gems and runes before you spend them. Watch on the website.</sub>
+      <strong><a href="https://pathofassistant.ariftahab.dev/#workspace">▶ It Knows Your Stash</a></strong><br />
+      <sub>Drop in one screenshot and ask what is worth using. Watch on the website.</sub>
     </td>
     <td width="50%" align="center">
       <a href="https://pathofassistant.ariftahab.dev/#workspace">
@@ -164,8 +186,8 @@ Or follow [`SETUP.md`](SETUP.md) manually (Windows, macOS, Linux) or [`mcp-setup
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>Visual Workspace &amp; Mobalytics Inspector</strong><br />
-      Equipment Paperdoll with visual rune sockets &amp; real <code>poe2wiki.net</code> artwork, 3-column Skills Grid, Passive Tree canvas, Mobalytics build inspector, and isolated SQLite Build Environments with persistent memory.
+      <strong>Visual Workspace</strong><br />
+      Equipment Paperdoll with visual rune sockets &amp; real <code>poe2wiki.net</code> artwork, 3-column Skills Grid, Passive Tree canvas, and isolated SQLite Build Environments with persistent memory.
     </td>
     <td width="50%" valign="top">
       <strong>Deterministic Local PoE 2 Engines</strong><br />
@@ -254,7 +276,7 @@ path-of-assistant/
 │   │   ├── main.py               # FastAPI API + static frontend host
 │   │   ├── app_settings.py       # Persistent Settings dialog (CLIs, models, price check, window mode)
 │   │   ├── updater.py            # In-app updater (git pull --ff-only or release archive with rollback)
-│   │   ├── passive_tree.py       # PoE 2 v1.0 Passive Tree BFS & stat engine (5,443 nodes)
+│   │   ├── passive_tree.py       # PoE 2 v1.0 Passive Tree BFS & stat engine (5,459 nodes)
 │   │   ├── item_parser.py        # Deterministic Ctrl+C PoE 2 item DPS, rune & resistance parser
 │   │   ├── item_compare.py       # Overlay & workspace item comparison against equipped PoB2 gear
 │   │   ├── rune_advice.py        # PoB2-measured runes, no socketing needed
@@ -272,7 +294,7 @@ path-of-assistant/
 │   │   ├── mobalytics_parser.py  # Visual Mobalytics build extractor
 │   │   ├── sessions.py           # SQLite Build Environments & persistent chat memory
 │   │   └── tools/                # poe2wiki.net MediaWiki/Cargo, trade2 links & opt-in price check
-│   ├── data/tree.json            # PoE 2 v1.0 Passive Skill Tree (5,443 nodes)
+│   ├── data/tree.json            # PoE 2 v1.0 Passive Skill Tree (5,459 nodes)
 │   ├── mcp_server.py             # Standalone MCP stdio server (18 PoE 2 tools)
 │   ├── scripts/                  # poe2_tool.py CLI & data refresh scripts
 │   └── tests/                    # Pytest test suite (640+ tests)
@@ -295,7 +317,8 @@ path-of-assistant/
 
 - **[Path of Building Community (PoE 2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)** — Passive Skill Tree data (`tree.json`), PoB2 XML/share-code format, and headless calculation engine.
 - **[PoE 2 Wiki (`poe2wiki.net`)](https://www.poe2wiki.net)** — Community-maintained MediaWiki & Cargo API and item/gem artwork.
-- **[pobb.in](https://pobb.in)** & **[Mobalytics](https://mobalytics.gg/poe-2)** — Supported build link sources.
+- **[pobb.in](https://pobb.in)** — Supported build link source.
+- **[Mobalytics](https://mobalytics.gg/poe-2)** — Build guides, added as the `.zip` the site exports. Its links can be read only while Mobalytics allows automated requests, which it currently blocks.
 
 <p align="center">
   <br />

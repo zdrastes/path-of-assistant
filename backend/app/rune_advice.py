@@ -19,7 +19,7 @@ SHORTLIST = 8  # best damage runes that are combined in an item with several soc
 TRY_BUDGET_S = 40.0
 _TIER_RE = re.compile(r"^(?:Lesser|Greater|Perfect) ")
 _CHANGES = {
-    "Life": "life", "EnergyShield": "energy_shield", "Mana": "mana", "Armour": "armour", "Evasion": "evasion",
+    "Life": "life", "EnergyShield": "energy_shield", "Ward": "runic_ward", "Mana": "mana", "Armour": "armour", "Evasion": "evasion",
     "FireResistTotal": "fire_resistance", "ColdResistTotal": "cold_resistance",
     "LightningResistTotal": "lightning_resistance", "ChaosResistTotal": "chaos_resistance",
     "LifeRegen": "life_regen", "ManaRegen": "mana_regen", "Str": "strength", "Dex": "dexterity", "Int": "intelligence",

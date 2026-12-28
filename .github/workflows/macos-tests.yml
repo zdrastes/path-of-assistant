@@ -1,0 +1,40 @@
+name: macOS Tests
+
+# Separate from the release build, so a missing macOS runner never blocks a release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LuaJIT runtime for PoB2 engine tests
+        run: brew install luajit
+
+      - name: Check shell scripts syntax with the macOS bash
+        run: |
+          for script in launch_app.sh stop_app.sh installer/setup.sh installer/install-macos.sh; do
+            /bin/bash -n "$script"
+          done
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Run backend tests on macOS
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pytest -v

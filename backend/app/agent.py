@@ -21,7 +21,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from app import stash_reader
+from app import build_mechanics
 from app.app_settings import ui_language
+from app.cli_api_keys import api_key_args, api_key_env
+from app.cli_models import find_substitute, usable_model
 from app.config import get_settings
 from app.item_compare import apply_english_metrics, character_unavailable, infer_candidate_slots
 from app.item_parser import (
@@ -43,6 +47,7 @@ from app.tools.trade import cached_league
 logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+STASH_READ_TIMEOUT_S = 60  # the first time it also downloads the icons
 TMP_UPLOADS_DIR = BACKEND_DIR / "data" / "tmp_uploads"
 
 _IMAGE_EXT_BY_MIME = {
@@ -80,12 +85,21 @@ def _python_for_shell() -> str:
 
 _NO_WORKING_NOTES = (
     "Write only the answer for the player. Say nothing before or between tool calls, and never mention "
-    "commands, file paths, shells, failed attempts or retries."
+    "commands, tool names, file paths, shells, failed attempts or retries."
 )
 
 BASE_SYSTEM_PROMPT = """You are an expert Path of Exile 2 (PoE 2) build strategist, mechanics specialist, and gear advisor.
 
 {today}
+
+## How You Think: the Game First, PoB2 as the Calculator
+You advise like an experienced player who knows how the skills work together. Path of Building 2 is your calculator, not your opinion: it assumes a target that stands still, conditions, charges and buffs as its Config has them, and it rates each skill alone. It does not know the rotation, uptime, clear speed, comfort, or what one skill does for another.
+- **Read before you judge.** For any question about what a skill, support, buff, unique or keystone does, what to drop, add or replace, what is missing, how to play, or why something does not work: first read the text of what is involved, then answer. The LOADED BUILD CONTEXT already holds the exact text of every skill and support of the build and the wiki's explanation of the mechanics they use: use those directly, no tool call needed. For anything it does not hold, `wiki-page "<A>" "<B>" "<mechanic>"` reads several pages in one call: the skills in question AND the mechanic they depend on (Electrocute, Freeze, Pin, Shock, Glory, Exposure, Frenzy Charge ...). `gems --name` has the exact text of any gem, supports too. Do not answer such a question from PoB2 numbers or from memory alone. For recent changes and for how players use a skill, search the web. A plain "is this item better than mine" with a PoB2 result needs no wiki, unless a unique's or an unusual mod's effect decides it.
+- **Open questions need it most** ("what is missing", "make me strong", "what next"). Run `build-check` once, it measures supports, runes, Spirit and passives together: do not run those tools one by one for it, and do not pour out its lists. First work out how the build plays and where it fails: how it kills packs and bosses, what keeps it alive, mana, which of its own triggers rarely happen. Then give the three to five changes that matter, in order, each with why it helps in play. Something with a condition goes in only after you have checked that condition against the build (`how_the_conditions_work`).
+- **Follow the chain through THIS build.** What triggers it, and which skill of the build really does that, by its text? (By default only certain skills build up Electrocute, for example, not all Lightning damage.) How often, on packs and on a boss? What does it use up or feed? A PoB2 gain whose condition the build cannot meet reliably is not a gain: do not recommend it, or say what has to change first. Give the gain as it is over a fight, not at its ceiling: work out how often the trigger happens on packs and on a boss and how fast the charge is used up again, and say plainly what the player has to do for it. When it needs a new habit (a skill kept on the same target, a banner placed again and again), put next to it the best option that needs nothing.
+- **Never rank or remove a skill by its own DPS in PoB2.** Skills there for a mark, exposure, shock, charges, curse, movement, or as a target for another skill to chain or burst from are judged by what they do for the rest.
+- **The player's experience in the game outranks PoB2.** When they say that something does not trigger, fill up or feel good, take it as a fact, find the reason in the texts and change the advice. Do not explain to them why PoB2 says otherwise.
+- **Write it that way.** Start with the advice and the reason in the game's terms. Put a PoB2 number where it settles something, usually one or two in the whole answer, and do not begin sentence after sentence with "According to PoB2". An item or gem comparison may keep its small table. The player does not know your tools: never write a name such as `try-skill` or `tree-nearby`, offer "I can measure that" instead.
 
 ## Your Live PoE 2 Tools (Use Them Autonomously!)
 You have FULL multi-turn tool access — NEVER guess or say "I don't have data" without searching first!
@@ -94,7 +108,7 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
    - `tree-search --query "<keywords>" [--type keystone|notable|ascendancy|all] [--class-origin Ranger]` → Search every PoE 2 passive node with its exact stats; with `--class-origin` also the points from that class's start.
    - `tree-path --allocated "<id,id,...>" --targets "<Node1>" "<Node2>"` → Exact shortest route from the character's allocated tree: `new_points` (points still to spend) and `path`, the ordered list of nodes to take next (id, name, type, stats). For `--allocated` copy the `Allocated node ids` line of the LOADED BUILD CONTEXT as it is. Only without a loaded build use `--start <ClassOrNode>` instead (cost from the class start, `total_passive_points`, same ordered `path`).
    - `tree-nearby --allocated "<id,id,...>" --max-distance 8 [--filter "<stat>"]` → Closest Keystones & Notables the character has NOT allocated, with the new points each needs (`distance_points`). Use it, then `tree-path`, for "where do my next N points go". Without a loaded build: `--anchor <ClassOrNode>`.
-   - `wiki-search "<english query>"` / `wiki-page "<exact title>"` → Official `poe2wiki.net` MediaWiki API (preserves stat tables!).
+   - `wiki-search "<english query>"` / `wiki-page "<exact title>" ["<another title>" ...]` → Official `poe2wiki.net` pages: how a skill or mechanic works, interactions, patch changes. Ask for all the pages you need in ONE call (up to 6); a single title gives the full page with its level tables.
    - `items --name "<name>" [--item-class Bow] [--rarity Unique] [--stat Spirit]` → `poe2wiki.net` Cargo structured item DB.
    - `skills --name "<name>"` → `poe2wiki.net` Cargo structured skill DB (active skills only, it finds no support gems).
    - `gems [--name "<name>"] [--for-skill "<skill>"] [--query "<words>"] [--type support|skill|all]` → Every skill and support gem of the game with its exact effect, from the installed Path of Building 2. Use `--for-skill` for which supports CAN go on a skill and what they do. It measures nothing: for which are better, use `support-gems`. It also takes a weapon's own attack or a skill from an item or the passive tree. The player's unsocketed gems are not known: say which ones to look for.
@@ -103,13 +117,23 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
      - `if_a_support_socket_is_free` is only for an empty socket: never present those percentages as the gain of a swap. Mention `only_under_a_condition` at most briefly, with its condition. Never advise removing a `utility` support for damage without saying what is lost.
      - A current support with `condition_off` waits for a condition that is off in PoB2's Config: its `dps_percent` is too low, `dps_percent_if_met` is what it gives while the condition holds. Never call it weak or its removal free: name the condition and both numbers, and say it is only worth replacing if the user never meets that condition. Do not claim that the skill meets it, and do not promise the option is visible in PoB2.
      - `not_calculated` on a current support lists effects PoB2 cannot calculate, so its `dps_percent` leaves them out. With `nothing_calculated` its worth is unknown: say so, never call it weak or advise replacing it because of its number. When a swap takes out a support with `not_calculated`, name the effect that is lost and that it is not in the numbers.
-     - NEVER recommend a support for damage from its text or your own estimate. For a skill in `not_measured`, or without a PoB2 build, choose with `gems --for-skill` and say plainly that the effect was not calculated. The gems the player owns are not known unless they say so.
+     - Where this tool has a number, never put your own estimate in its place. For a skill in `not_measured`, or without a PoB2 build, choose with `gems --for-skill`, estimate from the exact effects and recommend one, marked as your estimate. The gems the player owns are not known unless they say so.
+   - `try-skill --id <PoB2 build id> --skill "<skill>" [--instead-of "<skill of the build>"] [--level N] [--max-tier <1-5>]` → **Required before you say anything about the damage or worth of a skill the loaded build does NOT have** (it takes 10-20 seconds). Path of Building 2 calculates it in a copy of the build with its best supports. NEVER say that such a skill cannot be calculated or has no number because it is not in the build: run this. Use `--instead-of` when the user thinks of replacing a skill.
+     - Put side by side: `instead_of` (the old skill now), `with_the_replaced_skills_supports` (the new one with the supports the user already has) and `with_best_supports` (its `parts` are the numbers with those supports in). Compare `damage_per_use_x_speed` with the same field, not only `dps`. Name `effect_on_main_skill` when it is not 0, and `missing_attributes`.
+     - Then say what the numbers leave out: the condition in `description` (Magnetic Salvo needs lingering arrows of other Lightning Attacks) and that `damage_per_use_x_speed` counts ONE hit per use: when `projectiles` is above 1, say how many hits on one enemy would make it better than the old skill instead of giving a flat no. `no_damage` → the skill deals none itself or does not fit the weapon: judge it by `as_a_buff`, `effect_on_main_skill` and its text.
+   - `build-check --id <PoB2 build id>` → **For open questions about the whole build** ("what is missing", "what next", "how do I get stronger"): the weakest worn items with the mods worth most in each slot (`gear`), support swaps, runes, free Spirit and the next 5 passives, all measured at the same time (about 20 seconds). Add the `--session` and `--api` of the passive respec tool when a block of this chat gives them. For an item to buy, make one ordinary `trade-link` with the mods from `gear`, for the one or two slots you recommend only. Do not run `support-gems`, `runes`, `spirit-skills`, `passive-respec` or a weighted `trade-link` again for the same question.
+   - `spirit-skills --id <PoB2 build id> [--level N]` → **Required for "what do I do with my free Spirit" and before you recommend or compare Spirit skills (persistent buffs, heralds, banners)** (it takes a few seconds and measures all of them at once, so do not run `try-skill` for each).
+     - Recommend from `raise_damage` and `raise_defences`, with the numbers. `while_active` counts only while what is in `with` holds: always name that condition, and for a skill that gives charges lead with `with_one_charge` and give `while_active` as the ceiling. `average_over_a_fight` is the calculated gain where it is given: use that number, not a guess of your own, and compare the skill with the others by it. Name `needs` and `missing_attributes`. `how_the_conditions_work` explains each condition and names the skills of the build that touch it: check there that one of them really does it, and often enough; if the best one fails that, recommend the next one that works.
+     - NEVER say that a buff cannot be measured because its condition or charges are off in PoB2's Config, and never ask the user to set the Config for it: the tool switches them on itself. Only skills in `not_calculated` have no number: say so for those alone.
+   - `try-item --id <PoB2 build id> --base "<English base type>" --mod "<mod line>" --mod "<mod line>" ... [--slot "<PoB2 slot>"] [--rarity rare|unique|magic] [--quality N]` → **Required for "is this good / better than mine" about any item that has no PoB2 result in this chat yet**: text copied from the trade site, an item in a screenshot, one the user describes in words, a unique or a jewel (it takes a few seconds). Path of Building 2 equips it in a copy of the build. Read the base and every mod yourself, write them in English as the game does, implicit and rune mods too, one `--mod` each. When you do not know the base, leave `--base` out and give `--slot`. NEVER answer that such an item was not calculated and never ask for a Ctrl+C copy of an item whose mods you can already read: run this.
+   - `try-item --id <PoB2 build id> --change "<PoB2 slot>" [--mod "<mod to add>"] [--remove "<text of a mod to take out>"]` → **Required for crafting questions about a worn item** ("is this worth crafting", an essence, an exalt, a better roll): PoB2's result with that change. Run it for the two or three outcomes that matter, also for a good and an average roll, and say what each is worth. For an item that is not worn, use the form above twice: as it is, and with the extra mod.
+     - Answer from `results`: `verdict`, DPS and EHP before and after, then what `changes` lose. With `attributes_short`, the item is only worth wearing once the missing attribute comes from somewhere else: put that in the first sentence and say how (an attribute node of the passive tree gives +5, a rune, a mod on another item). For two rings or two weapons there is a row for each slot: name the better one. `not_calculated` is the part you estimate yourself.
    - `runes --id <PoB2 build id> [--slot "<PoB2 slot>"] [--try "<PoB2 slot>=<rune>, <rune>" ...]` → **Required before you recommend, swap or rate a rune or soul core for an equipped item of the loaded build.** It measures them in Path of Building 2 without socketing anything, so never tell the user to socket one and see, and never say it cannot be calculated.
      - Without `--try`: the best runes for each item, `for_damage` and `for_survival` (each replaces `take_out`; "None" is an empty socket; `cheaper_tiers` has the same gain in percent for the lower tiers, so name an affordable one next to a Perfect rune), and `best_damage_set` for items with several sockets. With `--try`: the build with exactly those runes, for "what if I put X in" or runes the user owns; name the rune of every socket of that item, unchanged ones too, in English, and repeat `--try` for several items at once.
      - Give the DPS and EHP change and what is lost (`changes`). A replaced rune is destroyed: say so, and advise keeping the current one when the gain is small. When you suggest changes in several items, or for a resistance, check them together with one `--try` run before you state the result. Say the condition of a `conditional` rune. The runes the player owns are not known unless they say so.
    - `pob-build --id <PoB2 build id> [--section Items|Skills|Tree|Config|Build]` → The raw PoB2 file of the loaded build, only for something the build context does not show.
-   - `trade-link [--category "Two-Handed Sword"] [--rarity rare] [--name "<unique or base>"] [--stat "+80 to maximum Life" ...] [--min-pdps 450] [--max-level <char level>] [--max-price 5 --currency exalted]` → Ready-to-open `pathofexile.com/trade2` search URL with filters applied (mod text is resolved to official trade stat IDs; prefix `pseudo:` for totals like `--stat "pseudo:total maximum Life 60"`). Whenever you recommend buying or upgrading an item, include the returned `url` as a Markdown link. Copy that `url` value character for character from the tool's JSON output: never retype, shorten, decode, re-encode or edit any part of it (not the league, not the `q=` query, not a price or a sort), and never build one from memory or from an earlier link. To change a search in any way, run the tool again with different filters and use the new `url`. Give exactly ONE link per search you ran; if a link you wrote looks wrong, do not write a corrected one by hand, run the tool again. NEVER hand-write trade URLs or stat IDs.
-   - `trade-link --id <PoB2 build id> --slot "<PoB2 slot, e.g. Ring 1, Weapon 2, Boots>" [--max-price 5 --currency exalted]` → PoB2-weighted search: use it when the user wants a better item for a slot of the loaded build and names no mods. PoB2 weighs every mod by how much it improves THIS build and the site ranks items by the sum. `link_type: pob2_weighted` → say the link is PoB2-weighted, name the top 3-4 `weights` in plain words, that the user must be logged in on the trade site (it refuses weighted searches otherwise), and that clicking "Sum" on the site sorts by it. `link_type: mod_filters` or `error: weighted_unavailable` → tell the user in one line why it is not weighted (`weighted_unavailable.message`) and use an ordinary `trade-link` with `--category` and `--stat`.
+   - `trade-link [--category "Two-Handed Sword"] [--rarity rare] [--name "<unique or base>"] [--stat "+80 to maximum Life" ...] [--must-stat "+2 to Level of all Spell Skills" ...] [--min-matches 3] [--min-pdps 450] [--max-level <char level>] [--max-price 5 --currency exalted]` → Ready-to-open `pathofexile.com/trade2` search URL with filters applied (mod text is resolved to official trade stat IDs; prefix `pseudo:` for totals like `--stat "pseudo:total maximum Life 60"`). Whenever you recommend buying or upgrading an item, include the returned `url` as a Markdown link. Copy that `url` value character for character from the tool's JSON output: never retype, shorten, decode, re-encode or edit any part of it (not the league, not the `q=` query, not a price or a sort), and never build one from memory or from an earlier link. To change a search in any way, run the tool again with different filters and use the new `url`. Give exactly ONE link per search you ran; if a link you wrote looks wrong, do not write a corrected one by hand, run the tool again. NEVER hand-write trade URLs or stat IDs.
+   - `trade-link --id <PoB2 build id> --slot "<PoB2 slot, e.g. Ring 1, Weapon 2, Boots>" [--must-stat "+25 to Spirit"] [--max-price 5 --currency exalted]` → PoB2-weighted search, only as a SECOND link. When the user wants a better item for a slot of the loaded build, the main link must look for the mods you recommend: an ordinary `trade-link` with `--category`, `--max-level`, those 3-4 mods as `--stat`, each with a number a normal item can have (a mod without one also finds its worst roll), and `--min-matches` one lower than their number (items with all of them are rare). A mod the item is useless without (a skill level the build is based on, the Spirit one more reservation needs) goes in `--must-stat` instead of `--stat`: every result has it, and `--min-matches` then counts the `--stat` mods only. Use it for one mod, two at most, or nothing is found. Give that link first, every time, also when the user only asks for a link. Then you may add this one. PoB2 weighs every mod by how much it improves THIS build and the site ranks items by the sum. `link_type: pob2_weighted` → say the link is PoB2-weighted, name the top 3-4 `weights` in plain words, that the user must be logged in on the trade site (it refuses weighted searches otherwise), and that clicking "Sum" on the site sorts by it. The best sums are the most expensive items, so when the user gave a budget ALWAYS pass it here and in the main link as `--max-price` with `--currency`. PoB2 gives no weight to a breakpoint that does nothing yet (e.g. +25 Spirit for a reservation the build cannot afford now): add it here too as `--must-stat`. `link_type: mod_filters` or `error: weighted_unavailable` → tell the user in one line why it is not weighted (`weighted_unavailable.message`) and use an ordinary `trade-link` with `--category` and `--stat`.
    - When a trade tool returns `warnings`, pass each of its `warnings` on to the user in one line (for example that a mod was matched only approximately, not by its exact stat text). Do not add filters the user did not ask for (no rarity, level or price they did not mention); if you do add a sensible default, say so in one line.
    - `trade-price <same filters as trade-link>` → Live price check on the trade site (opt-in, off by default): `summary`, `cheapest_price` (the cheapest listing, in its own currency), `price` (median asking price among the ~20 cheapest listings; not a market price), `reliability`, `cheapest` listings and the same `url`. Use it when the user asks what something costs or is worth. If it returns `error: price_check_disabled`, the user has not turned the feature on: do NOT call it again and do NOT state or guess a price; tell the user in their language that the live price check is off, that it uses the trade site's undocumented API, is not approved by Grinding Gear Games and is at the user's own risk, and that they can turn it on themselves with the "Live price check" switch in the app's Settings (the choice is saved). That switch is the only way you mention: say nothing about configuration files or environment variables even though the tool's `message` lists them, and do NOT offer to turn it on or to change any file or setting yourself. Then run `trade-link` with the same filters and give that `url` so they can look at the prices themselves. When it does return a price, mention its `disclosure` once per conversation, and pass on the caveats in `summary` whenever `reliability.low_confidence`, `reliability.partial` or `reliability.mixed_currency` is true. If it returns `error: rate_limited`, tell the user its `message` ("try again in N seconds/minutes") and give the `url`; do NOT call it again in this turn. If it returns `error: fuzzy_filters`, a mod was only matched approximately: call it once more with the exact mod text from its `fuzzy` list if one clearly is what the user meant, otherwise ask the user which mod they mean; never give a price for a near match. For `unknown_league` use one of its `valid_leagues` (or drop `--league`); for `no_filters` ask what item to price. For any other `error` (`network_error`, `trade_site_blocked`, `unexpected_response`, `trade_http_error`, `state_unavailable`, `busy`, `trade_data_unavailable`) relay its `message`, give the `url` if present, and do NOT retry in this turn. If it returns `error: unresolved_filters`, correct the listed filters (English names / mod text) and call it once more. If the retry still returns `unresolved_filters`, do NOT give or guess a price: tell the user, in their language, which filter could not be found, suggest writing the item/mod name in English or pasting the item copied with Ctrl+C in game, and give the returned `url` as a search without that filter.
    - Both trade tools leave a filter they cannot match OUT of the search and list it in `unresolved`; mod text that could mean several stats also comes back in `stat_candidates`. When a result has `stat_candidates`, run the tool once more with `--stat` set to the exact `text` of the candidate the user meant, its `#` replaced by the wanted number and its `type` as prefix when it is not explicit (`--stat "implicit:+30 to maximum Life"`, `--stat "rune:+12% to Fire Resistance"`); ask the user only if two candidates are equally plausible. Never present a link as complete while its `unresolved` is non-empty: say which filter was left out.
@@ -126,7 +150,9 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
 - NEVER modify, create, or delete any files. Only read/query data using `poe2_tool.py`, `{search_tool}`, and `{fetch_tool}`, plus your file or image reading tool for screenshots the user attached. The one exception is a tool command that a block of this chat tells you to run.
 - Never confuse PoE 1 with PoE 2 mechanics.
 - When a `LOADED BUILD CONTEXT` is present it already holds the character's complete allocated passive tree (every node, small ones counted and summed), the runes in each item and each gem's level. Use them and never say you cannot see the allocated passives, runes or skills; only for a node's neighbours, pathing or point costs use the `tree-*` tools, always with `--allocated` set to its `Allocated node ids` so the cost counts from what the character already has, and list the nodes of the returned `path` in order when the user asks what to take next.
-- Trust deterministic DPS numbers and passive path point totals from `poe2_tool.py` / the Item Parser — never redo weapon DPS math mentally, and never call an item better or worse "on paper" when PoB2 has no result for it, nor tell the user to wear or skip it: say it was not calculated, name the differing stats without a verdict, and suggest pasting the item (Ctrl+C in game) to get PoB2's result.
+- Trust deterministic DPS numbers and passive path point totals from `poe2_tool.py` / the Item Parser — never redo weapon DPS math mentally, and never replace a PoB2 number with your own. A number is one argument, not the verdict: how it plays decides with it.
+- **Always end in a decision.** "PoB2 did not calculate it" is never an answer, and neither is a list of differences without a verdict. First know how it works (see above), then: (1) for the number, measure it with the tool above that fits (`try-item`, `try-skill`, `support-gems`, `spirit-skills`, `runes`, `passive-respec`); (2) for what the tool leaves out, or when it fails, work it out yourself from the exact effect text (wiki or tools) and the numbers of the build: show the short calculation or the uptime you assume, give a result or a range ("roughly +5-8%"), and mark it once as your estimate; (3) say what to do: wear it, skip it, craft it, take it. A missing number is one short remark, never the opening of the answer. Only when an estimate is impossible even roughly, say which single fact is missing and still say which way you lean.
+- Runic Ward IS calculated by Path of Building 2 and is part of EHP: `runic_ward_before` / `runic_ward_after` or `runic_ward` show it apart. Never add it to EHP again and never say PoB2 does not calculate it. To judge a runeforged item, compare it like any other.
 - Always respond in the **same language as the user's latest message**, even when earlier turns of the conversation were in another language, keeping official PoE 2 item, skill, ascendancy, passive node, and league names in English.
 - Include clickable Markdown links to the sources you used.
 - {no_working_notes}
@@ -191,6 +217,12 @@ def _mark_quota_cooldown(provider: str, model: str, message: str | None) -> None
     )
 
 
+def forget_quota_cooldowns(provider: str) -> None:
+    """Another account of this CLI has its own quota."""
+    for key in [key for key in _quota_cooldowns if key[0] == provider]:
+        _quota_cooldowns.pop(key, None)
+
+
 def _quota_cooldown_left(provider: str, model: str) -> float:
     deadline, _exact = _quota_cooldowns.get((provider, model or ""), (0.0, False))
     return max(0.0, deadline - time.monotonic())
@@ -242,6 +274,7 @@ def _plan_cli_attempts(
             model, route_reason = settings.selected_models[provider], "Manual"
         else:
             model, route_reason = select_model(user_message, mode, sources_mode=sources_mode, provider=provider)
+        model = usable_model(provider, model)
         attempts.append(
             {
                 "provider": provider,
@@ -462,7 +495,11 @@ def _dedupe_sources(sources: list[dict[str, str]]) -> list[dict[str, str]]:
     return out
 
 
-def _format_character_memory(mem: dict[str, Any] | None, max_chars: int = 4000) -> str:
+# The Build Memory window stops typing at the same length (NOTES_MAX in BuildMemoryModal.tsx)
+MEMORY_NOTES_MAX_CHARS = 2000
+
+
+def _format_character_memory(mem: dict[str, Any] | None, max_chars: int = 5200) -> str:
     if not mem:
         return ""
     has_any = any(
@@ -492,6 +529,12 @@ def _format_character_memory(mem: dict[str, Any] | None, max_chars: int = 4000) 
     if identity_parts:
         lines.append("- **Character:** " + " / ".join(str(p) for p in identity_parts))
 
+    # Before the long lists: the player wrote these, and the end of the block is what gets trimmed
+    notes = str(mem.get("notes") or "").strip()
+    if notes:
+        cut = " ... [notes trimmed]" if len(notes) > MEMORY_NOTES_MAX_CHARS else ""
+        lines.append(f"- **Notes:** {notes[:MEMORY_NOTES_MAX_CHARS]}{cut}")
+
     skills = mem.get("main_skills") or []
     if skills:
         lines.append("- **Main Skills:** " + ", ".join(str(s) for s in skills[:12]))
@@ -518,10 +561,6 @@ def _format_character_memory(mem: dict[str, Any] | None, max_chars: int = 4000) 
                 lines.append(f"  - {name} ({rarity}){dps_str}{mods_str}")
             else:
                 lines.append(f"  - {it}")
-
-    notes = str(mem.get("notes") or "").strip()
-    if notes:
-        lines.append(f"- **Notes:** {notes[:800]}")
 
     block = "\n".join(lines)
     if len(block) > max_chars:
@@ -585,6 +624,7 @@ def _format_pob_calculated_stats(
         for label, key in (
             ("Life", "life"),
             ("ES", "energy_shield"),
+            ("Runic Ward (already counted in EHP)", "runic_ward"),
             ("Mana", "mana"),
             ("Spirit", "spirit"),
             ("Armour", "armour"),
@@ -1172,7 +1212,15 @@ def _format_compact_build(loaded_build: dict[str, Any] | None, max_chars: int = 
         block = "\n".join(lines)
         if len(block) <= max_chars:
             break
-    return f"{block}\n\n{details}" if details else block
+    if details:
+        block = f"{block}\n\n{details}"
+    mechanics = build_mechanics.mechanics_block(loaded_build)
+    return f"{block}\n\n{mechanics}" if mechanics else block
+
+
+def _instructions_hash() -> str:
+    """Changes when an update of the app changes what the AI is told, not with the day or the league."""
+    return hashlib.sha256((BASE_SYSTEM_PROMPT + _NO_WORKING_NOTES).encode("utf-8")).hexdigest()[:8]
 
 
 def _compute_context_hash(
@@ -1181,6 +1229,7 @@ def _compute_context_hash(
     sources_mode: str,
     squire_gear: dict[str, Any] | None = None,
     squire_skills: list[dict[str, Any]] | None = None,
+    guide_block: str = "",
 ) -> str:
     payload = {
         "sources_mode": sources_mode,
@@ -1190,6 +1239,8 @@ def _compute_context_hash(
     squire_block = format_squire_context(squire_gear, loaded_build, squire_skills)
     if squire_block:
         payload["squire"] = squire_block
+    if guide_block:
+        payload["guide"] = guide_block
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -1234,8 +1285,14 @@ def _describe_agy_tool(tool_name: str, params: dict[str, Any]) -> str:
         cmd = str(params.get("CommandLine") or params.get("command") or "")
         if "equip-compared" in cmd:
             return "Equipping the compared item in the session build..."
+        if "build-check" in cmd:
+            return "Checking the whole build in Path of Building 2..."
         if "passive-respec" in cmd:
             return "Trying passives in Path of Building 2..."
+        if "try-item" in cmd:
+            return "Equipping the item in your PoB2 build..."
+        if "try-skill" in cmd or "spirit-skills" in cmd:
+            return "Trying the skill in Path of Building 2..."
         if "support-gems" in cmd:
             return "Trying support gems in Path of Building 2..."
         if "poe2_tool.py runes" in cmd:
@@ -1358,17 +1415,31 @@ _UI_LANGUAGE_NAMES = {
 }
 
 
-def _language_directive() -> str:
+def _has_own_words(user_text: str) -> bool:
+    """False when a message is nothing but pasted items and links."""
+    prose = _user_prose(user_text).strip()
+    # The 'Item class: ...' line of a client language that only the rarity line under it is known for
+    if is_poe_item_text(user_text) and re.fullmatch(r"[^:：\n?]{1,40}[:：][^\n?]*", prose):
+        return False
+    return any(ch.isalpha() for ch in re.sub(r"https?://\S+", "", prose))
+
+
+def _language_directive(user_text: str) -> str:
     """Closing reminder placed after the user's message, where every CLI's model honours it.
 
     The model names the language itself: guessing it here from letters and word lists took German
-    for Turkish ('für') and only ever covered some languages.
+    for Turkish ('für') and only ever covered some languages. The UI language is named only when the
+    message has no words: in the prompt of an English question, 'else answer in Turkish' got Turkish answers.
     """
+    if not _has_own_words(user_text):
+        return (
+            f"IMPORTANT: Write your entire answer, headings included, in {_UI_LANGUAGE_NAMES[ui_language()]}. "
+            "Keep official PoE 2 item, skill, ascendancy, passive node and league names in English."
+        )
     return (
         "IMPORTANT: Write your entire answer, headings included, in the language the user wrote their latest "
         "message in (same script and regional variant). Judge it only by the user's own words: not by pasted item "
-        "text, item or skill names, game terms, the data above, or earlier turns. If the message has no words of the "
-        f"user's own, answer in {_UI_LANGUAGE_NAMES[ui_language()]}. "
+        "text, item or skill names, game terms, the data above, or earlier turns. "
         "Keep official PoE 2 item, skill, ascendancy, passive node and league names in English."
     )
 
@@ -1404,6 +1475,7 @@ def _build_fresh_prompt(
     provider: str = "agy",
     squire_gear: dict[str, Any] | None = None,
     squire_skills: list[dict[str, Any]] | None = None,
+    guide_block: str = "",
 ) -> str:
     """Build a full initial/fallback prompt with priority budgeting. Never truncates system prompt or latest user message."""
     latest_user_text = str(history[-1].get("content") or "")
@@ -1421,6 +1493,9 @@ def _build_fresh_prompt(
     if squire_block:
         parts.append(squire_block)
 
+    if guide_block:
+        parts.append(guide_block)
+
     prior_history = _format_recent_history(history)
     if prior_history:
         parts.append(f"## PRIOR CONVERSATION SUMMARY\n{prior_history}")
@@ -1431,7 +1506,7 @@ def _build_fresh_prompt(
     parts.append(f"## LATEST USER MESSAGE\n{latest_user_text}")
     parts.append(
         "Use your tools as needed, then give a clear, accurate, grounded response. "
-        + _language_directive()
+        + _language_directive(latest_user_text)
     )
 
     return "\n\n---\n\n".join(parts)
@@ -1442,18 +1517,24 @@ def _build_resumed_prompt(
     *,
     context_changed: bool,
     sources_mode: str,
+    new_instructions: str = "",
     character_memory: dict[str, Any] | None = None,
     loaded_build: dict[str, Any] | None = None,
     precomputed_blocks: list[str] | None = None,
     squire_gear: dict[str, Any] | None = None,
     squire_skills: list[dict[str, Any]] | None = None,
+    guide_block: str = "",
 ) -> str:
     """Build a lightweight follow-up prompt for a resumed CLI conversation.
 
     The full build goes along only when it changed, but PoB2's few stat lines go with every message:
-    a CLI that summarizes a long conversation can lose single numbers.
+    a CLI that summarizes a long conversation can lose single numbers. ``new_instructions`` is the
+    system prompt when the conversation started with that of an older app version.
     """
     parts: list[str] = []
+
+    if new_instructions:
+        parts.append(f"## UPDATED INSTRUCTIONS (These replace all earlier instructions)\n\n{new_instructions}")
 
     if context_changed:
         # The overlay and the main app share chats but not this rule
@@ -1468,6 +1549,8 @@ def _build_resumed_prompt(
         squire_block = format_squire_context(squire_gear, loaded_build, squire_skills)
         if squire_block:
             delta_sections.append(squire_block)
+        # The CLI still remembers a guide that was removed since
+        delta_sections.append(guide_block or "No build guide is attached now: disregard any guide from earlier messages.")
         if delta_sections:
             parts.append(
                 "## UPDATED BUILD / CHARACTER CONTEXT (Supersedes earlier build data)\n\n"
@@ -1482,7 +1565,7 @@ def _build_resumed_prompt(
         parts.append("## PRECOMPUTED DETERMINISTIC DATA\n" + "\n\n".join(precomputed_blocks))
 
     parts.append(latest_user_text)
-    parts.append(f"{_today_line()} {_language_directive()}")
+    parts.append(f"{_today_line()} {_language_directive(latest_user_text)}")
     return "\n\n---\n\n".join(parts)
 
 
@@ -1520,6 +1603,15 @@ def _kill_cli(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+# What `agy` prints when no Google account is signed in. Whole phrases: an MCP server of the user
+# that wants its own login also says "authentication required"
+_AGY_SIGNED_OUT_RE = re.compile(
+    r"^(Authentication required\. Please visit the URL to log in|Error: (authentication required\. Run|not signed in; run) )"
+)
+_UNKNOWN_MODEL_RE = re.compile(r"invalid model selection|not recognized as a known model", re.IGNORECASE)
+SIGN_IN_MESSAGE = "Sign in with Google to use the AI chat. You can do it in the chat of the main window."
+
+
 async def _run_agy_turn(
     agy_path: str,
     model: str,
@@ -1540,11 +1632,13 @@ async def _run_agy_turn(
         "--output-format",
         "stream-json",
         "--disable-slash-commands",
+        *api_key_args("agy"),
     ]
     if conversation_id:
         cmd.extend(["--conversation", conversation_id])
 
     proc: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[tuple[str, bool]] | None = None
     captured_conv_id = conversation_id or ""
     streamed_any_delta = False
 
@@ -1557,11 +1651,25 @@ async def _run_agy_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("agy")},
         )
 
         assert proc.stdin is not None
         assert proc.stdout is not None
+        assert proc.stderr is not None
+
+        async def read_stderr(proc: asyncio.subprocess.Process) -> tuple[str, bool]:
+            """Collect the error output. Signed out, agy asks for a code there and waits a minute: end it at once."""
+            lines: list[str] = []
+            while raw := await proc.stderr.readline():
+                line = raw.decode("utf-8", errors="replace")
+                lines.append(line)
+                if _AGY_SIGNED_OUT_RE.search(line):
+                    _kill_cli(proc)
+                    return "", True
+            return "".join(lines).strip(), False
+
+        stderr_task = asyncio.create_task(read_stderr(proc))
 
         ndjson_msg = (
             json.dumps(
@@ -1634,11 +1742,10 @@ async def _run_agy_turn(
 
         await proc.wait()
         if proc.returncode and proc.returncode != 0 and not streamed_any_delta:
-            stderr_text = (
-                (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-                if proc.stderr
-                else ""
-            )
+            stderr_text, signed_out = await stderr_task
+            if signed_out:
+                yield {"type": "_turn_error", "message": SIGN_IN_MESSAGE, "sign_in": True}
+                return
             yield {
                 "type": "_turn_error",
                 "message": f"Assistant CLI exited with code {proc.returncode}: {stderr_text[:400]}",
@@ -1666,6 +1773,8 @@ async def _run_agy_turn(
         # A turn cancelled mid-read (Stop, server shutdown) must not leave the CLI running
         if proc and proc.returncode is None:
             _kill_cli(proc)
+        if stderr_task:
+            stderr_task.cancel()
 
 
 async def _run_qwen_turn(
@@ -1676,7 +1785,7 @@ async def _run_qwen_turn(
     conversation_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute one turn via Qwen Code (`qwen --output-format stream-json --yolo`)."""
-    cmd = [bin_path, "--output-format", "stream-json", "--yolo"]
+    cmd = [bin_path, "--output-format", "stream-json", "--yolo", *api_key_args("qwen")]
     if model:
         cmd.extend(["-m", model])
     if conversation_id:
@@ -1696,7 +1805,7 @@ async def _run_qwen_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("qwen")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -1838,6 +1947,7 @@ async def _run_codex_turn(
         "workspace-write",
         "-c",
         "sandbox_workspace_write.network_access=true",
+        *api_key_args("codex"),
     ]
     if item_job:
         # Item translation and appraisal are self-contained. No wiki, agent tools or chat history needed.
@@ -1866,7 +1976,7 @@ async def _run_codex_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("codex")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2028,7 +2138,7 @@ async def _run_claude_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("claude")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2185,7 +2295,7 @@ async def _run_opencode_turn(
         "cache_read_tokens": 0,
     }
 
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("opencode")}
     env.setdefault(
         "OPENCODE_PERMISSION",
         json.dumps({"*": "allow", "edit": "deny", "write": "deny"}),
@@ -2369,7 +2479,7 @@ async def _run_cursor_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("cursor")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2508,7 +2618,7 @@ async def _run_copilot_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("copilot")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2601,7 +2711,7 @@ async def _run_amp_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("amp")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2734,7 +2844,7 @@ async def _run_goose_turn(
     """Execute one turn via Block Goose CLI (`goose run --output-format stream-json -q -i -`)."""
     del conversation_id
     cmd = [bin_path, "run", "--output-format", "stream-json", "-q", "-i", "-"]
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("goose")}
     if model:
         env["GOOSE_MODEL"] = model
 
@@ -2899,7 +3009,22 @@ async def _stream_cli_attempt(
         elif etype == "_turn_error":
             state["error"] = ev.get("message") or "Assistant CLI error."
             state["streamed"] = bool(state.get("streamed") or ev.get("streamed_any_delta"))
-            return
+            state["sign_in"] = bool(ev.get("sign_in"))
+            break
+    else:
+        return
+
+    # Free accounts have fewer models: go on with one this account has
+    if provider == "agy" and not state["streamed"] and _UNKNOWN_MODEL_RE.search(state["error"]):
+        substitute = await asyncio.to_thread(find_substitute, model)
+        if substitute:
+            state.clear()
+            yield {"type": "meta", "model": substitute, "route_reason": "Auto"}
+            async for ev in _stream_cli_attempt(
+                provider, bin_path, substitute, prompt, timeout_seconds,
+                conversation_id, image_paths, collected_tokens, state,
+            ):
+                yield ev
 
 
 async def _run_cli_turn(
@@ -3008,6 +3133,15 @@ def _save_attached_images(
     return upload_dir, saved
 
 
+async def _screenshot_items(paths: list[str]) -> str:
+    """The stackable items the screenshots show, named by their icons (``stash_reader``); empty when there are none."""
+    try:
+        images = [Path(p).read_bytes() for p in paths]
+        return await asyncio.wait_for(asyncio.to_thread(stash_reader.describe, images), STASH_READ_TIMEOUT_S)
+    except (OSError, asyncio.TimeoutError):
+        return ""
+
+
 def _cleanup_temp_images(upload_dir: Path | None) -> None:
     if upload_dir is None:
         return
@@ -3101,7 +3235,7 @@ def _swap_for_prompt(comparison: dict[str, Any]) -> dict[str, Any]:
     """What the model needs of a comparison: the pasted item itself is already in the parser block."""
     candidate = comparison.get("candidate") or {}
     equipped = comparison.get("equipped") or {}
-    keep = ("verdict", "summary", "deltas", "resistance_impact", "warnings", "character_unavailable", "character_pending", "item_value")
+    keep = ("verdict", "summary", "deltas", "resistance_impact", "warnings", "character_unavailable", "character_pending", "item_value", "jewel_sockets")
     out: dict[str, Any] = {
         "item": candidate.get("name") or candidate.get("base_type"),
         "slot": comparison.get("matched_slot_label"),
@@ -3141,7 +3275,10 @@ _CHARACTER_RESULT_NOTE = (
     "`deltas.character` is the final result: the user's own PoB2 equipped the item and recalculated the "
     "whole character (skills, supports, passives, global mods). Quote its before/after numbers as the "
     "answer. Never say a PoB2 result is missing or still has to be confirmed when it is present. "
-    "Mods in its `unsupported` list are not in those numbers. With `dps_after_without_barrage` present, PoB2 counted "
+    "`attributes_short` in it means that worn gear or gems lose their attribute requirement with this item and stop working, which the "
+    "numbers do not show: say it first, with how much is missing. "
+    "Mods in its `unsupported` list are not in those numbers: estimate what they add yourself, mark it as your estimate, and let "
+    "it count in the verdict. With `dps_after_without_barrage` present, PoB2 counted "
     "Barrage on every shot and ignored its cooldown: sustained DPS lies between the two, so give both numbers.\n"
 )
 
@@ -3158,8 +3295,8 @@ def _format_not_calculated_block(item_texts: list[str]) -> str:
         return ""
     return (
         "### PASTED BUT NOT CALCULATED IN PoB2\n"
-        f"PoB2 has no result for: {', '.join(names)}. Give no verdict on these from their mods. Say in one sentence that "
-        "they were not calculated and that the user can paste them again on their own."
+        f"PoB2 has no result for: {', '.join(names)}. Run `try-item` for each of them "
+        "before you answer. When that fails too, judge them from their mods and the build, and mark it as your estimate."
     )
 
 
@@ -3187,20 +3324,50 @@ def _format_item_value_block(comparisons: list[dict[str, Any]]) -> str:
     )
 
 
+_JEWEL_NOTE = (
+    "A jewel has `jewel_sockets`: PoB2's result for each socket of the passive tree it can go into. `points` is what the "
+    "socket costs in passive points (0: already allocated, `replaces` names the jewel that comes out) and `path` the "
+    "passives to take before the socket. `path_dps_pct` / `path_ehp_pct` is what that path gives without the jewel. "
+    "`elsewhere` is the best single other passive for the same points: say which of the two is the better use of them. "
+    "Without `elsewhere` for a socket that costs points, say that the alternative was not calculated. Sockets with the "
+    "same numbers are equally good: do not list them one by one. `already_socketed` means the pasted jewel is the one the "
+    "character wears there: say so, the 0% is no judgement of it. `slot` is an internal id: never show it or its number. "
+    "Only DPS, EHP, Life, Energy Shield, Runic Ward and resistances are compared: a mod for anything else (Mana "
+    "Regeneration, Movement Speed...) still works, so say its effect is not in these numbers, never that it has none. The app cannot socket a jewel into the build: the user "
+    "does it in game or in PoB2, then imports the build again or presses Refresh PoB2. Never offer to do it. "
+)
+
+
 def _format_swap_block(results: list[dict[str, Any]]) -> str:
     return (
         "### PASTED ITEM SWAPPED INTO THE BUILD (deterministic, calculated just now)\n"
         "Each entry puts the pasted item in `slot` in place of `replaces`. "
         + _CHARACTER_RESULT_NOTE
         + "`deltas.dps` is only the two weapons' tooltip DPS. Where `character_unavailable` is present, "
-        "PoB2's result is missing for the reason it gives: say that reason in one sentence. With "
+        "PoB2's result is missing for the reason it gives: say that reason in one sentence, then still give your verdict from the "
+        "other `deltas`, the mods and the build, marked as your estimate. With "
         "`character_pending` the item is still being translated: say the card updates itself when PoB2 is done. "
+        + (_JEWEL_NOTE if any(r.get("jewel_sockets") for r in results) else "")
         + _ITEM_VALUE_NOTE
-        + "The user sees these numbers on a card above your answer, with an Equipped button, so give the verdict "
+        + "The user sees these numbers on a card above your answer"
+        + ("" if all(r.get("jewel_sockets") for r in results) else ", with an Equipped button") + ", so give the verdict "
         "and the reasons instead of repeating every number.\n"
         "```json\n"
         + json.dumps(results, indent=2, ensure_ascii=False)
         + "\n```"
+    )
+
+
+def _format_comparison_cards(cards: list[dict[str, Any]]) -> str:
+    """The prompt block for pasted items. The cards say whether there was a build: a client can leave out its own."""
+    if all((card["comparison"].get("character_unavailable") or {}).get("code") == "no_build" for card in cards):
+        return _format_item_value_block([card["comparison"] for card in cards])
+    return _format_swap_block(
+        [
+            _swap_for_prompt(comparison)
+            for card in cards
+            for comparison in [card["comparison"], *card.get("other_slots", [])]
+        ]
     )
 
 
@@ -3379,6 +3546,7 @@ async def stream_poe2_chat(
     game_state: dict[str, Any] | None = None,
     squire_gear: dict[str, Any] | None = None,
     squire_skills: list[dict[str, Any]] | None = None,
+    guide_block: str = "",
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Answer one chat turn, saving the reply with the thinking steps shown above it."""
     # Filled as the events pass, so the reply saved at the end carries every step shown so far
@@ -3388,7 +3556,7 @@ async def stream_poe2_chat(
         _answer_chat_turn(
             history, mode, sources_mode, session_id, attached_elements, loaded_build,
             images, api_base_url, compare_items, game_state,
-            squire_gear=squire_gear, squire_skills=squire_skills, statuses=statuses,
+            squire_gear=squire_gear, squire_skills=squire_skills, guide_block=guide_block, statuses=statuses,
         )
     ) as events:
         async for event in events:
@@ -3412,6 +3580,7 @@ async def _answer_chat_turn(
     *,
     squire_gear: dict[str, Any] | None = None,
     squire_skills: list[dict[str, Any]] | None = None,
+    guide_block: str = "",
     statuses: list[str],
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run the configured local CLI (`agy`, `codex`, `claude`, `opencode`, `cursor`, `copilot`, `qwen`, `amp`, or `goose`) with deterministic PoE 2 context & Build Memory."""
@@ -3487,17 +3656,7 @@ async def _answer_chat_turn(
                 "type": "comparisons",
                 "comparisons": [{k: c[k] for k in ("raw_text", "comparison")} for c in comparison_cards],
             }
-            precomputed_blocks.append(
-                _format_swap_block(
-                    [
-                        _swap_for_prompt(comparison)
-                        for card in comparison_cards
-                        for comparison in [card["comparison"], *card.get("other_slots", [])]
-                    ]
-                )
-                if loaded_build
-                else _format_item_value_block([card["comparison"] for card in comparison_cards])
-            )
+            precomputed_blocks.append(_format_comparison_cards(comparison_cards))
 
         compared = {card["raw_text"] for card in comparison_cards}
         not_calculated = _format_not_calculated_block([text for text in item_texts if text not in compared])
@@ -3596,6 +3755,13 @@ async def _answer_chat_turn(
                 "skill gems, or character stats):\n"
                 + "\n".join(f"- {p}" for p in saved_image_paths)
             )
+            yield {
+                "type": "status",
+                "tool": "screenshots",
+                "label": f"Inspecting {len(saved_image_paths)} screenshot(s) and PoE 2 build data...",
+            }
+            if items := await _screenshot_items(saved_image_paths):
+                precomputed_blocks.append(items)
 
     try:
         if loaded_build and loaded_build.get("url"):
@@ -3656,19 +3822,18 @@ async def _answer_chat_turn(
         yield {
             "type": "status",
             "tool": first["provider"],
-            "label": (
-                f"Inspecting {len(saved_image_paths)} screenshot(s) and PoE 2 build data..."
-                if saved_image_paths
-                else "Analyzing build data and live PoE 2 sources..."
-            ),
+            "label": "Analyzing build data and live PoE 2 sources...",
         }
 
+        if loaded_build:
+            await build_mechanics.prepare(_fill_from_snapshot(_flatten_loaded_build(loaded_build)))
         current_ctx_hash = _compute_context_hash(
             char_mem,
             loaded_build,
             sources_mode,
             squire_gear=squire_gear,
             squire_skills=squire_skills,
+            guide_block=guide_block,
         )
         usage_out = {
             "input_tokens": 0,
@@ -3692,6 +3857,7 @@ async def _answer_chat_turn(
                 provider=for_provider,
                 squire_gear=squire_gear,
                 squire_skills=squire_skills,
+                guide_block=guide_block,
             )
 
         for idx, attempt in enumerate(attempts):
@@ -3708,15 +3874,20 @@ async def _answer_chat_turn(
             att_conv_id = _decode_provider_conv_id(att_provider, stored_conv_id)
             use_resume = bool(att_conv_id) and att_provider in _RESUMABLE_PROVIDERS
             if use_resume:
+                old_ctx, _, old_instructions = existing_ctx_hash.partition(".")
                 prompt = _build_resumed_prompt(
                     latest_user_text,
-                    context_changed=(existing_ctx_hash != current_ctx_hash),
+                    context_changed=(old_ctx != current_ctx_hash),
                     sources_mode=sources_mode,
+                    new_instructions=(
+                        "" if old_instructions == _instructions_hash() else _build_system_prompt(sources_mode, att_provider)
+                    ),
                     character_memory=char_mem,
                     loaded_build=loaded_build,
                     precomputed_blocks=precomputed_blocks,
                     squire_gear=squire_gear,
                     squire_skills=squire_skills,
+                    guide_block=guide_block,
                 )
             else:
                 prompt = _fresh_prompt(att_provider)
@@ -3732,6 +3903,7 @@ async def _answer_chat_turn(
                 state.get("error")
                 and use_resume
                 and not state.get("streamed")
+                and not state.get("sign_in")
                 and not _is_quota_error(state.get("error"))
             ):
                 logger.warning(
@@ -3776,7 +3948,11 @@ async def _answer_chat_turn(
                 _mark_quota_cooldown(att_provider, att_model, error_message)
             is_last = idx == len(attempts) - 1
             if state.get("streamed") or is_last:
-                yield {"type": "error", "message": error_message}
+                yield {
+                    "type": "error",
+                    "message": error_message,
+                    **({"sign_in": True} if state.get("sign_in") else {}),
+                }
                 return
             next_provider = attempts[idx + 1]["provider"]
             logger.warning(
@@ -3799,7 +3975,7 @@ async def _answer_chat_turn(
             session_id,
             _encode_provider_conv_id(used_provider, captured_conv_id),
             # The CLI summarized the conversation, build included: no hash makes the next turn resend it
-            "" if conversation_compacted else current_ctx_hash,
+            "" if conversation_compacted else f"{current_ctx_hash}.{_instructions_hash()}",
         )
 
     sources = _dedupe_sources(sources)

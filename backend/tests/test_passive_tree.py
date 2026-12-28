@@ -273,14 +273,14 @@ def test_quest_rewards_are_known_but_never_a_place_for_points():
 
 
 def test_update_script_keeps_what_pob2_leaves_out():
-    from scripts.update_tree import merge_previous, normalize_tree
+    from app.pob_tree import merge_previous, normalize_tree
 
     raw = {"nodes": {
         "1": {"skill": 1, "name": "Totems", "stats": ["Totems can be Overgrown", "nThey have:", "Strikes deal 5% more"]},
         "2": {"skill": 2, "name": "Focus", "stats": ["-20% increased Spirit Reservation Efficiency"], "isSwitchable": True,
               "options": {"Duelist": {"id": 20, "name": "Guard", "stats": ["10% increased Armour"]}}},
     }}
-    previous = {"nodes": {
+    previous = {"version": "1_0", "nodes": {
         "1": {"stats": ["Totems can be Overgrown\n\nThey have:\nStrikes deal 4% more"]},
         "2": {"stats": ["20% reduced Spirit Reservation Efficiency of Skills"], "options": {
             "Duelist": {"id": 20, "name": "Guard", "stats": ["10% increased Armour"]},
@@ -295,6 +295,33 @@ def test_update_script_keeps_what_pob2_leaves_out():
     # The default class keeps its effect id, with the current text
     assert nodes["2"]["options"]["Mercenary"] == {"id": 21, "name": "Focus", "stats": nodes["2"]["stats"]}
     assert set(nodes["2"]["options"]) == {"Duelist", "Mercenary"}
+
+
+def test_update_script_joins_a_stat_that_moved_to_another_node():
+    from app.pob_tree import merge_previous, normalize_tree
+
+    raw = {"nodes": {
+        "1": {"skill": 1, "name": "New Notable", "stats": ["15% reduced Trap Detonation Time", "40% more"]},
+        "9": {"skill": 9, "name": "Pact", "stats": ["10% increased Damage", "Traps grant bonuses:", "First Trap: 11%"]},
+    }}
+    previous = {"version": "1_0", "nodes": {"1": {"name": "Pact", "stats": ["Traps grant bonuses:\nFirst Trap: 11%"]}}}
+    nodes = merge_previous(normalize_tree(raw, "1_0"), previous)["nodes"]
+
+    assert nodes["9"]["stats"] == ["10% increased Damage", "Traps grant bonuses:\nFirst Trap: 11%"]
+
+
+def test_prosperos_pact_cluster_of_patch_1_0_1_is_on_the_tree():
+    import asyncio
+    from app.main import passive_tree_layout_endpoint
+
+    cluster = {"9609", "22031", "55540", "36499", "21486", "39192"}
+    layout = asyncio.run(passive_tree_layout_endpoint("Shadow"))
+    names = {n["id"]: n["n"] for n in layout["nodes"]}
+    assert cluster <= names.keys()
+    assert names["9609"] == "Prospero's Pact"
+    assert names["27417"] == "Explosives Expert"
+    plan = get_passive_tree().plan_path("Shadow", ["Prospero's Pact"])
+    assert not plan.get("not_found") and plan["path"][-1]["id"] == "9609"
 
 
 def test_stats_of_several_lines_use_the_games_translation():
@@ -319,3 +346,12 @@ def test_stat_parser_leaves_several_lines_out_unless_asked():
     text = 'description\n\t1 some_stat\n\t1\n\t\t# "One\\nTwo"\n\tlang "Turkish"\n\t1\n\t\t# "Bir\\nİki"\n'
     assert parse_stat_descriptions(text, "Turkish")[0] == []
     assert parse_stat_descriptions(text, "Turkish", multiline=True)[0] == [["Bir\nİki", "One\nTwo"]]
+
+
+def test_a_stat_with_bullets_in_the_game_text_is_translated():
+    from app.item_text_table import load_passive_table
+
+    # The game writes "\n•First Trap: ..."; PoB2's tree leaves the bullets out
+    stat = next(s for s in get_passive_tree().nodes["9609"]["stats"] if "First Trap" in s)
+    assert "•" not in stat
+    assert "덫" in load_passive_table("ko").localize_stat(stat)

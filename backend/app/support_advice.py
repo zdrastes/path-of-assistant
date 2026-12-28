@@ -208,6 +208,15 @@ def _advise(skill: _Skill, candidates: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def usable_supports(gems: list[dict[str, Any]], max_tier: int | None = None) -> list[dict[str, Any]]:
+    """Supports a player can get as a gem and advice may name, up to the tier of the uncut gem."""
+    return [
+        g for g in gems
+        if g.get("support") and not any(g.get(k) for k in ("legacy", "hidden", "from_item", "from_tree", "lineage"))
+        and (max_tier is None or 0 < (g.get("tier") or 0) <= max_tier)
+    ]
+
+
 def support_advice(build_xml: str, engine: Any, skill: str | None = None, max_tier: int | None = None) -> dict[str, Any]:
     """Measured support swaps for one skill, or for the skills with the most damage."""
     gems = load_gems()
@@ -233,11 +242,7 @@ def support_advice(build_xml: str, engine: Any, skill: str | None = None, max_ti
         chosen.sort(key=lambda f: (not f[0].get("main"), -_dps(f[0].get("stats"))))
         chosen = chosen[:SKILLS_WITHOUT_NAME]
 
-    usable = [
-        g for g in gems
-        if g.get("support") and not any(g.get(k) for k in ("legacy", "hidden", "from_item", "from_tree", "lineage"))
-        and (max_tier is None or 0 < (g.get("tier") or 0) <= max_tier)
-    ]
+    usable = usable_supports(gems, max_tier)
     skills, not_measured = [], []
     for entry, active in chosen:
         if not _dps(entry.get("stats")):

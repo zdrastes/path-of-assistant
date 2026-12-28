@@ -205,6 +205,7 @@ export interface PoBCalculatedStats {
     life?: number | null;
     life_unreserved?: number | null;
     energy_shield?: number | null;
+    runic_ward?: number | null;
     mana?: number | null;
     mana_unreserved?: number | null;
     spirit?: number | null;
@@ -297,7 +298,8 @@ export type StreamEvent =
       character_memory: CharacterMemory;
     }
   | { type: "done"; usage: UsageStats }
-  | { type: "error"; message: string };
+  /** `sign_in`: the CLI has no Google account yet */
+  | { type: "error"; message: string; sign_in?: boolean };
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "";
@@ -574,6 +576,8 @@ export interface OverlayCharacterImpact {
   life_after?: number;
   energy_shield_before?: number;
   energy_shield_after?: number;
+  runic_ward_before?: number;
+  runic_ward_after?: number;
   ehp_before?: number;
   ehp_after?: number;
   resistances: Record<string, { before: number; after: number }>;
@@ -593,6 +597,7 @@ export interface OverlayCharacterUnavailable {
     | "pob2_build_unreadable"
     | "pob2_item_unreadable"
     | "pob2_slot_mismatch"
+    | "no_jewel_socket"
     | "engine_paused"
     | "translation_failed";
   message: string;
@@ -742,8 +747,30 @@ export async function clearSaleHistory(): Promise<void> {
   if (!res.ok) throw new Error("Cannot clear appraisal history");
 }
 
+/** One socket of the passive tree a jewel was tried in. Percentages compare with the build as it is now. */
+export interface OverlayJewelSocket {
+  /** "jewel:<node id>", for `slot_override`. */
+  slot: string;
+  /** Passive points up to and with the socket; 0 when it is already allocated. */
+  points: number;
+  /** Passives to take before the socket. */
+  path: string[];
+  replaces: string | null;
+  /** The copied jewel is the one in this socket. */
+  already_socketed?: boolean;
+  dps_pct: number | null;
+  ehp_pct: number | null;
+  /** What the path gives without the jewel. */
+  path_dps_pct?: number | null;
+  path_ehp_pct?: number | null;
+  /** The best single other passive for the same points; only searched for cheap sockets. */
+  elsewhere?: Partial<Record<"dps" | "ehp", { name: string; points: number; pct: number | null }>>;
+}
+
 export interface OverlayComparisonResult {
   sale?: ItemSale;
+  /** Jewels only: every socket the jewel can go into. */
+  jewel_sockets?: OverlayJewelSocket[];
   item_value?: OverlayItemValue;
   verdict: "upgrade" | "sidegrade" | "downgrade" | "inspect";
   /** Set once this item was equipped into the session build. */
@@ -1062,9 +1089,10 @@ export interface ItemUpgrade {
   mods: { type: "Prefix" | "Suffix"; lines: string[]; gain: number }[];
   compare: { label: string; now: number; target: number }[];
   advice: { action: "now" | "wait"; level: number; text: string };
+  /** Items with most of the mods above */
   trade_url: string | null;
-  /** "pob2_weighted": ranked by PoB2's weights for this build; "mod_filters": the first three mods */
-  trade_link_type?: "pob2_weighted" | "mod_filters" | null;
+  /** Ranked by PoB2's weights for this build; the trade site wants a login for it */
+  weighted_trade_url?: string | null;
 }
 
 async function postItemCheck(path: string, body: object) {
@@ -1088,6 +1116,12 @@ export async function rateEquippedItems(sessionId: string): Promise<ItemRating[]
   return (await postItemCheck("/api/item-ratings", { session_id: sessionId })).items;
 }
 
+/** The ratings already made for the session's current build, or null when it has not been rated. */
+export async function getSavedItemRatings(sessionId: string): Promise<ItemRating[] | null> {
+  const res = await fetch(`${API_BASE}/api/item-ratings?session_id=${encodeURIComponent(sessionId)}`);
+  return res.ok ? (await res.json()).items ?? null : null;
+}
+
 /** Click handler that opens trade site links in the default browser, also when the app runs in another one. */
 export async function openTradeLink(e: { preventDefault: () => void }, url: string | undefined) {
   if (!url?.startsWith("https://www.pathofexile.com/trade2/")) return;
@@ -1103,6 +1137,26 @@ export async function openTradeLink(e: { preventDefault: () => void }, url: stri
     // Opened here instead
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+async function postSignIn<T>(step: "start" | "finish", body?: object): Promise<T> {
+  const res = await fetch(`${API_BASE}/api/sign-in/${step}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || `API error (${res.status})`);
+  return res.json();
+}
+
+/** Opens Google's sign-in page in the default browser; the link is for when that did not work. */
+export function startSignIn(): Promise<{ url: string; opened: boolean }> {
+  return postSignIn("start");
+}
+
+/** False when the code was refused: only a new start gives a usable page. */
+export async function finishSignIn(code: string): Promise<boolean> {
+  return (await postSignIn<{ signed_in: boolean }>("finish", { code })).signed_in;
 }
 
 /** The most helpful mods for one slot, or null when nothing is clearly better. */

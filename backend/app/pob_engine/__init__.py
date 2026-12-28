@@ -130,6 +130,20 @@ def find_pob2_install() -> Path | None:
     return None
 
 
+def installed_pob2_stamp() -> str:
+    """Changes when PoB2 is updated or another install is used ("" without one)."""
+    install = find_pob2_install()
+    if install is None:
+        return ""
+    stamps = []
+    for name in ("manifest.xml", "changelog.txt", "Launch.lua"):  # not every port ships all of them
+        try:
+            stamps.append(str((install / name).stat().st_mtime_ns))
+        except OSError:
+            stamps.append("")
+    return "|".join([str(install), *stamps])
+
+
 def has_luajit_runtime(install_dir: Path | None = None) -> bool:
     """True when LuaJIT can be loaded for ``install_dir`` on this OS."""
     if sys.platform == "win32":
@@ -429,6 +443,23 @@ class PobEngine:
         )
         supports = (result or {}).get("supports")
         return supports if isinstance(supports, list) else None
+
+    def try_buffs(
+        self, build_xml: str, gems: list[dict[str, Any]], budget_s: float, without: int | None = None
+    ) -> dict[str, Any] | None:
+        """The build's main skill and defences with each of ``gems`` (``{"id", "level"}``) as one more skill (``poa_try_buffs``).
+
+        ``without`` is the number of a skill in ``skill_details`` it would replace. ``{"base", "results"}`` with one
+        answer per gem; None for one PoB2 could not calculate or did not get to within ``budget_s``.
+        """
+        if not build_xml or not self.available():
+            return None
+        payload = {"op": "try_buffs", "gems": gems, "without": without, "budget_ms": int(budget_s * 1000)}
+        result = self._run_item_op(build_xml, payload, budget_s + SKILLS_TIMEOUT_S, "try buffs with")
+        results = (result or {}).get("results")
+        if not isinstance(results, list) or len(results) != len(gems):
+            return None
+        return {"base": result["base"], "results": [r if isinstance(r, dict) else None for r in results]}
 
     def rune_slots(self, build_xml: str) -> dict[str, Any] | None:
         """Equipped items with sockets, their runes and every rune that fits (``poa_runes``)."""

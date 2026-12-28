@@ -1,0 +1,111 @@
+name: Update Game Data
+
+# Looks once a day for a new release of Path of Building 2 (passive tree, weapon bases) and for a
+# game patch (translations), and opens a pull request with the refreshed files in backend/data/.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: update-game-data
+  cancel-in-progress: false
+
+env:
+  BRANCH: bot/game-data
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: pip install -r requirements.txt
+
+      # One source being down must not hold back the other; the last step reports it.
+      - name: Path of Building 2
+        id: pob2
+        continue-on-error: true
+        run: python -m scripts.update_pob2_data
+
+      - name: Translations
+        id: translations
+        continue-on-error: true
+        run: python -m scripts.update_translations
+
+      - name: Look for changes
+        id: changes
+        run: |
+          git add data
+          if git diff --cached --quiet; then
+            echo "Everything is up to date."
+          else
+            git diff --cached --stat
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "title=data: PoB2 $(cat data/pob2_version.txt), game $(cat data/game_version.txt)" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A pull request opened by a workflow does not start the CI workflow, so the tests run here.
+      - name: Tests
+        id: tests
+        if: steps.changes.outputs.found == 'true'
+        continue-on-error: true
+        env:
+          TRADE_PRICE_CHECK_ENABLED: "false"
+        run: python -m pytest -q
+
+      - name: Open or refresh the pull request
+        if: steps.changes.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.changes.outputs.title }}
+          TESTS: ${{ steps.tests.outcome }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git commit -q -m "$TITLE"
+          git push --force origin "$BRANCH"
+
+          {
+            echo "The game data changed. Refreshed by the daily check:"
+            echo '```'
+            git show --stat --format= HEAD
+            echo '```'
+            echo "Backend tests: **$TESTS**"
+          } > "$RUNNER_TEMP/body.md"
+
+          number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          elif ! gh pr create --head "$BRANCH" --base main --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"; then
+            # The repository may not allow workflows to open pull requests: say it in an issue.
+            echo "Open the pull request here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1" >> "$RUNNER_TEMP/body.md"
+            open="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number')"
+            [ -n "$open" ] || gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+      - name: Report a source that failed
+        if: steps.pob2.outcome == 'failure' || steps.translations.outcome == 'failure'
+        run: |
+          echo "::error::Path of Building 2: ${{ steps.pob2.outcome }}, translations: ${{ steps.translations.outcome }}"
+          exit 1

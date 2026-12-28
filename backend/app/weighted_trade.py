@@ -120,7 +120,37 @@ def _weigh(build_xml: str, slot: str, max_level: int | None) -> tuple[dict[str, 
     return (filters, "") if filters else (None, "no_weights")
 
 
-_SEARCH_FILTERS = ("category", "item_name", "base_type", "stats")
+_GEAR_SLOTS = ("Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt")
+
+
+def slot_mods(build_xml: str) -> dict[str, Any]:
+    """For every worn item: how much it does for the build now, and the mods that would do the most there."""
+    slots, reason = [], ""
+    for slot in _GEAR_SLOTS:
+        filters, code = _weigh(build_xml, slot, None)
+        if not filters:
+            reason = code
+            if code in ("engine_unavailable", "missing_data"):
+                break
+            continue
+        found = filters["weighted_sum"]
+        best: list[str] = []
+        for mod in found["mods"]:
+            if mod["text"] not in best and "Legacy of" not in mod["text"]:
+                best.append(mod["text"])
+        # PoB2's minimum is half of what the worn item is worth by the same weights
+        slots.append({"slot": slot, "worn_item_score": round(found["min"] * 2), "most_valuable_mods": best[:6]})
+    if not slots:
+        return {"error": reason or "engine_error", "message": _REASONS.get(reason, _REASONS["engine_error"])}
+    slots.sort(key=lambda row: row["worn_item_score"])
+    return {
+        "ok": True, "slots": slots,
+        "note": "Weakest worn item first. The score adds DPS, EHP and movement speed for this build and only compares the "
+        "slots roughly: a weapon counts far higher than a belt can. Mods are in the order of what a usual roll gives.",
+    }
+
+
+_SEARCH_FILTERS = ("category", "item_name", "base_type", "stats", "required_stats")
 
 
 async def build_trade_link(build_id: str, slot: str, spec: dict[str, Any], build_link: BuildLink) -> dict[str, Any]:

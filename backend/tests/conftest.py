@@ -35,3 +35,12 @@ def _no_real_pob2_engine(monkeypatch):
     monkeypatch.setattr(pob_engine, "equip_item", lambda build_xml, item_text, slot: None)
     monkeypatch.setattr(pob_engine, "pick_damage_skill", lambda build_xml, prefer="": None)
     monkeypatch.setattr(pob_engine, "dps_without_barrage", lambda build_xml: None)
+
+
+@pytest.fixture(autouse=True)
+def _shipped_game_data(monkeypatch):
+    """Tests read the tree and weapon bases in data/, not those of the PoB2 on this PC."""
+    from app import pob_data
+
+    monkeypatch.setattr(pob_data, "find_pob2_install", lambda: None)
+    monkeypatch.setattr(pob_data, "installed_pob2_stamp", lambda: "")

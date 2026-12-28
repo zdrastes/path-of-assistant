@@ -40,7 +40,7 @@ const exactRows = new Map<string, readonly string[]>();
 const patterns: Pattern[] = [];
 const NUMBER_VARS = new Set(["n", "max", "tier", "best", "pct"]);
 /** Placeholders that hold a server text of their own. */
-const NESTED_VARS = new Set(["slot", "element"]);
+const NESTED_VARS = new Set(["slot", "element", "attribute"]);
 
 for (const row of Object.values(SERVER_MESSAGES) as (readonly string[])[]) {
   const english = row[0];
@@ -95,6 +95,8 @@ const STAT_LABELS: Record<string, string> = {
   evasion: "Evasion Rating",
   energy_shield: "Energy Shield",
   max_es: "Energy Shield",
+  runic_ward: "Runic Ward",
+  max_ward: "Runic Ward",
   block_chance: "Block Chance",
   spirit: "Spirit",
   max_life: "Life",

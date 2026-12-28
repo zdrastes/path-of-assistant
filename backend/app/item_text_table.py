@@ -565,7 +565,7 @@ class PassiveLocalizationTable:
         self.names = names
         self.names_lower = {k.lower(): v for k, v in names.items()}
         self.templates = [
-            _Template(en, local)
+            _Template(en.replace("•", ""), local)  # PoB2's tree has no bullets
             for local, en in stats
             if local and en and local != en
         ]
@@ -584,7 +584,7 @@ class PassiveLocalizationTable:
         cached = self._stat_cache.get(clean)
         if cached is not None:
             return cached
-        result = _apply_templates_with_ranges(self.templates, clean)
+        result = _apply_templates_with_ranges(self.templates, clean.replace("•", ""))
         if result is None and self.fallback is not None:
             result = self.fallback.localize_stat(clean)
         final = result or line

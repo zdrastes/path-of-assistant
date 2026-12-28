@@ -253,7 +253,72 @@ function Install-AgyCli {
     return Find-AgyExe
 }
 
+function Get-ConfiguredProvider {
+    # The AI chosen in an earlier setup; nothing on the first one
+    if (-not (Test-Path $EnvFile)) { return $null }
+    $line = Get-Content $EnvFile -ErrorAction SilentlyContinue | Where-Object { $_ -match '^CLI_PROVIDER=' } | Select-Object -Last 1
+    $value = ("$line" -replace '^CLI_PROVIDER=', '').Trim()
+    if ($value) { return $value }
+    return "agy"
+}
+
+function Select-AiProvider {
+    # The other tools are used as they are on this PC: Setup installs and signs in to Antigravity only
+    $others = @{
+        "2" = @{ Id = "codex"; Name = "Codex"; Install = "https://developers.openai.com/codex/cli"; SignIn = "codex login" }
+        "3" = @{ Id = "opencode"; Name = "OpenCode"; Install = "https://opencode.ai/docs/"; SignIn = "opencode auth login" }
+        "4" = @{ Id = "claude"; Name = "Claude Code"; Install = "https://code.claude.com/docs/en/setup"; SignIn = "claude" }
+    }
+    $guide = "https://github.com/ariftahab/path-of-assistant/blob/main/LOCAL-AI-GUIDE.md"
+    $guideFile = Join-Path $RootDir "LOCAL-AI-GUIDE.md"
+    while ($true) {
+        Update-SessionPath
+        $state = @{}
+        foreach ($key in $others.Keys) {
+            $found = Get-Command $others[$key].Id -CommandType Application, ExternalScript -ErrorAction SilentlyContinue
+            $state[$key] = if ($found) { "found on this PC" } else { "not installed" }
+        }
+        Write-Host ""
+        Write-Host "  Which AI should answer your questions?" -ForegroundColor Cyan
+        Write-Host "    [1] Antigravity   free with a Google account, Setup installs it (recommended)"
+        Write-Host "    [2] Codex         your own OpenAI Codex CLI ($($state['2']))"
+        Write-Host "    [3] OpenCode      your own OpenCode CLI ($($state['3']))"
+        Write-Host "    [4] Claude Code   your own Claude Code CLI ($($state['4']))"
+        Write-Host "    [5] Local AI      runs on your own PC: no account, no limits (opens the guide)"
+        Write-Host "        Guide:      $guide" -ForegroundColor Gray
+        if (Test-Path $guideFile) { Write-Host "        Guide file: $guideFile" -ForegroundColor Gray }
+        Write-Host "  You can change this later in the app's Settings." -ForegroundColor Gray
+        $answer = "$(Read-Host '  Your choice (Enter = 1)')".Trim()
+        if ($answer -eq "" -or $answer -eq "1") { return "agy" }
+        if ($answer -eq "5") {
+            Write-Info "The guide opens in your browser. It uses Ollama and OpenCode. When both are ready, choose 3 here."
+            Write-Info "Or press Enter now and switch to it later in the app's Settings."
+            try { Start-Process "$guide#option-b--want-to-run-100-locally-for-0-with-zero-limits" } catch {}
+            continue
+        }
+        $choice = $others[$answer]
+        if (-not $choice) {
+            Write-WarnLine "Please type a number from 1 to 5."
+            continue
+        }
+        if ($state[$answer] -eq "not installed") {
+            Write-WarnLine "$($choice.Name) is not installed. Install it from $($choice.Install) and choose it again, or press Enter for Antigravity."
+            continue
+        }
+        if ($choice.Id -eq "claude") {
+            Write-Host ""
+            Write-Host "  Anthropic does not allow Claude Pro/Max subscriptions in third-party apps and may" -ForegroundColor Yellow
+            Write-Host "  suspend accounts. An Anthropic API key in Claude Code is the safe way." -ForegroundColor Yellow
+            if ((Read-Host "  Use Claude Code anyway? [y/N]") -notmatch '^\s*[yY]') { continue }
+        }
+        Write-Info "If you are not signed in to $($choice.Name) yet, run '$($choice.SignIn)' in a terminal."
+        if ($choice.Id -eq "opencode") { Write-Info "With a local model no sign-in is needed." }
+        return $choice.Id
+    }
+}
+
 function Write-DefaultEnvFile {
+    param([string]$Provider = "agy")
     if (Test-Path $EnvFile) {
         Write-Ok "Keeping your existing backend/.env settings."
         return
@@ -262,13 +327,13 @@ function Write-DefaultEnvFile {
         Stop-WithError "Missing backend/.env.example." "Re-run the Path of Assistant installer to restore the app files."
     }
     $content = [System.IO.File]::ReadAllText($EnvExampleFile, [System.Text.Encoding]::UTF8)
-    $content = $content -replace '(?m)^CLI_PROVIDER=.*$', 'CLI_PROVIDER=agy'
+    $content = $content -replace '(?m)^CLI_PROVIDER=.*$', "CLI_PROVIDER=$Provider"
     $content = $content -replace '(?m)^AGY_FAST_MODEL=.*$', 'AGY_FAST_MODEL=gemini-4-hydrogen-low'
     $content = $content -replace '(?m)^AGY_AUTO_MODEL=.*$', 'AGY_AUTO_MODEL=gemini-4-hydrogen-medium'
     $content = $content -replace '(?m)^AGY_DEEP_MODEL=.*$', 'AGY_DEEP_MODEL=gemini-4-hydrogen-high'
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($EnvFile, $content, $utf8NoBom)
-    Write-Ok "Created backend/.env with free Google (Antigravity) defaults."
+    Write-Ok "Created backend/.env (AI: $Provider)."
 }
 
 function New-AppShortcuts {
@@ -329,17 +394,34 @@ if (-not $venvHealthy) {
     Write-Ok "Python $($pythonInfo.Version) found."
 }
 
-# [2/5] Antigravity CLI (agy)
-Write-Step "2/5" "Checking Antigravity CLI (AI engine)..."
-$agyExe = Find-AgyExe
-if (-not $agyExe) {
-    $agyExe = Install-AgyCli
+# [2/5] AI CLI: asked on the first setup only
+Write-Step "2/5" "Choosing the AI..."
+$provider = Get-ConfiguredProvider
+$mayAsk = -not $provider -and -not $NoPause
+if ($mayAsk) {
+    $provider = Select-AiProvider
+} elseif (-not $provider) {
+    $provider = "agy"
 }
-if (-not $agyExe) {
+$agyExe = $null
+while ($provider -eq "agy") {
+    $agyExe = Find-AgyExe
+    if (-not $agyExe) { $agyExe = Install-AgyCli }
+    if ($agyExe) {
+        Write-Ok "Antigravity CLI found."
+        break
+    }
+    if ($mayAsk) {
+        Write-WarnLine "Antigravity could not be installed automatically. Install 'App Installer' from the Microsoft Store (or Antigravity CLI from https://antigravity.google/) and press Enter to try again, or choose another AI."
+        $provider = Select-AiProvider
+        continue
+    }
     Stop-WithError "Antigravity CLI (agy) could not be installed automatically." `
         "Please install 'App Installer' from the Microsoft Store (or download Antigravity CLI from https://antigravity.google/), then run Path of Assistant Setup again."
 }
-Write-Ok "Antigravity CLI found."
+if ($provider -ne "agy") {
+    Write-Ok "Using $provider for the AI chat."
+}
 
 # [3/5] Python venv, packages & .env
 Write-Step "3/5" "Setting up app environment..."
@@ -365,17 +447,21 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "App packages installed."
 
-Write-DefaultEnvFile
+Write-DefaultEnvFile -Provider $provider
 
-# [4/5] Google Sign-In
-Write-Step "4/5" "Sign in with Google..."
+# [4/5] Google Sign-In (only for Antigravity)
+Write-Step "4/5" "Checking the AI sign-in..."
 $signedIn = $false
-try {
-    & $agyExe login --status 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) { $signedIn = $true }
-} catch {}
+if ($agyExe) {
+    try {
+        & $agyExe login --status 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { $signedIn = $true }
+    } catch {}
+}
 
-if ($signedIn) {
+if (-not $agyExe) {
+    Write-Info "No Google sign-in needed for $provider."
+} elseif ($signedIn) {
     Write-Ok "Already signed in to Google."
 } else {
     Write-Host ""
@@ -394,7 +480,7 @@ if ($signedIn) {
             break
         }
         if ($NoPause) {
-            Write-WarnLine "Google sign-in was not completed. You can sign in later by running 'agy login'."
+            Write-WarnLine "Google sign-in was not completed. You can sign in later in the app's chat."
             break
         }
         Write-Host ""
@@ -404,7 +490,7 @@ if ($signedIn) {
         Write-Host "    [N]     Skip for now"
         $answer = Read-Host "  Your choice"
         if ($answer -match '^[nN]') {
-            Write-WarnLine "Skipped sign-in for now. The overlay still works, and you can sign in later by running 'agy login' (or 'agy login --no-browser')."
+            Write-WarnLine "Skipped sign-in for now. The overlay still works, and you can sign in later in the app's chat."
             break
         }
         # Re-chosen on every failure, so Enter goes back to the browser after a code attempt

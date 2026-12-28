@@ -1,4 +1,4 @@
-"""Add or refresh one UI language in the gem, passive, class and item name texts in data/.
+"""Build one UI language of the gem, passive, class and item name texts in data/.
 
 The four files map a UI language code ('ja', 'ko', ...) to the game's own text:
 
@@ -21,44 +21,18 @@ The four files map a UI language code ('ja', 'ko', ...) to the game's own text:
 
 Text the game leaves untranslated (local == English) is left out. When one English text has
 several translations the first row wins for gems and the last one for passive nodes, as in the
-languages already in the files. Only the requested language is replaced, every other
-language is written back as it was read.
+languages already in the files.
 
-Input is the export described in update_item_translations.py, with these entries added to its
-config.json (and the language in "translations"):
-
-    "files": [
-      "data/statdescriptions/skill_stat_descriptions.csd",
-      "data/statdescriptions/gem_stat_descriptions.csd",
-      "data/statdescriptions/passive_skill_stat_descriptions.csd"
-    ],
-    "tables": [
-      {"name": "ActiveSkills", "columns": ["Id", "DisplayedName", "Description"]},
-      {"name": "GemEffects", "columns": ["Id", "SupportText"]},
-      {"name": "PassiveSkills", "columns": ["Id", "Name"]},
-      {"name": "Characters", "columns": ["Id", "Name"]},
-      {"name": "Ascendancy", "columns": ["Id", "Name"]},
-      {"name": "Words", "columns": ["Wordlist", "Text2", "Inflection"]},
-      {"name": "Mods", "columns": ["Name", "GenerationType", "Domain"]},
-      {"name": "BaseItemTypes", "columns": ["Id", "Name", "Inflection"]},
-      {"name": "ClientStrings", "columns": ["Id", "Text"]}
-    ]
-
-then, from backend/:
-
-    python scripts/update_gem_passive_text.py --export-dir <that folder> --language Korean --code ko
-
-``--out-dir`` writes the four files somewhere else (to compare a regenerated language first).
+Used by update_translations.py, which downloads the game files and writes data/.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
 from pathlib import Path
 
-from update_item_translations import DATA_DIR, clean_game_text, parse_stat_descriptions
+from update_item_translations import clean_game_text, parse_stat_descriptions
 
 
 def _read_csd(export: Path, name: str) -> str:
@@ -178,27 +152,9 @@ def build_names(export: Path, language: str) -> dict:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--export-dir", required=True, type=Path)
-    ap.add_argument("--language", required=True, help="language name in the export, e.g. Korean")
-    ap.add_argument("--code", required=True, help="UI language code, e.g. ko")
-    ap.add_argument("--out-dir", type=Path, default=DATA_DIR)
-    args = ap.parse_args()
-    # Build all before writing any
-    built = {
-        "gem_text.json": build_gems(args.export_dir, args.language),
-        "passive_text.json": build_passives(args.export_dir, args.language),
-        "class_text.json": build_classes(args.export_dir, args.language),
-        "name_text.json": build_names(args.export_dir, args.language),
-    }
-    for filename, entry in built.items():
-        data = json.loads((DATA_DIR / filename).read_text(encoding="utf-8"))
-        data[args.code] = entry
-        out = args.out_dir / filename
-        out.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        print(f"Wrote {out} [{args.code}]: {len(entry)} entries")
-
-
-if __name__ == "__main__":
-    main()
+BUILDERS = {
+    "gem_text.json": build_gems,
+    "passive_text.json": build_passives,
+    "class_text.json": build_classes,
+    "name_text.json": build_names,
+}

@@ -260,7 +260,7 @@ def _parse_pob_item_block(raw_text: str) -> dict[str, Any]:
     meta_prefixes = (
         "Rarity:", "Unique ID:", "Item Level:", "Quality:", "Sockets:",
         "LevelReq:", "Implicits:", "Prefix:", "Suffix:", "Crafted:", "Armour:",
-        "Evasion:", "Energy Shield:", "Physical Damage:", "Elemental Damage:",
+        "Evasion:", "Energy Shield:", "Runic Ward:", "Physical Damage:", "Elemental Damage:",
         "Critical Hit Chance:", "Attacks per Second:", "Variant:", "Selected Variant:",
         "Has Alt Variant:", "League:", "Radius:",
     )
@@ -271,7 +271,7 @@ def _parse_pob_item_block(raw_text: str) -> dict[str, Any]:
         elif ln.startswith("Quality:"):
             q = _to_number(ln.split(":", 1)[1].strip().lstrip("+").rstrip("%"))
             quality = q if isinstance(q, (int, float)) else 0
-        elif ln.startswith(("Armour:", "Evasion:", "Energy Shield:", "Physical Damage:", "Elemental Damage:", "Critical Hit Chance:", "Attacks per Second:")):
+        elif ln.startswith(("Armour:", "Evasion:", "Energy Shield:", "Runic Ward:", "Physical Damage:", "Elemental Damage:", "Critical Hit Chance:", "Attacks per Second:")):
             stats.append(ln)
             in_mods = True
         elif ln.startswith("Rune:"):
@@ -392,6 +392,7 @@ def _parse_pob_player_stats(build_el: ET.Element | None) -> dict[str, Any]:
             "life": pick("Life"),
             "life_unreserved": pick("LifeUnreserved"),
             "energy_shield": pick("EnergyShield"),
+            "runic_ward": pick("Ward"),
             "mana": pick("Mana"),
             "mana_unreserved": pick("ManaUnreserved"),
             "spirit": pick("Spirit"),

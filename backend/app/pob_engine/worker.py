@@ -232,6 +232,9 @@ def main() -> int:
             elif op == "try_supports":
                 arg = json.dumps({k: req.get(k) for k in ("group", "variants", "budget_ms")})
                 _reply(json.loads(lua.call("poa_try_supports", arg)))
+            elif op == "try_buffs":
+                arg = json.dumps({k: v for k, v in req.items() if k != "op"})
+                _reply(json.loads(lua.call("poa_try_buffs", arg)))
             elif op == "support_conditions":
                 _reply(json.loads(lua.call("poa_support_conditions", json.dumps({"group": req.get("group")}))))
             elif op == "runes":

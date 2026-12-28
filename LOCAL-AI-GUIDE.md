@@ -168,6 +168,8 @@ You should see `ollama/qwen3:8b` (or your chosen model) in the list.
 
 ## Step 4 — Turn It On in Path of Assistant *(~30 seconds)*
 
+**Is Setup still open?** Choose **[3] OpenCode** there, then select your local model in **Settings** as in point 3 below.
+
 1. **Restart Path of Assistant** *(important: if the app was already open before you installed OpenCode, close it and run `stop_app.ps1` / relaunch from the Desktop shortcut so it detects the new `opencode` command)*.
 2. Click the **Settings** gear icon (⚙) in the top-right corner of Path of Assistant.
 3. Choose how you want to use it:
