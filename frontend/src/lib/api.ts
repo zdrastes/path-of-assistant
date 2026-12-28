@@ -552,6 +552,7 @@ export interface ClientLogState {
 }
 
 export interface OverlayPreferences {
+  show_mini_hud: boolean;
   auto_compare_clipboard: boolean;
   auto_hide_outside_poe2: boolean;
   opacity: number;
@@ -983,6 +984,7 @@ export async function updateOverlayConfig(patch: {
   client_txt_path?: string;
   auto_compare_clipboard?: boolean;
   auto_hide_outside_poe2?: boolean;
+  show_mini_hud?: boolean;
   opacity?: number;
   click_through?: boolean;
 }): Promise<{ preferences: OverlayPreferences; client_log: ClientLogState }> {

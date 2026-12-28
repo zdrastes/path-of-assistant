@@ -76,6 +76,7 @@ SWP_SHOWWINDOW = 0x0040
 SWP_FRAMECHANGED = 0x0020
 
 SW_SHOWNOACTIVATE = 4
+SW_HIDE = 0
 
 WM_HOTKEY = 0x0312
 MOD_NOREPEAT = 0x4000
@@ -84,6 +85,8 @@ VK_OEM_3 = 0xC0  # " key on Turkish Q keyboard (` / ~ key on US keyboard, left o
 
 HOTKEY_TOGGLE_DRAWER = 1
 HOTKEY_APPRAISE = 2
+HOTKEY_DISMISS = 3
+VK_ESCAPE = 0x1B
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -654,7 +657,9 @@ class OverlayController:
         self.window: Any = None
         self._hwnd: int = 0
         self._mode: str = "mini"
-        self._visible: bool = True
+        self._show_mini_hud = False
+        self._visible = False
+        self._dismissals = 0
         self._hidden_by_focus: bool = False
         self._click_through: bool = False
         self._opacity: float = 0.94
@@ -711,7 +716,7 @@ class OverlayController:
         _user32.SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)
 
         flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
-        if ensure_visible:
+        if ensure_visible and self._visible and not self._hidden_by_focus:
             flags |= SWP_SHOWWINDOW
         ok = _user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
         if not ok:
@@ -802,6 +807,8 @@ class OverlayController:
         if not hwnd:
             return
         with self._geom_lock:
+            if not self._visible or self._hidden_by_focus:
+                return
             dx, dy, w, h = self._anchor_geometry(mode, physical=True)
             saved = _origin_from_anchor(self._anchor, (w, h)) if self._anchor else None
             work = _monitor_work_area_at(saved[0] + w // 2, saved[1] + 8) if saved else None
@@ -817,6 +824,19 @@ class OverlayController:
             _user32.SetForegroundWindow(hwnd)
 
     def set_mode(self, mode: str, *, activate: bool = False) -> dict[str, Any]:
+        with self._geom_lock:
+            if mode == "mini":
+                self._dismissals += 1
+            return self._switch_mode(mode, activate=activate)
+
+    def _hide_window(self) -> None:
+        hwnd = self._ensure_hwnd()
+        if hwnd:
+            _user32.ShowWindow(hwnd, SW_HIDE)
+        else:
+            self.window.hide()
+
+    def _switch_mode(self, mode: str, *, activate: bool) -> dict[str, Any]:
         if mode not in MODE_GEOMETRY:
             mode = "mini"
         # Save where the user left the current mode before it is resized/moved for the next one
@@ -824,6 +844,9 @@ class OverlayController:
         unlocked = False
         with self._lock:
             self._mode = mode
+            was_hidden = not self._visible or self._hidden_by_focus
+            self._visible = mode != "mini" or self._show_mini_hud
+            self._hidden_by_focus = False
             # Automatically unlock click-through whenever expanding into compare or drawer
             if mode != "mini" and self._click_through:
                 self._click_through = False
@@ -833,17 +856,19 @@ class OverlayController:
             self._publish_click_through(False)
         if self.window is not None:
             try:
-                if not self._visible or self._hidden_by_focus:
-                    self._visible = True
-                    self._hidden_by_focus = False
-                    self.window.show()
-                if IS_WINDOWS and self._ensure_hwnd():
-                    self._apply_win32_styles(ensure_visible=True)
+                if not self._visible:
+                    self._hide_window()
+                elif IS_WINDOWS and self._ensure_hwnd():
+                    # Show and resize together. WebView.show() would activate a comparison
+                    # and steal keyboard focus from the game.
+                    self._apply_win32_styles()
                     self._apply_win32_geometry(mode, activate=activate)
                 else:
                     x, y, w, h = self._anchor_geometry(mode, physical=False)
                     self.window.resize(w, h)
                     self.window.move(x, y)
+                    if was_hidden:
+                        self.window.show()
             except Exception as exc:
                 logger.warning("set_mode(%s) failed: %s", mode, exc)
         return {"mode": self._mode, "click_through": self._click_through}
@@ -860,6 +885,7 @@ class OverlayController:
         return {"opacity": self._opacity}
 
     def set_click_through(self, enabled: bool) -> dict[str, Any]:
+        enabled = enabled and self._show_mini_hud
         self._remember_user_position()
         with self._lock:
             self._click_through = bool(enabled)
@@ -877,6 +903,15 @@ class OverlayController:
                 pass
         self._apply_win32_styles(ensure_visible=True)
         return {"click_through": self._click_through, "mode": self._mode}
+
+    def set_show_mini_hud(self, enabled: bool) -> dict[str, Any]:
+        with self._geom_lock:
+            self._show_mini_hud = bool(enabled)
+            if not enabled:
+                self._click_through = False
+            if self._mode == "mini":
+                self._switch_mode("mini", activate=False)
+        return {"show_mini_hud": self._show_mini_hud}
 
     def set_auto_compare(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
@@ -909,6 +944,11 @@ class OverlayController:
         return {"ok": True, "result": resp}
 
     def toggle_visible(self) -> dict[str, Any]:
+        if not self._show_mini_hud:
+            target = "mini" if self._visible else "drawer"
+            self.set_mode(target, activate=target == "drawer")
+            self._dispatch_ui_command("toggle_drawer", {"mode": target})
+            return {"visible": self._visible}
         self._remember_user_position()
         with self._lock:
             self._visible = not self._visible
@@ -976,6 +1016,8 @@ class OverlayController:
             return
         if "auto_compare_clipboard" in prefs:
             self.set_auto_compare(bool(prefs["auto_compare_clipboard"]))
+        if "show_mini_hud" in prefs:
+            self.set_show_mini_hud(bool(prefs["show_mini_hud"]))
         if "auto_hide_outside_poe2" in prefs:
             self.set_auto_hide(bool(prefs["auto_hide_outside_poe2"]))
         if isinstance(prefs.get("opacity"), (int, float)):
@@ -1008,7 +1050,7 @@ class OverlayController:
                 return
             hwnd = self._ensure_hwnd()
             if hwnd:
-                self._apply_win32_styles(ensure_visible=True)
+                self._apply_win32_styles()
                 self._apply_win32_geometry(self._mode, activate=False)
                 logger.info("Overlay HWND ready: %s (mode=%s, dpi_scale=%.2f)", hwnd, self._mode, self._get_dpi_scale())
                 self._sync_preferences_from_server()
@@ -1026,6 +1068,7 @@ class OverlayController:
         warned: Hotkey | None = None
         sale_pid = 0
         sale_warned = False
+        esc_registered = False
 
         def _release() -> None:
             nonlocal registered
@@ -1034,11 +1077,19 @@ class OverlayController:
                 registered = None
 
         def _sync_registration() -> None:
-            nonlocal registered, warned, sale_pid, sale_warned
+            nonlocal registered, warned, sale_pid, sale_warned, esc_registered
             hotkey = self._hotkey
             title, exe, pid = _foreground_window_info()
             want = not self._hotkey_paused and _hotkey_allowed(title, exe, pid)
             game_pid = pid if want and exe and _is_game_window(title, exe) else 0
+            # A comparison opens without taking focus. Its Esc otherwise goes to PoE.
+            # When the overlay itself has focus, WebView handles Esc (including key capture).
+            need_esc = bool(game_pid and self._visible and not self._hidden_by_focus and self._mode != "mini")
+            if need_esc and not esc_registered:
+                esc_registered = bool(_user32.RegisterHotKey(None, HOTKEY_DISMISS, MOD_NOREPEAT, VK_ESCAPE))
+            elif not need_esc and esc_registered:
+                _user32.UnregisterHotKey(None, HOTKEY_DISMISS)
+                esc_registered = False
             if sale_pid and sale_pid != game_pid:
                 _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
                 sale_pid = 0
@@ -1065,7 +1116,7 @@ class OverlayController:
         tick = 0
         try:
             while not self._stop_event.is_set():
-                if tick % 4 == 0:
+                if tick % 4 == 0 or esc_registered or self._mode != "mini":
                     _sync_registration()
                 tick += 1
                 if _user32.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
@@ -1073,13 +1124,21 @@ class OverlayController:
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
                     if hk_id == HOTKEY_APPRAISE and sale_pid and not self._hotkey_paused:
                         self._sale_requests.put((sale_pid, time.monotonic()))
+                    elif hk_id == HOTKEY_DISMISS and esc_registered:
+                        if self._mode != "mini" and not self._hotkey_paused and _foreground_is_game_or_overlay():
+                            self.set_mode("mini")
+                            _sync_registration()
+                            self._dispatch_ui_command("collapse")
                     elif hk_id == HOTKEY_TOGGLE_DRAWER:
                         next_mode = "mini" if self._mode == "drawer" else "drawer"
                         self.set_mode(next_mode, activate=(next_mode == "drawer"))
+                        _sync_registration()
                         self._dispatch_ui_command("toggle_drawer", {"mode": next_mode})
                 else:
                     time.sleep(0.05)
         finally:
+            if esc_registered:
+                _user32.UnregisterHotKey(None, HOTKEY_DISMISS)
             if sale_pid:
                 _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
             _release()
@@ -1097,13 +1156,15 @@ class OverlayController:
             except queue.Empty:
                 pass
             try:
+                dismissals = self._dismissals
                 resp = _http_post_json(
                     f"{self.base_url}/api/overlay/compare-item",
                     {"raw_text": text, "source": source},
                     timeout=15.0,
                 )
-                if resp and self._mode == "mini":
-                    self.set_mode("compare", activate=False)
+                with self._geom_lock:
+                    if resp and self._mode == "mini" and dismissals == self._dismissals:
+                        self.set_mode("compare", activate=False)
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
 
@@ -1172,13 +1233,13 @@ class OverlayController:
                 # 2. Optional auto-hide when Path of Exile 2 is not focused
                 if self._auto_hide_outside_poe2 and self._visible and self.window is not None:
                     is_poe_or_self = _foreground_is_game_or_overlay()
-                    if is_poe_or_self and self._hidden_by_focus:
-                        self._hidden_by_focus = False
-                        self.window.show()
-                        self._apply_win32_styles(ensure_visible=True)
-                    elif not is_poe_or_self and not self._hidden_by_focus:
-                        self._hidden_by_focus = True
-                        self.window.hide()
+                    with self._geom_lock:
+                        if is_poe_or_self and self._hidden_by_focus and self._visible:
+                            self._hidden_by_focus = False
+                            self._apply_win32_styles(ensure_visible=True)
+                        elif not is_poe_or_self and not self._hidden_by_focus:
+                            self._hidden_by_focus = True
+                            self._hide_window()
 
                 # 3. Periodically re-assert HWND_TOPMOST (every ~2s) so borderless PoE 2 focus doesn't cover HUD
                 if tick % 8 == 0 and self._visible and not self._hidden_by_focus:
@@ -1218,6 +1279,9 @@ class OverlayBridge:
 
     def set_auto_compare(self, enabled: bool) -> dict[str, Any]:
         return self._c.set_auto_compare(enabled)
+
+    def set_show_mini_hud(self, enabled: bool) -> dict[str, Any]:
+        return self._c.set_show_mini_hud(enabled)
 
     def set_auto_hide(self, enabled: bool) -> dict[str, Any]:
         return self._c.set_auto_hide(enabled)
@@ -1281,6 +1345,7 @@ def main() -> None:
         width=w,
         height=h,
         min_size=(220, 34),
+        hidden=args.mode == "mini",
         frameless=True,
         on_top=True,
         easy_drag=False,
@@ -1290,6 +1355,7 @@ def main() -> None:
 
     def _on_started() -> None:
         controller._mode = args.mode
+        controller._visible = args.mode != "mini"
         controller.start_background_services()
 
     try:

@@ -232,11 +232,12 @@ A frameless, always-on-top HUD over Path of Exile 2 powered by the same local se
 
 | Step | Action | Result |
 | :---: | :--- | :--- |
-| **1** | Click **Overlay** in the app *(or run `launch_overlay.vbs`)* | Mini HUD appears at the top of the screen with your current zone and build DPS. |
+| **1** | Click **Overlay** in the app *(or run `launch_overlay.vbs`)* | The overlay starts in the background. Turn off **Show only when called** in overlay settings to keep the mini HUD visible. |
 | **2** | Press **`Ctrl+C`** on any item in game | **Item Compare** opens with an upgrade / sidegrade / downgrade verdict and exact **character DPS before → after** (plus Life, ES, EHP &amp; uncapped resists) calculated by your installed PoB2. |
 | **2a** | Hover gear and press **`Alt+E`** in PoE 2, or click **AI sale appraisal** on the overlay card | See whether to list it, skip it or check similar items. The configured AI CLI explains the recommendation. An initial local estimate stays available if the CLI fails. |
 | **3** | Click **Ask AI Strategist: Should I Equip This?** | **Quick AI** answers using your real PoB2 stats, resistances, and skills. |
-| **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Toggles the drawer cleanly back to the mini HUD. |
+| **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Opens or hides the drawer. |
+| **5** | Press **Esc** or click **−** | Hides the card or drawer and keeps the shortcuts active. There is no timer. **×** exits the overlay. |
 
 <details>
 <summary>Overlay details, sale prices, PoB2 calculations and platform support</summary>

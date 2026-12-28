@@ -509,10 +509,15 @@ def test_overlay_preferences_persist_without_click_through(tmp_path: Path):
     path = tmp_path / "overlay_prefs.json"
     hub = OverlayHub(prefs_path=path)
     assert hub.preferences["auto_compare_clipboard"] is True  # defaults without a file
-    hub.update_config(auto_compare_clipboard=False, opacity=0.6, click_through=True)
+    assert hub.preferences["show_mini_hud"] is False
+    hub.update_config(auto_compare_clipboard=False, opacity=0.6, click_through=True, show_mini_hud=True)
 
     reloaded = load_preferences(path)
     assert reloaded["auto_compare_clipboard"] is False
+    assert reloaded["show_mini_hud"] is True
+    hub.update_config(show_mini_hud=False)
+    assert hub.preferences["click_through"] is False
+    assert load_preferences(path)["show_mini_hud"] is False
     assert reloaded["opacity"] == 0.6
     assert reloaded["click_through"] is False  # never restored locked
     assert OverlayHub(prefs_path=path).preferences["opacity"] == 0.6

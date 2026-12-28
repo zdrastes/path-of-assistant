@@ -322,6 +322,7 @@ class OverlayConfigRequest(BaseModel):
     client_txt_path: str | None = None
     auto_compare_clipboard: bool | None = None
     auto_hide_outside_poe2: bool | None = None
+    show_mini_hud: bool | None = None
     opacity: float | None = None
     click_through: bool | None = None
 
@@ -2369,6 +2370,7 @@ async def overlay_config_endpoint(req: OverlayConfigRequest):
             client_txt_path=req.client_txt_path,
             auto_compare_clipboard=req.auto_compare_clipboard,
             auto_hide_outside_poe2=req.auto_hide_outside_poe2,
+            show_mini_hud=req.show_mini_hud,
             opacity=req.opacity,
             click_through=req.click_through,
         )
@@ -2475,12 +2477,7 @@ async def overlay_launch_endpoint():
             "message": f"In-Game Overlay is starting. Press {key} to toggle the drawer.",
         }
     if existing_hwnd:
-        try:
-            user32 = ctypes.WinDLL("user32")
-            user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            user32.ShowWindow(existing_hwnd, 4)  # SW_SHOWNOACTIVATE
-        except Exception:
-            pass
+        # A hidden overlay still owns its hotkeys. Only its controller may show it.
         return {
             "launched": False,
             "already_running": True,

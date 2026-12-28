@@ -7,6 +7,95 @@ import overlay_app as oa
 WORK = (0, 0, 1920, 1040)
 
 
+def test_idle_overlay_is_hidden_until_invoked(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr(oa, "IS_WINDOWS", False)
+    controller = oa.OverlayController(8765)
+    window = Mock()
+    controller.attach_window(window)
+    assert not controller._visible
+    controller.set_mode("drawer")
+    window.show.assert_called_once()
+    controller.set_mode("mini")
+    window.hide.assert_called_once()
+    assert not controller._visible
+    controller.set_auto_hide(False)
+    controller.set_click_through(True)
+    assert not controller._visible and not controller._click_through
+    controller.set_mode("compare")
+    assert controller._visible and window.show.call_count == 2
+    controller.set_mode("mini")
+    assert not controller._visible
+    controller.set_show_mini_hud(True)
+    assert controller._visible
+    controller.set_mode("drawer")
+    controller.set_show_mini_hud(False)
+    assert controller._visible and controller._mode == "drawer"
+    controller.set_mode("mini")
+    assert not controller._visible
+
+
+def test_on_demand_compare_and_appraisal_respect_dismissal(monkeypatch):
+    monkeypatch.setattr(oa, "IS_WINDOWS", False)
+    for source in ("appraise", "clipboard"):
+        for dismiss in (False, True):
+            controller = oa.OverlayController(8765)
+            controller._clip_compare_queue.put(("item", source))
+
+            def respond(url, data, timeout):
+                assert data["source"] == source
+                if dismiss:
+                    controller.set_mode("mini")
+                controller.stop()
+                return {"ok": True}
+
+            monkeypatch.setattr(oa, "_http_post_json", respond)
+            controller._clipboard_compare_loop()
+            assert controller._visible is not dismiss
+            assert controller._mode == ("mini" if dismiss else "compare")
+
+
+def test_esc_is_only_reserved_for_an_open_overlay_in_game(monkeypatch):
+    import pytest
+    if not oa.IS_WINDOWS:
+        pytest.skip("Windows message loop")
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    calls = []
+    active = ("Game", "PathOfExileSteam.exe", 42)
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: active)
+
+    class Win:
+        def RegisterHotKey(self, hwnd, shortcut, mods, key):
+            if shortcut == oa.HOTKEY_DISMISS:
+                assert key == oa.VK_ESCAPE
+                calls.append("register")
+            return True
+
+        def UnregisterHotKey(self, hwnd, shortcut):
+            if shortcut == oa.HOTKEY_DISMISS:
+                calls.append("release")
+
+        def PeekMessageW(self, msg, *args):
+            msg._obj.wParam = oa.HOTKEY_DISMISS
+            controller.stop()
+            return True
+
+    monkeypatch.setattr(oa, "_user32", Win())
+    for mode, game in (("mini", True), ("compare", False), ("drawer", True), ("compare", True)):
+        active = ("Game", "PathOfExileSteam.exe", 42) if game else ("Browser", "chrome.exe", 10)
+        calls.clear()
+        controller = oa.OverlayController(8765)
+        controller.set_mode(mode)
+        monkeypatch.setattr(controller, "_dispatch_ui_command", calls.append)
+        controller._hotkey_loop()
+        if game and mode != "mini":
+            assert calls == ["register", "release", "collapse"]
+            assert not controller._visible and controller._mode == "mini"
+        else:
+            assert calls == []
+            assert controller._mode == mode
+
+
 def test_anchor_on_left_half_keeps_left_edge():
     # Mini HUD (340x38) dragged to the top-left: the drawer must grow out from the same left edge.
     anchor = oa._anchor_from_rect((40, 120, 380, 158), WORK)

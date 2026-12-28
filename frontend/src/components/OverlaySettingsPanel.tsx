@@ -180,6 +180,24 @@ export default function OverlaySettingsPanel() {
             </button>
           </div>
           <label className="flex cursor-pointer items-center justify-between gap-2">
+            {t("overlay.on_demand")}
+            <input
+              type="checkbox"
+              checked={!prefs.show_mini_hud}
+              onChange={(e) => save({ show_mini_hud: !e.target.checked })}
+              className="accent-[#dfba78]"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-2">
+            {t("overlay.auto_compare")}
+            <input
+              type="checkbox"
+              checked={prefs.auto_compare_clipboard}
+              onChange={(e) => save({ auto_compare_clipboard: e.target.checked })}
+              className="accent-[#dfba78]"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-2">
             {t("overlay.auto_hide")}
             <input
               type="checkbox"
@@ -188,7 +206,7 @@ export default function OverlaySettingsPanel() {
               className="accent-[#dfba78]"
             />
           </label>
-          <label
+          {prefs.show_mini_hud && <label
             className={`flex items-center justify-between gap-2 ${
               running ? "cursor-pointer" : "opacity-50"
             }`}
@@ -201,7 +219,7 @@ export default function OverlaySettingsPanel() {
               onChange={(e) => save({ click_through: e.target.checked })}
               className="accent-[#dfba78]"
             />
-          </label>
+          </label>}
           <label className="block">
             <span className="mb-1 flex justify-between">
               {t("overlay.opacity")}

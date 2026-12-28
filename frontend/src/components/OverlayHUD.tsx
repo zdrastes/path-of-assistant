@@ -74,6 +74,7 @@ interface PyWebViewBridge {
   set_click_through?: (enabled: boolean) => Promise<unknown>;
   set_auto_compare?: (enabled: boolean) => Promise<unknown>;
   set_auto_hide?: (enabled: boolean) => Promise<unknown>;
+  set_show_mini_hud?: (enabled: boolean) => Promise<unknown>;
   compare_clipboard_now?: () => Promise<{ ok: boolean; reason?: string }>;
   open_support_url?: () => Promise<unknown>;
   get_hotkey?: () => Promise<HotkeyResult>;
@@ -122,6 +123,7 @@ export default function OverlayHUD() {
   const craftPlan = useCraftPlan(selectedSessionId);
   const [clientLog, setClientLog] = useState<ClientLogState | null>(null);
   const [prefs, setPrefs] = useState<OverlayPreferences>({
+    show_mini_hud: false,
     auto_compare_clipboard: true,
     auto_hide_outside_poe2: false,
     opacity: 0.94,
@@ -343,6 +345,9 @@ export default function OverlayHUD() {
     if (next.auto_hide_outside_poe2 !== current.auto_hide_outside_poe2) {
       bridge.set_auto_hide?.(next.auto_hide_outside_poe2).catch(() => {});
     }
+    if (next.show_mini_hud !== current.show_mini_hud) {
+      bridge.set_show_mini_hud?.(next.show_mini_hud).catch(() => {});
+    }
     if (next.auto_compare_clipboard !== current.auto_compare_clipboard) {
       bridge.set_auto_compare?.(next.auto_compare_clipboard).catch(() => {});
     }
@@ -464,7 +469,7 @@ export default function OverlayHUD() {
     };
   }, [applyOverlayCommand, applyPrefsToWindow, loadState, resyncComparison]);
 
-  // ESC collapses popup/drawer back to Mini HUD when running inside native WebView2
+  // When the game has focus, the native controller handles Esc instead.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && isNative && mode !== "mini" && !isCapturingKey) {
@@ -686,6 +691,7 @@ export default function OverlayHUD() {
           ? { auto_hide_outside_poe2: patch.auto_hide_outside_poe2 }
           : {}),
         ...(patch.opacity !== undefined ? { opacity: patch.opacity } : {}),
+        ...(patch.show_mini_hud !== undefined ? { show_mini_hud: patch.show_mini_hud } : {}),
         ...(patch.click_through !== undefined
           ? { click_through: patch.click_through }
           : {}),
@@ -702,6 +708,9 @@ export default function OverlayHUD() {
       }
       if (patch.auto_hide_outside_poe2 !== undefined && bridge?.set_auto_hide) {
         bridge.set_auto_hide(patch.auto_hide_outside_poe2).catch(() => {});
+      }
+      if (patch.show_mini_hud !== undefined) {
+        bridge?.set_show_mini_hud?.(patch.show_mini_hud).catch(() => {});
       }
       try {
         const res = await updateOverlayConfig(patch);
@@ -936,6 +945,10 @@ export default function OverlayHUD() {
   // =========================================================================
   // RENDER MODE 1: ULTRA-COMPACT MINI FLOATING HUD PILL (340 x 38)
   // =========================================================================
+  const hideOnCollapse = isNative && !prefs.show_mini_hud;
+  const escLabel = t(hideOnCollapse ? "overlay.hide" : "overlay.mini_hud");
+  const minimizeLabel = hideOnCollapse ? `${escLabel} (Esc)` : t("overlay.minimize");
+  if (mode === "mini" && hideOnCollapse) return null;
   if (mode === "mini") {
     return (
       <div
@@ -1107,7 +1120,7 @@ export default function OverlayHUD() {
             <button
               type="button"
               onClick={() => setMode("mini")}
-              title={t("overlay.minimize")}
+              title={minimizeLabel}
               className="rounded p-1 text-[#9a8680] hover:bg-[#1e1012] hover:text-[#efe6da]"
             >
               <Minus className="h-3.5 w-3.5" />
@@ -1132,7 +1145,7 @@ export default function OverlayHUD() {
         </div>
 
         <div className="flex items-center justify-between border-t border-[#241416] bg-[#0e0708] px-3 py-1.5 font-mono text-[10px] text-[#7f6d68]">
-          <span>Esc: {t("overlay.mini_hud")} · {drawerKey}: {t("overlay.drawer")} · Ctrl+C: {t("overlay.auto_compare_short")}</span>
+          <span>Esc: {escLabel} · {drawerKey}: {t("overlay.drawer")} · Ctrl+C: {t("overlay.auto_compare_short")}</span>
           <span className="shrink-0 text-[#bba797]">Alt+E</span>
         </div>
       </div>
@@ -1172,7 +1185,7 @@ export default function OverlayHUD() {
           <button
             type="button"
             onClick={() => setMode("mini")}
-            title={t("overlay.minimize")}
+            title={minimizeLabel}
             className="rounded p-1 text-[#9a8680] hover:bg-[#1e1012] hover:text-[#efe6da]"
           >
             <Minus className="h-3.5 w-3.5" />
@@ -1619,6 +1632,16 @@ export default function OverlayHUD() {
             </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-2">
+              {t("overlay.on_demand")}
+              <input
+                type="checkbox"
+                checked={!prefs.show_mini_hud}
+                onChange={(e) => updatePref({ show_mini_hud: !e.target.checked })}
+                className="accent-[#dfba78]"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-2">
               <span className="text-[#d6c9bf]">{t("overlay.auto_compare")}</span>
               <input
                 type="checkbox"
@@ -1694,7 +1717,7 @@ export default function OverlayHUD() {
                 <strong className="text-[#dfba78]">Ctrl+C</strong> {t("overlay.auto_compare_short")}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">Esc</strong> {t("overlay.mini_hud")}
+                <strong className="text-[#dfba78]">Esc</strong> {escLabel}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
                 <strong className="text-[#dfba78]">×</strong> {t("overlay.quit")}
@@ -1703,6 +1726,7 @@ export default function OverlayHUD() {
 
             {isNative && (
               <div className="flex gap-1.5 pt-1">
+                {prefs.show_mini_hud && (
                 <button
                   type="button"
                   onClick={() => updatePref({ click_through: true })}
@@ -1711,6 +1735,7 @@ export default function OverlayHUD() {
                   <Lock className="h-3 w-3" />
                   {t("overlay.lock_mini")}
                 </button>
+                )}
                 <button
                   type="button"
                   onClick={() => getBridge()?.close_overlay?.()}
@@ -1732,7 +1757,7 @@ export default function OverlayHUD() {
       {/* Footer */}
       <div className="flex items-center justify-between gap-2 border-t border-[#2e1a1c] bg-[#100809] px-3 py-2">
         <span className="truncate font-mono text-[10px] text-[#8a7671]">
-          {drawerKey} {t("overlay.drawer")} · Ctrl+C {t("overlay.tab_compare")} · Esc {t("overlay.mini_hud")}
+          {drawerKey} {t("overlay.drawer")} · Ctrl+C {t("overlay.tab_compare")} · Esc {escLabel}
         </span>
         <button
           type="button"

@@ -19,6 +19,8 @@ const table = <K extends string>(rows: Record<K, Row>) => rows;
 
 /** Texts of the main app and the overlay. */
 export const MESSAGES = table({
+  "overlay.on_demand": ["Show only when called", "Yalnızca çağrıldığında göster", "Nur auf Abruf anzeigen", "Afficher uniquement sur demande", "Mostrar solo al invocar", "Mostrar apenas quando solicitado", "Показывать только по вызову", "呼び出し時のみ表示", "호출할 때만 표시", "僅在呼叫時顯示"],
+  "overlay.hide": ["Hide", "Gizle", "Ausblenden", "Masquer", "Ocultar", "Ocultar", "Скрыть", "非表示", "숨기기", "隱藏"],
   "craft.tab": ["Craft", "Üretim", "Herstellung", "Artisanat", "Creación", "Criação", "Крафт", "クラフト", "제작", "製作"],
   // Sale appraisal
   "sale.chance24": ["Sale chance in 24h", "24 saatte satış şansı", "Verkaufschancen in 24 Std.", "Chances de vente en 24 h", "Probabilidad de venta en 24 h", "Chance de venda em 24 h", "Шанс продажи за 24 часа", "24時間以内の売却見込み", "24시간 내 판매 가능성", "24 小時內售出機會"],
