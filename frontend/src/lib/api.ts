@@ -713,7 +713,7 @@ export interface ItemSale {
     }>>;
     pick?: SaleTier | null;
     after?: SaleTier | null;
-    reason: "stronger" | "stale" | "crowded" | "fit" | "past" | "normal";
+    reason: "stronger" | "stale" | "crowded" | "fit" | "past" | "normal" | "trial" | "floor";
     compared: number; dated: number; old: number; sample: number;
   };
   pending: boolean;
@@ -724,7 +724,7 @@ export interface ItemSale {
   market?: ItemPriceResult;
   comparisons?: RollComparison[];
   craft?: {
-    status: "promising" | "limited" | "check" | "full" | "locked" | "unique" | "unknown";
+    status: "promising" | "limited" | "check" | "full" | "locked" | "unique" | "unknown" | "base";
     prefixes?: number;
     suffixes?: number;
   };

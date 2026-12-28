@@ -24,14 +24,32 @@ def appraisal(prices, *, own=224, other=266, age=4, total=10000, rates=None, his
                           "_signals": signals, "_history": history}, pending=False)
 
 
-def test_dominated_weapon_overrules_ai_and_keeps_reference_prices():
+def test_dominated_at_market_but_not_at_one_regal():
     sale = appraisal([1] * 20, rates={"exalted": 1, "regal": .83})
-    assert sale["decision"] == "skip"
+    assert sale["decision"] == "list"
     assert sale["outlook"]["tiers"]["market"]["stronger"] == 20
     assert sale["outlook"]["tiers"]["quick"]["stronger"] == 0
-    assert sale["outlook"]["tiers"]["quick"]["chance"] == "low"
-    assert not sale["outlook"].get("pick")
+    assert sale["outlook"]["tiers"]["quick"]["chance"] == "medium"
+    assert sale["outlook"]["pick"] == "quick" and sale["outlook"]["reason"] == "trial"
+    assert sale["market"]["plans"]["quick"]["currency"] == "regal"
     assert "_signals" not in sale and "_history" not in sale
+
+
+def test_floor_and_missing_evidence_are_distinct():
+    cheap = appraisal([1] * 20, own=330, rates={"exalted": 1, "regal": 1.1})
+    assert cheap["decision"] == "skip" and cheap["outlook"]["reason"] == "floor"
+    assert appraisal([1] * 20)["decision"] == "skip"  # No competitive discount available.
+    for market in ({"error": "rate_limited"}, {"reference_count": 8}, {}):
+        sale = sale_snapshot({"ai": True, "decision": "skip", "market": market}, pending=False)
+        assert sale["decision"] == "check"
+
+
+def test_weak_ai_and_old_higher_offers_do_not_veto_a_competitive_trial():
+    sale = appraisal([1] * 20, age=96, rates={"exalted": 1, "regal": .91})
+    snap = sale_snapshot({"ai": True, "decision": "skip", "buyer_fit": "weak",
+                          "market": sale["market"], "_signals": sale["outlook"]}, pending=False)
+    assert snap["decision"] == "list" and snap["outlook"]["pick"] == "quick"
+    assert snap["outlook"]["tiers"]["market"]["chance"] == "low"
 
 
 def test_three_currencies_are_ordered_by_value_and_low_competition_has_an_edge():

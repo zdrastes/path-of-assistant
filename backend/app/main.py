@@ -1517,7 +1517,7 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
                 "_basis": (market, rates, item, parsed, spec)}
 
     first = summary({})
-    if not market.get("price") or not market.get("league"):
+    if not market.get("league") or market.get("error") or (not market.get("price") and spec.get("rarity") != "normal"):
         rates_task.cancel()
         return first
     try:

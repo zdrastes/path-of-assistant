@@ -4,6 +4,7 @@ import math
 import statistics
 
 from app.craft_plan import CraftSpec
+from app.craft_base import base_goals, base_report
 from app.item_parser import looks_like_item_copy, parse_single_item
 from app.item_ratings import RANGE, _signature
 from app.item_sale import ai_advice, craft_potential
@@ -178,6 +179,15 @@ async def profit_plan(spec: CraftSpec, market_lookup):
                 or item.get("type") in {"Flask", "Charm", "Relic"}):
             yield token("**Не тратьте валюту.** Обычное добавление мода недоступно или не удалось проверить уровень и свободные места."
                         if ru else "**Hold off.** Cannot verify an available roll or item level.")
+            yield {"type": "done", "usage": {}}
+            return
+        if space["status"] == "base":
+            pool = targets(item, parsed["item_level"], {"prefixes": 1, "suffixes": 1})
+            goals = base_goals(pool)
+            label = f'**{parsed["base_type"]} · ilvl {parsed["item_level"]}**'
+            yield token(label + (" · белая база\n\n" if ru else " · normal base\n\n"))
+            sale = await market_lookup(item, parsed, value, lambda _: None)
+            yield token(await base_report(sale, goals, price_check, ru))
             yield {"type": "done", "usage": {}}
             return
         advice = asyncio.create_task(ai_advice(item, parsed, value, space))

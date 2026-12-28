@@ -23,6 +23,12 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
     if props.get("unidentified") or props.get("mirrored"):
         return None
     rarity = str(parsed.get("rarity") or "").lower()
+    if rarity == "normal":
+        if (item and item.get("ok") and item.get("rarity") == "NORMAL" and item.get("mods")
+                and parsed.get("base_type") and parsed.get("item_level")):
+            return {"base_type": parsed["base_type"], "min_item_level": parsed["item_level"],
+                    "rarity": "normal", "corrupted": bool(props.get("corrupted"))}
+        return None
     if rarity not in {"magic", "rare", "unique"}:
         return None
     if not item or not item.get("ok"):
@@ -44,7 +50,7 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
 
 def local_decision(value: dict | None) -> str:
     # In the build card "sell" means little reason to keep it, not high trade demand.
-    return {"keep": "list", "sell": "skip"}.get((value or {}).get("verdict"), "check")
+    return "list" if (value or {}).get("verdict") == "keep" else "check"
 
 
 def sale_snapshot(sale: dict, *, pending: bool) -> dict:
@@ -60,8 +66,7 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         result["market"] = {**market, "message": message + (f" — {details}." if details else ".")}
     if count := market.get("reference_count"):
         # Wide spreads only support reference quotes, never a confident 24-hour forecast.
-        if result["decision"] == "list":
-            result["decision"] = "check"
+        result["decision"] = "check"
         notice = (f"Большой разброс цен. Ориентир по группе из {count} недорогих аналогов."
                   if ui_language() == "ru" else f"Wide price spread. Estimate based on {count} lower-priced listings.")
         result["explanation"] = (notice + " " + (sale.get("explanation") or "")).strip()
@@ -76,6 +81,8 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         reconcile(result, signals, sale.get("_history") or [], outcomes)
         if count or outcomes:
             merchant_notice(market, result, count, ui_language() == "ru")
+    elif result["decision"] == "skip":
+        result["decision"] = "check"  # No market evidence. Build fit alone cannot rule out a sale.
     plans = (sale.get("market") or {}).get("plans") or {}
     if result["decision"] == "list" and not plans.get("market"):
         result["decision"] = "check"
@@ -92,6 +99,9 @@ def craft_potential(item: dict | None, parsed: dict, value: dict | None) -> dict
         return {"status": "unknown"}
     if rarity == "unique":
         return {"status": "unique"}
+    if rarity == "normal" and sale_search(item, parsed) and not item.get("custom_limits"):
+        if not item.get("explicits") and item.get("type") not in {"Flask", "Charm", "Relic"}:
+            return {"status": "base"}
     if (item or {}).get("type") == "Jewel" and rarity == "rare":
         return {"status": "unknown"}  # Normal equipment affix limits do not apply here.
     limit = {"magic": 1, "rare": 3}.get(rarity)

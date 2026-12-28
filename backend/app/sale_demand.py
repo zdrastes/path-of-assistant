@@ -120,8 +120,24 @@ def reconcile(sale, signals, history, merchant=()):
     ahead = covered and signals["ahead"] >= .6 * matched
     stale = signals["dated"] >= max(5, size * .75) and signals["old"] >= .6 * signals["dated"]
     crowded = (market.get("liquidity") or {}).get("reason") == "competition"
-    weak = sale.get("buyer_fit") == "weak" or (sale["ai"] and sale["decision"] == "skip")
+    weak = sale.get("buyer_fit") == "weak"
     niche = sale.get("buyer_fit") == "niche"
+    rates = signals["rates"]
+    unit = signals["unit"]
+    floor = 1 if unit == "regal" else (
+        rates["regal"] / rates[unit] if rates.get("regal") and rates.get(unit) else None)
+
+    def eligible(key):
+        plan = market["plans"].get(key)
+        if not plan:
+            return False
+        if plan["currency"] == "regal":
+            return plan["amount"] >= 1
+        if floor is None:
+            return True  # Never manufacture a cross-rate.
+        value = plan["amount"] * rates[plan["currency"]] / rates[unit]
+        return value >= floor - 1e-9
+
     tiers = {}
     previous = 3
     for key in ("quick", "market", "patient"):
@@ -129,46 +145,72 @@ def reconcile(sale, signals, history, merchant=()):
         if not tier:
             continue
         # A manual outcome can refer to the same sale. Never add the two samples.
-        recorded = [won for price, won in merchant if abs(price / tier["price"] - 1) <= .15]
+        # A quick quote can be 1 regal even when the market is measured in ex.
+        # Match the actual quote without repricing a historical sale at today's rate.
+        quote = market["plans"][key]
+        recorded = [won for currency, price, won in merchant if currency == quote["currency"]
+                    and abs(price / quote["amount"] - 1) <= .15]
         manual = [won for price, won in history if abs(price / tier["price"] - 1) <= .15]
         outcomes = recorded if recorded and (len(recorded) >= 3 or not manual) else manual
         wins, n = sum(outcomes), len(outcomes)
-        score = int(ahead) - int(behind) - int(niche) - 2 * int(weak)
-        score -= int(stale) + int(crowded) + int(tier["stronger"] >= max(2, size * .25))
-        score -= int(tier["cheaper"] >= .6 * size or (key == "patient" and tier["cheaper"] >= .5 * size))
-        score += int(key == "quick" and tier["cheaper"] <= .25 * size)
         positive = n >= 3 and wins * 3 >= 2 * n
         negative = n >= 3 and wins * 3 <= n
-        score += 2 if positive else -2 if negative else 0
-        # The levels are qualitative. Never treat a fresh listing as a completed sale.
-        uncertain = not covered and n < 3 and not stale and not weak
-        competitive = ahead or (key == "quick" and (market.get("liquidity") or {}).get("level") == "high")
-        backed = positive or (competitive and signals["dated"] >= .75 * size and not stale and not crowded)
-        rank = 0 if score < 0 else 2 if score >= 1 and backed else 1
-        rank = min(previous, rank)
-        if not uncertain:
+        # Count competition at this actual ask once. More expensive items are not
+        # substitutes at this price, and their age does not establish a failed sale.
+        clear = tier["at_or_below"] <= .20 * size and not tier["stronger"]
+        dominated = covered and tier["stronger"] >= max(2, matched * .25)
+        congested = tier["at_or_below"] >= .6 * size and (crowded or stale)
+        if positive:
+            rank = 2
+        elif not covered and n < 3:
+            rank = None
+        elif negative or dominated or (congested and not ahead) or tier["cheaper"] >= .6 * size:
+            rank = 0
+        elif weak and not (ahead or clear):
+            rank = 0
+        elif (ahead or clear) and not (weak or niche or stale or crowded) and signals["dated"] >= .75 * size:
+            rank = 2
+        else:
+            rank = 1
+        if rank is not None:
+            if not positive:
+                rank = min(previous, rank)
             previous = rank
-        tiers[key] = {**tier, "chance": "unknown" if uncertain else ("low", "medium", "high")[rank],
+        tiers[key] = {**tier, "chance": "unknown" if rank is None else ("low", "medium", "high")[rank],
                       "wins": wins, "trials": n}
         if recorded and outcomes is recorded:
             tiers[key]["merchant"] = True
+
     central = tiers["market"]
-    best = tiers.get("quick", central)
+    quick = eligible("quick")
+    best = tiers["quick"] if quick else central
     reason = "stronger" if behind else "stale" if stale else "crowded" if crowded else "fit" if weak else "normal"
-    if best["chance"] == "low" and (behind or stale or weak or best["trials"] >= 3):
-        sale["decision"] = "skip"
-    elif best["chance"] == "unknown" and (crowded or niche):
-        sale["decision"] = "check"
-    elif best["chance"] == "low":
-        sale["decision"] = "check"
-    elif sale["decision"] != "list" and not weak and (ahead or best["chance"] == "high"):
-        sale["decision"] = "list"
-    elif not sale["ai"] and sale["decision"] == "skip":
-        sale["decision"] = "check"
     pick = None
-    if sale["decision"] == "list":
-        pick = "quick" if central["chance"] == "low" and "quick" in tiers else "market"
-    if best["trials"] >= 3 and best["wins"] * 3 <= best["trials"] and best["chance"] == "low":
-        reason = "past"
+    if not eligible("market"):
+        sale["decision"], reason = "skip", "floor"
+    elif central["chance"] == "high" and central["trials"] >= 3:
+        sale["decision"], pick, reason = "list", "market", "normal"
+    elif best["chance"] == "low" and best["trials"] >= 3 and 3 * best["wins"] <= best["trials"]:
+        sale["decision"], reason = "skip", "past"
+    elif best["chance"] == "low" and (best["stronger"] >= 2 or (stale and best["at_or_below"] >= .6 * size)):
+        sale["decision"] = "skip"
+    elif (best["chance"] == "unknown" and sale["decision"] == "list"
+          and not (crowded or stale or niche or weak)):
+        # A useful combination with a sound price may lack comparable numeric rolls.
+        # Keep the listing recommendation but don't invent a 24h likelihood.
+        pick = "market"
+    elif best["chance"] in ("unknown", "low"):
+        sale["decision"] = "check"
+    else:
+        discount = quick and (central["chance"] in ("low", "unknown") or
+                              (central["chance"] != "high" and (weak or niche or behind or stale or crowded)))
+        pick = "quick" if discount else "market"
+        trial = tiers[pick]["chance"] == "medium" and (weak or niche or behind or stale or crowded)
+        if trial and (tiers[pick]["stronger"] or tiers[pick]["at_or_below"] > .25 * size):
+            sale["decision"], pick = "check", None
+        else:
+            sale["decision"] = "list"
+            if trial:
+                reason = "trial"
     sale["outlook"] = {**signals, "tiers": tiers, "pick": pick, "reason": reason,
-                       "after": "quick" if pick == "market" and "quick" in tiers else None}
+                       "after": "quick" if pick == "market" and quick else None}

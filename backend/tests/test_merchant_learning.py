@@ -48,6 +48,22 @@ def appraisal(records, rates=None, spec=None, parsed=None):
                 _basis=(raw, rates, item, parsed, spec), _signals=evidence(raw, market, rates, item, parsed, spec))
 
 
+def test_quick_regal_receipts_are_scored_in_the_actual_currency(ledger):
+    sync(ledger, listings=rows(indexed=NOW-7200, amount=1, currency="regal"))
+    sync(ledger, sales=rows(sold=NOW, amount=1, currency="regal"))
+    source = appraisal(ledger.feedback(), {"exalted": 1, "regal": .91})
+    raw, rates, item, parsed, spec = source["_basis"]
+    raw["targets"] = dict(quick=1, market=1, patient=1, currency="exalted")
+    raw["observations"] = [dict(currency="exalted", amount=1, rolls={})] * 10
+    source["market"] = estimate(raw, rates)
+    source["_signals"] = evidence(raw, source["market"], rates, item, parsed, spec)
+    source.update(decision="skip", buyer_fit="weak")
+    result = sale_snapshot(source, pending=False)
+    tiers = result["outlook"]["tiers"]
+    assert tiers["quick"]["wins"] == 3 and tiers["market"]["trials"] == 0
+    assert result["outlook"]["pick"] == "quick"
+
+
 def test_replay_enriches_old_sales_without_guessing_durations(ledger):
     sync(ledger, sales=rows(sold=NOW, details=None, amount=8))
     assert ledger.feedback() == []

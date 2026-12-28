@@ -505,7 +505,10 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         if not isinstance(item, dict):
             item = {}
         rolls = _offer_rolls(item)
-        observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls})
+        explicit = item.get("explicitMods")
+        lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
+        observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
+                             "explicit_lines": lines})
         comparable_items.setdefault(currency, []).append(rolls)
         if len(cheapest) < CHEAPEST_SHOWN:
             name = " ".join(x for x in (item.get("name"), item.get("typeLine") or item.get("baseType")) if x)

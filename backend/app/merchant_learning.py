@@ -124,11 +124,14 @@ def calibrate(market, signals, records, basis):
     for key in _DEFENCES.values():
         if spec.get("min_" + key.removesuffix("_rating")):
             wanted[key] = parsed["defences"][key]
-    amounts, outcomes = [], []
+    amounts, outcomes, receipts = [], [], []
     for row in records:
         # Never apply today's exchange rate to a historical receipt.
-        if (row["league"] != market["league"] or row["currency"] != signals["unit"]
-                or not _matches(row["profile"], identity, wanted)):
+        if row["league"] != market["league"] or not _matches(row["profile"], identity, wanted):
+            continue
+        if row["outcome"] is not None:
+            receipts.append((row["currency"], row["amount"], row["outcome"]))
+        if row["currency"] != signals["unit"]:
             continue
         if row["sold"]:
             amounts.append(row["amount"])
@@ -139,7 +142,7 @@ def calibrate(market, signals, records, basis):
         updated = evidence(raw, adjusted, rates, item, parsed, spec)
         if updated:
             market, signals = adjusted, updated
-    return market, signals, outcomes, len(amounts)
+    return market, signals, receipts, len(amounts)
 
 
 def merchant_notice(before, result, count, ru):
