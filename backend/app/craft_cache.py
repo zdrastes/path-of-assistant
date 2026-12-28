@@ -29,7 +29,8 @@ def remember(spec, raw, rates):
     now = time.time()
     if (not league or not isinstance(at, (int, float)) or not 0 <= now - at < TTL
             or raw.get("error") or (raw.get("reliability") or {}).get("partial")
-            or spec.get("rarity") not in {"normal", "magic", "rare"}):
+            or spec.get("rarity") not in {"normal", "magic", "rare", "unique"}
+            or (spec["rarity"] == "unique" and not spec.get("item_name"))):
         return
     try:
         # Keep a real empty result too: a newer search with zero offers supersedes old prices.
@@ -97,6 +98,8 @@ def recover(spec, limit):
                 "SELECT query,at,data FROM quotes WHERE league=? AND at>? AND at<=? "
                 "ORDER BY (query=?) DESC, at DESC", (league, now - TTL, now, key)
             ):
+                if query != key and wanted.get("rarity") == "unique":
+                    continue
                 stored = json.loads(query)
                 if query != key and any(stored.get(k) != wanted.get(k) for k in ("rarity", "base_type", "category")):
                     continue

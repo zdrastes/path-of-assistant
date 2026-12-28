@@ -148,3 +148,14 @@ def test_broken_cache_is_not_a_price(monkeypatch, tmp_path):
     limit = dict(error="rate_limited", retry_after_seconds=10, league="Test")
     cache.remember(spec, sample("magic", 4), {})
     assert cache.recover(spec, limit) == limit
+
+
+def test_unique_for_special_craft_requires_same_name_and_corruption(monkeypatch, tmp_path):
+    from app import craft_cache as cache
+    monkeypatch.setattr(trade_price, "STATE_PATH", tmp_path / "state.json")
+    spec = dict(item_name="Unique Greaves", rarity="unique", corrupted=False)
+    limit = dict(error="rate_limited", retry_after_seconds=21, league="Test")
+    cache.remember(spec, sample("rare", 6), {})
+    assert cache.recover(spec, limit)["price"]["median"] == 6
+    assert cache.recover(dict(spec, item_name="Different"), limit) == limit
+    assert cache.recover(dict(spec, corrupted=True), limit) == limit
