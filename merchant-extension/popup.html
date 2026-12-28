@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Продажи PoE 2</title>
+<style>
+body{width:296px;margin:16px;background:#170f0b;color:#e3d3bf;font:14px/1.45 system-ui}
+strong{color:#f4cd83;font-size:16px}input,button{box-sizing:border-box;width:100%;padding:8px;margin-top:8px;background:#241912;color:inherit;border:1px solid #825527;border-radius:5px}
+button{color:#ffdc95;cursor:pointer;background:#472b16;font-weight:bold}small{display:block;color:#cead84;margin-top:10px}
+</style>
+<strong>Продажи у торговца · PoE 2</strong>
+<p id="info"></p>
+<form id="pair">
+Откройте поиск нужной лиги на сайте торговли PoE 2 и войдите в аккаунт. В оверлее откройте «История → Торговец» и скопируйте код.
+<input id="key" type="password" placeholder="Код Path of Assistant" required pattern="(876[5-9]|877[0-5])\.[a-zA-Z0-9_\-]{32}" autocomplete="off">
+<small>Неофициальный доступ к истории и объявлениям через сессию сайта. GGG ограничивает автоматический сбор данных. Есть риск для аккаунта. Данные сделок отправляются только на этот ПК.</small>
+<button>Подключить и включить синхронизацию</button>
+</form>
+<button id="stop" hidden>Остановить и забыть код</button>
+<small>После подключения вкладку можно закрыть. Оставьте браузер и Path of Assistant запущенными. Объявления проверяются раз в 5 минут, продажи — раз в 20 минут. При ограничении запросов будет пауза.</small>
+<script src="popup.js"></script></html>

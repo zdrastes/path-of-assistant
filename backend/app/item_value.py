@@ -27,7 +27,7 @@ _CHECK_SCORE = 2.0
 _SCATTERED_MODS = 3
 _MAX_FITS = 3
 
-_SKIP_TYPES = frozenset({"Flask", "Charm", "Jewel"})
+_SKIP_TYPES = frozenset({"Flask", "Charm"})
 _ATTACKS = ("physical_attack", "elemental_attack")
 _CORE, _MINOR = 1.0, 0.5
 
@@ -175,6 +175,8 @@ def assess_item(item: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
 
     mods = _judged_mods(item)
+    if item.get("type") == "Jewel" and not any(m["tier"] for m in mods):
+        return None
     scores = _build_scores(mods)
     fits = _fits(mods, scores)
     score = max(scores.values())
@@ -199,7 +201,7 @@ def assess_item(item: dict[str, Any] | None) -> dict[str, Any] | None:
         "mods": [
             {
                 "lines": m["lines"], "type": m["type"], "tier": m["tier"], "tiers": m["tiers"], "good": m["good"],
-                "fits": any(b in m["use"] for b in (*fits, "any")),
+                "fits": any(b in m["use"] for b in (*fits, "any")) if fits else bool(m["use"]),
             }
             for m in mods
         ],
@@ -218,7 +220,50 @@ def _loosened(line: str) -> str:
     return re.sub(r"\d+", lambda n: str(math.floor(int(n[0]) * _PRICE_SHARE)) if int(n[0]) >= 10 else n[0], line)
 
 
-def price_spec(item: dict[str, Any], parsed: dict[str, Any]) -> dict[str, Any] | None:
+_DEFENCES = {"armour": "min_armour", "evasion_rating": "min_evasion", "energy_shield": "min_energy_shield"}
+_LOCAL_DEFENCE = re.compile(r"^\+?\d+%? (?:to|increased) (?:armour|evasion rating|(?:maximum )?energy shield)$", re.I)
+_ROLL_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _distinct_stats(lines: list[str]) -> list[str]:
+    # A hybrid and a plain affix can both give spell damage. They are not independent filters.
+    found = {}
+    for line in lines:
+        shape = _ROLL_NUMBER.sub("#", line.lower())
+        if shape not in found:
+            found[shape] = line
+        elif len(_ROLL_NUMBER.findall(line)) == 1:
+            found[shape] = max((found[shape], line), key=lambda s: float(_ROLL_NUMBER.search(s)[0]))
+    return list(found.values())
+
+
+def _ordinary_gear_filters(kind: str, parsed: dict, mods: list[dict]) -> dict:
+    """If there are too few top rolls, compare actual useful properties regardless of tier."""
+    defence = {}
+    if kind in ("gear", "boots"):
+        values = parsed.get("defences") or {}
+        stat = max(_DEFENCES, key=lambda key: values.get(key) or 0)
+        minimum = math.floor((values.get(stat) or 0) * _PRICE_SHARE)
+        if minimum > 0:
+            defence[_DEFENCES[stat]] = minimum
+    weighted = []
+    for mod in mods:
+        if not mod["tier"]:
+            continue
+        for line in mod["lines"]:
+            if not _ROLL_NUMBER.search(line) or (defence and _LOCAL_DEFENCE.fullmatch(line)):
+                continue
+            use, _ = _line_use(line, kind)
+            weight = use.get("spell", 0) if kind == "caster" else max(use.values(), default=0)
+            if weight:
+                weighted.append((weight, line))
+    lines = _distinct_stats([s for _, s in sorted(weighted, key=lambda pair: -pair[0])])
+    if len(lines) + len(defence) < 2:
+        return {}
+    return {**defence, "stats": [_loosened(s) for s in lines[:_MAX_PRICE_MODS - len(defence)]]}
+
+
+def price_spec(item: dict[str, Any], parsed: dict[str, Any], value: dict | None = None) -> dict[str, Any] | None:
     """A trade search for items like this one: the mods that suit its best build, or an attack weapon's DPS.
 
     ``parsed`` is the item parser's result for the same (English) text.
@@ -238,12 +283,29 @@ def price_spec(item: dict[str, Any], parsed: dict[str, Any]) -> dict[str, Any] |
                 return {**spec, name: math.floor(float(dps[key]) * _PRICE_SHARE)}
         if total:
             return {**spec, "min_dps": math.floor(total * _PRICE_SHARE)}
-    value = assess_item(item)
+    if value is None:
+        value = assess_item(item)
     if not value:
         return None
-    mods = _judged_mods(item)
+    if item.get("type") == "Jewel":
+        # A magic jewel's clipboard name contains its affixes. PoB has the base on its own.
+        base = item.get("name") if str(parsed.get("rarity")).lower() == "magic" else parsed.get("base_type")
+        lines = _distinct_stats([s for m in value["mods"] if m["tier"] for s in m["lines"]])
+        if not base or not lines:
+            return None
+        return {**spec, "base_type": base, "stats": [_loosened(s) for s in lines[:_MAX_PRICE_MODS]]}
     builds = (*value["fits"], "any")
-    wanted = [(max(m["use"].get(b, 0.0) for b in builds), m) for m in mods if m["share"]]
+    kind = _kind(item)
+    wanted = []
+    for mod in value["mods"]:
+        if not mod["good"] and mod["tier"] is not None:
+            continue
+        use, _ = _mod_use(mod["lines"], kind)
+        wanted.append((max(use.get(b, 0.0) for b in builds), mod))
     wanted = sorted((w for w in wanted if w[0]), key=lambda w: -w[0])[:_MAX_PRICE_MODS]
-    stats = [_loosened(line) for _, m in wanted for line in m["lines"]]
+    stats = [_loosened(line) for line in _distinct_stats([s for _, m in wanted for s in m["lines"]])]
+    if len(stats) < 2:
+        fallback = _ordinary_gear_filters(kind, parsed, value["mods"])
+        if fallback:
+            return {**spec, **fallback}
     return {**spec, "stats": stats} if stats else None

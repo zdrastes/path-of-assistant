@@ -6,6 +6,7 @@ import { useI18n, useLocalizedGameTexts } from "@/lib/i18n";
 import { type MessageKey, statLabel } from "@/lib/translate";
 import { RuneSocketPip } from "./ItemHoverCard";
 import ItemValueSection from "./ItemValueSection";
+import ItemSaleSection from "./ItemSaleSection";
 
 interface ComparisonCardProps {
   comparison: OverlayComparisonResult;
@@ -19,6 +20,8 @@ interface ComparisonCardProps {
   onClear?: () => void;
   onEquip: () => void;
   onAskAI: () => void;
+  onAppraise?: () => void;
+  appraising?: boolean;
   askAIDisabled?: boolean;
 }
 
@@ -74,6 +77,8 @@ export default function ComparisonCard({
   onClear,
   onEquip,
   onAskAI,
+  onAppraise,
+  appraising,
   askAIDisabled = false,
 }: ComparisonCardProps) {
   const { lang, t, ts } = useI18n();
@@ -120,10 +125,20 @@ export default function ComparisonCard({
     Boolean(comparison.matched_slot) &&
     character?.slot === comparison.matched_slot;
 
+  const compact = itemOnly && !!comparison.sale && comparison.available_slots.length <= 1;
+  const clearButton = onClear && (
+    <button
+      type="button" onClick={onClear} title={t("cmp.clear_tip")} aria-label={t("common.clear")}
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-[#3a2224] bg-[#140a0b] px-1.5 py-0.5 text-[10.5px] text-[#b49f99] transition hover:border-rose-500/50 hover:text-rose-200"
+    >
+      <Trash2 className="h-3 w-3" />
+      {!compact && t("common.clear")}
+    </button>
+  );
   return (
-    <div className="space-y-2.5">
+    <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
       {/* Verdict + Slot Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={compact ? "hidden" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className={itemOnly ? "hidden" : "flex items-center gap-2"}>
           <span
             className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold tracking-wider ${vStyle.cls}`}
@@ -149,22 +164,12 @@ export default function ComparisonCard({
                 {ts(s.label)}
               </button>
             ))}
-          {onClear && (
-<button
-            type="button"
-            onClick={onClear}
-            title={t("cmp.clear_tip")}
-            className="inline-flex items-center gap-1 rounded border border-[#3a2224] bg-[#140a0b] px-1.5 py-0.5 text-[10.5px] text-[#b49f99] transition hover:border-rose-500/50 hover:text-rose-200"
-          >
-            <Trash2 className="h-3 w-3" />
-            {t("common.clear")}
-          </button>
-)}
+          {!compact && clearButton}
         </div>
       </div>
 
       {/* Item Header */}
-      <div className="rounded-lg border border-[#3d2324] bg-[#110809] p-3">
+      <div className={`rounded-lg border border-[#3d2324] bg-[#110809] ${compact ? "px-3 py-1.5" : "p-3"}`}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div
@@ -181,10 +186,11 @@ export default function ComparisonCard({
                 </div>
               )}
           </div>
-          <div className="shrink-0 text-right font-mono text-[10.5px] text-[#8a7671]">
+          <div className="ml-auto min-w-0 truncate text-right font-mono text-[10.5px] text-[#a69590]">
             {locName(candidate.item_class || "")}
             {comparison.candidate.item_level ? ` · iLvl ${comparison.candidate.item_level}` : ""}
           </div>
+          {compact && clearButton}
         </div>
 
         {candSockets > 0 && (
@@ -232,6 +238,10 @@ export default function ComparisonCard({
           </div>
         )}
       </div>
+
+      {onAppraise && (
+        <ItemSaleSection sale={comparison.sale} value={comparison.item_value} locStat={locStat} onAppraise={onAppraise} busy={appraising} />
+      )}
 
       {/* Character DPS from the user's own PoB2 (exact) */}
       {character && character.dps_after !== null && character.dps_before !== null && (
@@ -509,7 +519,9 @@ export default function ComparisonCard({
       )}
 
       {/* Mod tiers and whether another build could use the item */}
-      {comparison.item_value && <ItemValueSection value={comparison.item_value} rawText={rawText} />}
+      {comparison.item_value && (
+        <ItemValueSection value={comparison.item_value} rawText={rawText} hasSale={Boolean(onAppraise && comparison.sale)} />
+      )}
 
       {/* "Equipped": update the session build without a PoB2 re-import */}
       {applied && (

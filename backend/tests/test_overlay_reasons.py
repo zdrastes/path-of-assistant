@@ -335,7 +335,7 @@ def test_clipboard_compare_is_queued_instead_of_posted_on_the_poll_thread(monkey
         return {"ok": True}
 
     monkeypatch.setattr(oa, "_http_post_json", fake_post)
-    controller._clip_compare_queue.put("old item")
-    controller._clip_compare_queue.put("new item")
+    controller._clip_compare_queue.put(("old item", "appraise"))
+    controller._clip_compare_queue.put(("new item", "clipboard"))
     controller._clipboard_compare_loop()
     assert posted == ["new item"]  # only the latest copy is compared

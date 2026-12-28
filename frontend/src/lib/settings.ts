@@ -98,7 +98,7 @@ export async function getCliQuota(cli: string): Promise<CliQuota> {
   return res.json();
 }
 
-export const GITHUB_REPO_URL = "https://github.com/ariftahab/path-of-assistant";
+export const GITHUB_REPO_URL = "https://github.com/zdrastes/path-of-assistant";
 export const SUPPORT_URL = "https://buymeacoffee.com/ariftahab";
 
 export interface UpdateStatus {
@@ -139,8 +139,12 @@ export async function checkForUpdates(force = false): Promise<UpdateStatus> {
   }
 }
 
-export async function runAppUpdate(): Promise<UpdateResult> {
-  const res = await fetch(`${API_BASE}/api/update`, { method: "POST" });
+export async function runAppUpdate(releaseUrl: string): Promise<UpdateResult> {
+  const res = await fetch(`${API_BASE}/api/update`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ release_url: releaseUrl }),
+  });
   if (!res.ok) throw new Error(await readError(res, translate("err.update")));
   return res.json();
 }
@@ -149,90 +153,6 @@ export async function restartApp(): Promise<{ restarting: boolean; target_versio
   const res = await fetch(`${API_BASE}/api/update/restart`, { method: "POST" });
   if (!res.ok) throw new Error(await readError(res, translate("err.restart")));
   return res.json();
-}
-
-const OPEN_TABS_KEY = "poa_open_tabs_v1";
-const TAB_STALE_MS = 60_000;
-const TAB_HEARTBEAT_MS = 20_000;
-
-function readOpenTabs(): Record<string, number> {
-  try {
-    const raw = window.localStorage.getItem(OPEN_TABS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return {};
-    const now = Date.now();
-    const fresh: Record<string, number> = {};
-    for (const [id, ts] of Object.entries(parsed)) {
-      if (typeof ts === "number" && now - ts < TAB_STALE_MS) {
-        fresh[id] = ts;
-      }
-    }
-    return fresh;
-  } catch {
-    return {};
-  }
-}
-
-function writeOpenTabs(tabs: Record<string, number>): void {
-  try {
-    window.localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(tabs));
-  } catch {
-    // Ignore storage errors (private mode / quota)
-  }
-}
-
-export function notifyUpdateOnClose(): void {
-  const url = `${API_BASE}/api/update/on-close`;
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      if (navigator.sendBeacon(url)) return;
-    }
-    void fetch(url, { method: "POST", keepalive: true });
-  } catch {
-    // Best-effort during page unload
-  }
-}
-
-export function registerAutoUpdateOnClose(): () => void {
-  if (typeof window === "undefined") return () => {};
-  const tabId =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-
-  const touch = () => {
-    const tabs = readOpenTabs();
-    tabs[tabId] = Date.now();
-    writeOpenTabs(tabs);
-  };
-
-  touch();
-  const heartbeat = window.setInterval(touch, TAB_HEARTBEAT_MS);
-
-  let notified = false;
-  const handleClose = () => {
-    if (notified) return;
-    notified = true;
-    const tabs = readOpenTabs();
-    delete tabs[tabId];
-    writeOpenTabs(tabs);
-    if (Object.keys(tabs).length === 0) {
-      notifyUpdateOnClose();
-    }
-  };
-
-  window.addEventListener("pagehide", handleClose);
-  window.addEventListener("beforeunload", handleClose);
-
-  return () => {
-    window.clearInterval(heartbeat);
-    window.removeEventListener("pagehide", handleClose);
-    window.removeEventListener("beforeunload", handleClose);
-    const tabs = readOpenTabs();
-    delete tabs[tabId];
-    writeOpenTabs(tabs);
-  };
 }
 
 export async function waitForServerRestart(

@@ -1,0 +1,214 @@
+"""Local read-only receipt ledger. No game session, credentials or account names."""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.merchant_learning import examples, item_profile
+from app.overlay_state import overlay_hub
+
+ORIGIN = "chrome-extension://ajjkppjacajmcnnldbibbpmopeaikpan"
+PREFIX = "/api/overlay/merchant"
+Text = Annotated[str, Field(max_length=180, pattern=r"^[^\x00-\x1f]*$")]
+Stamp = Annotated[int, Field(gt=1600000000, le=4102444800)]
+
+
+class Details(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    rarity: Literal["magic", "rare", "unique"]
+    corrupted: bool
+    mods: list[Text] = Field(max_length=20)
+    stats: dict[Literal["pdps", "edps", "dps", "ar", "ev", "es"],
+                Annotated[float, Field(gt=0, lt=1e9)]]
+
+
+class Item(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,160}$")
+    name: Text
+    base: Text
+    amount: int = Field(gt=0, le=10**9)
+    currency: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    details: Details | None = None
+
+
+class Listing(Item):
+    indexed: Stamp
+
+
+class Sale(Item):
+    sold: Stamp
+
+
+class Batch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    account: str = Field(pattern="^[a-f0-9]{64}$")
+    league: Text = Field(min_length=1)
+    listings: list[Listing] = Field(max_length=20)
+    sales: list[Sale] = Field(max_length=250)
+    partial: bool = False
+    history: bool = True
+
+
+def digest(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+class MerchantStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+
+    def load(self):
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def write(self, data):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def feedback(self):
+        with self.lock:
+            data = self.load()
+        return examples(data, int(time.time())) if data.get("paired") else []
+
+    def sync(self, key: str, batch: Batch | None, account: str | None = None):
+        with self.lock:
+            data = self.load()
+            if not key or not secrets.compare_digest(data.get("link", ""), digest(key)):
+                raise HTTPException(403)
+            if account is not None and data.get("account", account) != account:
+                raise HTTPException(409)
+            if batch is None:
+                return {"ready": True}
+            if data.get("account", batch.account) != batch.account:
+                raise HTTPException(409)
+            now = int(time.time())
+            if any(s.sold > now+300 for s in batch.sales) or any(r.indexed > now+300 for r in batch.listings):
+                raise HTTPException(422)
+            data["account"] = batch.account
+            offers = data.setdefault("offers", {})
+            sales = data.setdefault("sales", {})
+            # Keep each observed index time separately, including the previous price period.
+            by_item = {}
+            for key, offer in offers.items():
+                by_item.setdefault(key.split(":")[0], []).append((key, offer))
+            added = 0
+            for row in sorted(batch.sales, key=lambda s: s.sold):
+                ref = digest(batch.league + "\n" + row.id)
+                receipt = ref + ":" + str(row.sold)
+                if receipt in sales:
+                    old = sales[receipt]
+                    if not old.get("profile") and row.details:
+                        old["profile"] = item_profile(row)
+                    continue
+                previous = [(k, o) for k, o in by_item.get(ref, []) if o["indexed"] <= row.sold
+                            and o["seen"] <= row.sold + 60 and k in offers]
+                offer = max((o for k, o in previous), key=lambda o: o["indexed"], default=None)
+                start = offer["indexed"] if offer else None
+                if start is not None:
+                    for k, _ in previous:
+                        offers.pop(k)
+                profile = item_profile(row, (offer or {}).get("profile"))
+                sales[receipt] = {**row.model_dump(exclude={"id", "details"}), "league": batch.league,
+                                  "profile": profile,
+                                  "changed": bool(offer and (offer.get("changed") or
+                                                   (offer["amount"], offer["currency"]) != (row.amount, row.currency))),
+                                  "elapsed": row.sold - start if start is not None else None}
+                added += 1
+            for row in batch.listings:
+                ref = digest(batch.league + "\n" + row.id)
+                period = ref + ":" + str(row.indexed)
+                previous = offers.get(period)
+                offers[period] = {
+                    "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
+                    "changed": bool(previous and (previous.get("changed") or
+                                    (previous["amount"], previous["currency"]) != (row.amount, row.currency))),
+                    "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}
+            if batch.history:
+                data.update(synced=now, league=batch.league, history_partial=batch.partial)
+            data["paired"] = True
+            data["partial"] = batch.partial or data.get("history_partial", False)
+            data["sales"] = dict(sorted(sales.items(), key=lambda p: -p[1]["sold"])[:2000])
+            data["offers"] = dict(sorted(offers.items(), key=lambda p: -p[1]["seen"])[:2000])
+            self.write(data)
+            return {"added": added}
+
+
+store = MerchantStore(overlay_hub.sale_history.path.with_name("sale_history.merchant.json"))
+
+
+def merchant_router(same_site):
+    from fastapi import Depends
+    local = [Depends(same_site)]
+    router = APIRouter(prefix=PREFIX)
+
+    @router.get("", dependencies=local)
+    def summary(request: Request):
+        guard_local(request)
+        with store.lock:
+            data = store.load()
+            return {"linked": bool(data.get("link")), "paired": data.get("paired", False),
+                    "synced": data.get("synced"),
+                    "league": data.get("league"), "partial": data.get("partial", False),
+                    "sales": [{k: v for k, v in row.items() if k != "profile"}
+                              for row in data.get("sales", {}).values()]}
+
+    @router.post("/connect", dependencies=local)
+    def connect(request: Request):
+        guard_local(request)
+        port = request.url.port or 8765
+        if not 8765 <= port <= 8775:
+            raise HTTPException(400)
+        key = f"{port}." + secrets.token_urlsafe(24)
+        with store.lock:
+            data = store.load()
+            data["link"] = digest(key)
+            data["paired"] = False
+            store.write(data)
+        return {"key": key}
+
+    @router.delete("", dependencies=local)
+    def disconnect(request: Request, erase: bool = False):
+        guard_local(request)
+        with store.lock:
+            data = {} if erase else store.load()
+            data.pop("link", None)
+            data.pop("paired", None)
+            store.write(data)
+        overlay_hub.publish("sale_history_changed", {})
+        return {"ok": True}
+
+    @router.post("/sync")
+    def sync(request: Request, batch: Batch | None = None):
+        key = request.headers.get("x-poa-link", "")
+        port = key.partition(".")[0]
+        if (request.headers.get("origin") != ORIGIN or len(port) != 4 or not port.isdecimal()
+                or not 8765 <= int(port) <= 8775 or request.headers.get("host") != f"127.0.0.1:{port}"):
+            raise HTTPException(403)
+        result = store.sync(key, batch, request.headers.get("x-poa-account"))
+        if batch is not None:
+            overlay_hub.publish("sale_history_changed", {})
+        return result
+
+    return router
+
+
+def guard_local(request: Request):
+    host = request.headers.get("host", "").lower()
+    if host.split(":")[0] not in ("localhost", "127.0.0.1", "testserver"):
+        raise HTTPException(403)
+    if request.headers.get("origin", "http://" + host) != "http://" + host:
+        raise HTTPException(403)

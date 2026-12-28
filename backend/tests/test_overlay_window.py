@@ -48,6 +48,140 @@ def test_anchor_round_trip(tmp_path: Path):
     assert oa._load_anchor(path) is None
 
 
+def test_alt_e_triggers_a_single_fresh_copy_only_in_poe(monkeypatch):
+    import pytest
+    with pytest.raises(ValueError):
+        oa._validate_hotkey(0x45, oa.MOD_ALT, "Alt+E")
+    active = ("Path of Exile 2", "PathOfExileSteam.exe", 42)
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: active)
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    controller = oa.OverlayController(8765)
+    controller.set_auto_compare(False)
+    sent, reads = [], []
+    monkeypatch.setattr(oa, "_send_item_copy", lambda pid: sent.append(pid) or True)
+    text = "Item Class: Rings\nRarity: Rare\nName\nRuby Ring\n--------\n{ Prefix }\n+78(70-84) to maximum Life"
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: reads.append(True) or text)
+    controller._request_appraisal(42, 1.0)
+    controller._poll_item_copy(10, False, 1.05)
+    assert not reads and sent == [42]
+    controller._poll_item_copy(11, False, 1.10)
+    controller._poll_item_copy(12, False, 1.12)
+    copied, source = controller._clip_compare_queue.get_nowait()
+    assert source == "appraise" and "+78 to maximum Life" in copied and "Prefix" not in copied
+    assert len(reads) == 1 and controller._clip_compare_queue.empty()
+    controller.pause_hotkey(True)
+    controller._request_appraisal(42, 2.0)
+    controller.pause_hotkey(False)
+    controller._request_appraisal(99, 2.1)
+    active = ("Path of Exile 2", "chrome.exe", 42)
+    controller._request_appraisal(42, 2.2)
+    active = ("Path of Exile 2", "", 42)
+    controller._request_appraisal(42, 2.3)
+    assert sent == [42]
+
+
+def test_alt_e_failed_copy_and_focus_switch_do_not_submit_the_previous_item(monkeypatch):
+    active = ("Path of Exile 2", "PathOfExile.exe", 42)
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: active)
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 1)
+    controller = oa.OverlayController(8765)
+    controller.set_auto_compare(False)
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: (_ for _ in ()).throw(AssertionError("stale copy")))
+    monkeypatch.setattr(oa, "_send_item_copy", lambda pid: False)
+    controller._request_appraisal(42, 1)
+    controller._poll_item_copy(2, False, 1.1)
+    monkeypatch.setattr(oa, "_send_item_copy", lambda pid: True)
+    controller._request_appraisal(42, 2)
+    controller._poll_item_copy(3, False, 2.7)
+    controller._request_appraisal(42, 3)
+    active = ("Path of Exile 2", "PathOfExile.exe", 47)
+    controller._poll_item_copy(4, False, 3.1)
+    assert controller._clip_compare_queue.empty()
+
+
+def test_native_alt_e_registers_without_repeat_and_releases_on_exit(monkeypatch):
+    import pytest
+    if not oa.IS_WINDOWS:
+        pytest.skip("Windows message loop")
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    controller = oa.OverlayController(8765)
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: ("Game", "PathOfExileSteam.exe", 42))
+    registrations, released, sent = [], [], []
+
+    class Win:
+        def RegisterHotKey(self, hwnd, shortcut, mods, key):
+            registrations.append((shortcut, mods, key))
+            return True
+
+        def UnregisterHotKey(self, hwnd, shortcut):
+            released.append(shortcut)
+
+        def PeekMessageW(self, msg, *args):
+            msg._obj.wParam = oa.HOTKEY_APPRAISE
+            controller.stop()
+            return True
+
+        def GetAsyncKeyState(self, key):
+            return 0
+
+        def SendInput(self, count, batch, size):
+            assert size == (40 if oa.ctypes.sizeof(oa.ctypes.c_void_p) == 8 else 28)
+            sent.append([(e.type, e.data.key.vk, e.data.key.flags) for e in batch])
+            return count
+
+    monkeypatch.setattr(oa, "_user32", Win())
+    controller._hotkey_loop()
+    assert (oa.HOTKEY_APPRAISE, oa.MOD_NOREPEAT | oa.MOD_ALT, oa.VK_E) in registrations
+    assert oa.HOTKEY_APPRAISE in released
+    assert controller._sale_requests.get_nowait()[0] == 42 and controller._sale_requests.empty()
+    assert not oa._send_item_copy(77)  # process changed after the message arrived
+    assert oa._send_item_copy(42)
+    assert sent == [[(1, 0x11, 0), (1, 0x43, 0), (1, 0x43, 2), (1, 0x11, 2)]]
+
+
+def test_sale_shortcut_needs_a_fresh_in_game_copy_even_with_auto_compare_off(monkeypatch):
+    game = ("Path of Exile 2", "PathOfExileSteam.exe", 42)
+    active = game
+    text = "Item Class: Rings\nRarity: Rare\nName\nRuby Ring\n--------\n{ Prefix }\n+78(70-84) to maximum Life"
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: active)
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    controller = oa.OverlayController(8765)
+    controller.set_auto_compare(False)
+    reads = []
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: reads.append(True) or text)
+    controller._poll_item_copy(10, True, 1.0)
+    assert not reads
+    controller._poll_item_copy(11, False, 1.1)  # keys already released when the copy arrives
+    copied, source = controller._clip_compare_queue.get_nowait()
+    assert source == "appraise" and "+78 to maximum Life" in copied and "Prefix" not in copied
+    controller._poll_item_copy(12, False, 1.2)
+    active = ("Path of Exile 2 Wiki", "chrome.exe", 43)
+    controller._poll_item_copy(13, True, 2.0)
+    active = game
+    controller._poll_item_copy(13, False, 2.1)
+    controller._poll_item_copy(14, False, 2.2)
+    assert len(reads) == 1 and controller._clip_compare_queue.empty()
+
+
+def test_sale_shortcut_never_swallowed_or_inferred_from_plain_ctrl_c(monkeypatch):
+    import pytest
+
+    with pytest.raises(ValueError):
+        oa._validate_hotkey(oa.VK_C, oa.MOD_CONTROL | oa.MOD_ALT, "Ctrl+Alt+C")
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: ("Path of Exile 2", "PathOfExile.exe", 42))
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 1)
+    controller = oa.OverlayController(8765)
+    text = "Item Class: Rings\nRarity: Rare\nName\nRuby Ring\n--------\n+78 to maximum Life"
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: text)
+    controller._poll_item_copy(1, True, 1.0)
+    controller._poll_item_copy(2, False, 2.0)  # missed copy must expire
+    assert controller._clip_compare_queue.get_nowait() == (text, "clipboard")
+    controller._poll_item_copy(3, True, 2.1)  # explicitly appraise the very same item
+    controller._poll_item_copy(4, True, 2.2)  # duplicate write for same key press
+    assert controller._clip_compare_queue.get_nowait() == (text, "appraise")
+    assert controller._clip_compare_queue.empty()
+
+
 def test_hotkey_only_active_in_game_or_overlay():
     own = 4242
     # The game, by program name (title-independent)

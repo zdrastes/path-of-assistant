@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -42,6 +42,7 @@ from app.item_compare import (
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
 from app.item_ratings import rate_equipped_items
+from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
 from app.item_translate import (
     TRANSLATE_TIMEOUT_S,
     is_english_item,
@@ -52,6 +53,8 @@ from app.item_upgrades import find_upgrades
 from app.item_value import assess_item, price_spec
 from app.passive_respec import MAX_POINTS, passive_respec, remember_for_chat
 from app.mobalytics_parser import fetch_and_parse_mobalytics_build
+from app import merchant
+from app.merchant import merchant_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
 from app.pob_engine import pob_engine
@@ -79,16 +82,11 @@ from app.squire import (
     squire_skills_from_build,
     validate_squire_skills,
 )
-from app.tools.trade import build_trade_search_link
-from app.tools.trade_price import price_check, price_check_enabled
-from app.updater import (
-    apply_update,
-    cancel_update_on_close,
-    check_update_status,
-    clear_restart_flag,
-    schedule_update_on_close,
-    trigger_restart,
-)
+from app.sale_market import estimate, rates_for
+from app.sale_demand import UNITS, evidence
+from app.tools.trade import build_trade_search_link, cached_league
+from app.tools.trade_price import compare_rolls, price_check, price_check_enabled
+from app.updater import apply_update, check_update_status, clear_restart_flag, release_tag, trigger_restart
 from app.weighted_trade import slot_trade_link
 
 logging.basicConfig(level=logging.INFO)
@@ -120,7 +118,6 @@ async def lifespan(_app: FastAPI):
             await poll_task
         except asyncio.CancelledError:
             pass
-        cancel_update_on_close()
         pob_engine.shutdown()
         await cache.close()
 
@@ -279,7 +276,7 @@ class OverlayCompareRequest(BaseModel):
     raw_text: str = Field(..., min_length=1, max_length=20000)
     session_id: str | None = None
     slot_override: str | None = None
-    source: Literal["manual", "clipboard", "hotkey"] = "manual"
+    source: Literal["manual", "clipboard", "hotkey", "appraise"] = "manual"
     # A chat without a build: judge the item alone, never against some other session's build
     without_build: bool = False
 
@@ -774,7 +771,6 @@ async def delete_squire_item_endpoint(
 
 @app.get("/api/sessions")
 async def list_sessions_endpoint():
-    cancel_update_on_close()
     return {"sessions": session_store.list_sessions()}
 
 
@@ -1375,17 +1371,140 @@ def _annotate_comparison(
         comparison["character_unavailable"] = reason
 
 
-async def _add_item_value(comparison: dict[str, Any], english_text: str | None) -> None:
+async def _add_item_value(comparison: dict[str, Any], english_text: str | None) -> dict | None:
     """Add ``item_value``: the item's mod tiers and whether it suits some other build."""
     if not english_text:
         return
     try:
-        value = assess_item(await asyncio.to_thread(pob_engine.item_mods, english_text))
+        item = await asyncio.to_thread(pob_engine.item_mods, english_text)
+        value = assess_item(item)
     except Exception:  # noqa: BLE001 - an extra on the card; the comparison itself is done
         logger.warning("Could not judge the item for other builds", exc_info=True)
         return
     if value:
         comparison["item_value"] = {**value, "price_check": price_check_enabled()}
+    return item
+
+
+async def _sale_rates() -> tuple[str, dict]:
+    league = await asyncio.to_thread(cached_league)
+    return league, await rates_for(league)
+
+
+async def _sale_market(item: dict | None, parsed: dict, value: dict | None, preview) -> dict:
+    rates_task = None
+    try:
+        if not price_check_enabled():
+            return {"market": {"error": "price_check_disabled"}}
+        spec = sale_search(item, parsed, value)
+        if not spec:
+            return {"market": {"error": "nothing_to_search"}}
+        rates_task = asyncio.create_task(_sale_rates())
+        market = await price_check(spec)
+    except Exception:
+        if rates_task:
+            rates_task.cancel()
+        return {"market": {"error": "network_error"}}
+    try:
+        comparisons = compare_rolls(market, (item or {}).get("explicits") or [], parsed.get("dps") or {})
+    except (TypeError, ValueError, AttributeError, KeyError):
+        comparisons = []  # An unreadable stat must not hide a valid price.
+    def summary(rates):
+        result = estimate(market, rates)
+        try:
+            signals = evidence(market, result, rates, item, parsed, spec)
+        except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+            signals = None  # Older cached responses must not suppress a valid price.
+        return {"market": result, "comparisons": comparisons, "_signals": signals,
+                "_basis": (market, rates, item, parsed, spec)}
+
+    first = summary({})
+    if not market.get("price") or not market.get("league"):
+        rates_task.cancel()
+        return first
+    try:
+        if not rates_task.done():
+            preview({**first, "rates_pending": True})
+        league, rates = await rates_task
+        if league != market["league"]:
+            preview({**first, "rates_pending": True})
+            rates = await rates_for(market["league"])
+        return {**summary(rates), "rates_pending": False}
+    except Exception:
+        return {**first, "rates_pending": False}
+
+
+async def _sale_advice(item: dict | None, parsed: dict, value: dict | None, craft: dict) -> dict:
+    try:
+        return await ai_advice(item, parsed, value, craft) or {}
+    except Exception:
+        logger.warning("Item advice unavailable", exc_info=True)
+        return {}
+
+
+def _local_sale(item: dict | None, parsed: dict | None, value: dict | None) -> dict:
+    sale = {"decision": local_decision(value), "ai": False, "pending": True}
+    if parsed:
+        sale["craft"] = craft_potential(item, parsed, value)
+    return sale
+
+
+async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item: dict | None,
+                         value: dict | None, initial: dict, candidate: dict, started: float) -> None:
+    """Run trade and CLI concurrently, publishing each result as soon as it arrives."""
+    sale = {**initial, "decision": local_decision(value)}
+    def preview(part: dict) -> None:
+        sale.update(part)
+        overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
+
+    try:
+        if not parsed:
+            translated = await _translate_for_chat(raw)
+            if not (translated or {}).get("ok"):
+                sale["market"] = {"error": "translation_failed"}
+                return
+            text = translated["text"]
+            item = await asyncio.to_thread(pob_engine.item_mods, text)
+            value = assess_item(item)
+            parsed = parse_single_item(text)
+            sale = _local_sale(item, parsed, value)
+            translated_value = {**value, "price_check": price_check_enabled()} if value else None
+            overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True), translated_value)
+        if overlay_hub.latest_comparison_meta.get("comparison_id") != comparison_id:
+            return
+        async def feedback(read):
+            try:
+                return await asyncio.to_thread(read)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                return []
+
+        async with asyncio.TaskGroup() as group:
+            market = group.create_task(_sale_market(item, parsed, value, preview))
+            advice = group.create_task(_sale_advice(item, parsed, value, sale["craft"]))
+            history = group.create_task(feedback(overlay_hub.sale_history.read))
+            receipts = group.create_task(feedback(merchant.store.feedback))
+            for index, result in enumerate(asyncio.as_completed((market, advice))):
+                sale.update(await result)
+                if history.done():
+                    sale["_history"] = history.result()
+                if receipts.done():
+                    sale["_merchant"] = receipts.result()
+                if index == 0:
+                    overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
+        sale["_history"] = history.result()
+        sale["_merchant"] = receipts.result()
+    except Exception:
+        sale.setdefault("market", {"error": "nothing_to_search"})
+        logger.warning("Item appraisal incomplete", exc_info=True)
+    finally:
+        sale = sale_snapshot(sale, pending=False)
+        overlay_hub.update_sale(comparison_id, sale)
+        if "market" in sale or sale.get("ai"):
+            try:
+                await asyncio.to_thread(overlay_hub.sale_history.append, started, candidate, value, sale)
+                overlay_hub.publish("sale_history_changed", {})
+            except (OSError, ValueError, TypeError):
+                logger.warning("Could not save sale history")
 
 
 def _english_item_text(raw_text: str) -> str | None:
@@ -1632,7 +1751,8 @@ async def _compare_item(
 
     _annotate_comparison(comparison, reason, translation)
     known_english = translated["text"] if (translated or {}).get("ok") else None
-    await _add_item_value(comparison, pob_text or known_english or _english_item_text(req.raw_text))
+    english_text = pob_text or known_english or _english_item_text(req.raw_text)
+    item = await _add_item_value(comparison, english_text)
     # Which session's build this was compared against: "Equipped" goes into that same build
     comparison["session_id"] = active_session["id"] if active_session else None
     if pending and not publish:
@@ -1646,6 +1766,9 @@ async def _compare_item(
         comparison["character_pending_timeout_s"] = int(TRANSLATION_PENDING_TIMEOUT_S)
 
     if publish:
+        if req.source == "appraise":
+            parsed = parse_single_item(english_text) if english_text else None
+            comparison["sale"] = sale_snapshot(_local_sale(item, parsed, comparison.get("item_value")), pending=True)
         overlay_hub.record_comparison(
             req.raw_text,
             comparison,
@@ -1657,6 +1780,14 @@ async def _compare_item(
                 "slot_fixed": bool(req.slot_override) and comparison.get("matched_slot") == req.slot_override,
             },
         )
+        if req.source == "appraise":
+            task = asyncio.create_task(_appraise_sale(
+                req.raw_text, overlay_hub.latest_comparison_meta["comparison_id"],
+                parsed, item, comparison.get("item_value"), comparison["sale"], comparison["candidate"],
+                overlay_hub.latest_comparison_meta["compared_at"],
+            ))
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
     if pending:
         task = asyncio.create_task(
             _overlay_translated_character_dps(
@@ -2106,6 +2237,48 @@ def _same_site_request(request: Request) -> None:
     raise HTTPException(status_code=403, detail="Cross-origin request refused.")
 
 
+app.include_router(merchant_router(_same_site_request))
+
+
+@app.get("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])
+async def sale_history_endpoint():
+    return {"entries": await asyncio.to_thread(overlay_hub.sale_history.read)}
+
+
+class SaleOutcomeRequest(BaseModel):
+    at: float = Field(gt=0, allow_inf_nan=False)
+    status: Literal["sold", "unsold", "removed", "reset"]
+    hours: float | None = Field(default=None, ge=0, le=87600, allow_inf_nan=False)
+    amount: int | None = Field(default=None, gt=0, le=1000000000, strict=True)
+    currency: str | None = None
+
+    @model_validator(mode="after")
+    def validate_sale(self):
+        if self.status in ("sold", "unsold") and (
+            self.hours is None or self.amount is None or self.currency not in UNITS
+        ):
+            raise ValueError("Provide the actual price, currency and time listed.")
+        return self
+
+
+@app.put("/api/overlay/sale-history/outcome", dependencies=[Depends(_same_site_request)])
+async def record_sale_outcome(req: SaleOutcomeRequest):
+    outcome = req.model_dump(exclude={"at"}, exclude_none=True)
+    if req.status in ("removed", "reset"):
+        outcome = {"status": req.status}
+    if not await asyncio.to_thread(overlay_hub.sale_history.record, req.at, outcome):
+        raise HTTPException(404, "Appraisal no longer in history.")
+    overlay_hub.publish("sale_history_changed", {})
+    return {"saved": True}
+
+
+@app.delete("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])
+async def clear_sale_history_endpoint():
+    await asyncio.to_thread(overlay_hub.sale_history.clear)
+    overlay_hub.publish("sale_history_changed", {})
+    return {"cleared": True}
+
+
 @app.post("/api/overlay/clear-comparison", dependencies=[Depends(_same_site_request)])
 async def overlay_clear_comparison_endpoint():
     overlay_hub.clear_comparison()
@@ -2277,14 +2450,14 @@ async def overlay_events_endpoint():
 
 @app.get("/api/update/status")
 async def update_status_endpoint(force: bool = False):
-    cancel_update_on_close()
     return await check_update_status(app.version, force=force)
 
 
 @app.post("/api/update", dependencies=[Depends(_same_site_request)])
-async def apply_update_endpoint():
-    cancel_update_on_close()
-    result = await apply_update(app.version)
+async def apply_update_endpoint(release_url: str = Body(embed=True, max_length=250)):
+    if not release_tag(release_url):
+        raise HTTPException(status_code=409, detail="Select a release from zdrastes/path-of-assistant.")
+    result = await apply_update(app.version, expected_release=release_url)
     if result["status"] == "busy":
         raise HTTPException(status_code=409, detail=result["message"])
     return result
@@ -2292,7 +2465,6 @@ async def apply_update_endpoint():
 
 @app.post("/api/update/restart", dependencies=[Depends(_same_site_request)])
 async def restart_after_update_endpoint():
-    cancel_update_on_close()
     result = trigger_restart()
     status = result["status"]
     if status != "restarting":
@@ -2303,8 +2475,8 @@ async def restart_after_update_endpoint():
 
 @app.post("/api/update/on-close", dependencies=[Depends(_same_site_request)])
 async def update_on_close_endpoint():
-    scheduled = schedule_update_on_close(app.version)
-    return {"scheduled": scheduled}
+    # Tabs with the previous UI can still send a beacon when they close.
+    return {"scheduled": False}
 
 
 # Serve static exported Next.js frontend when running as a single-server desktop app

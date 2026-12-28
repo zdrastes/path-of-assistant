@@ -1,6 +1,5 @@
 """Tests for the update checker and safe updater."""
 
-import asyncio
 import io
 import stat
 import subprocess
@@ -13,7 +12,7 @@ from app import main as main_mod
 from app import updater
 
 
-def _build_zip(files: dict[str, bytes], top: str = "ariftahab-path-of-assistant-abc123") -> bytes:
+def _build_zip(files: dict[str, bytes], top: str = "zdrastes-path-of-assistant-abc123") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for rel, content in files.items():
@@ -43,15 +42,18 @@ def test_is_protected_path():
     assert updater.is_protected_path("frontend/src/app/page.tsx") is False
 
 
-def test_allowed_https_url():
-    assert updater._is_allowed_https_url("https://api.github.com/repos/a/b/zipball/v1.5.2") is False
-    assert updater._is_allowed_https_url("https://codeload.github.com/a/b/zip/refs/tags/v1.5.2") is True
-    assert updater._is_allowed_https_url("https://github.com/a/b/archive/refs/tags/v1.5.2.zip") is True
-    assert updater._is_allowed_https_url("https://github.com/a/b/releases/download/v1.8.0/PathOfAssistant-win.zip") is True
-    assert updater._is_allowed_https_url("https://release-assets.githubusercontent.com/github-production-release-asset/1/2") is True
-    assert updater._is_allowed_https_url("https://objects.githubusercontent.com/github-production-release-asset/1/2") is True
-    assert updater._is_allowed_https_url("http://github.com/a/b.zip") is False
-    assert updater._is_allowed_https_url("https://evil.example/payload.zip") is False
+def test_downloads_stay_in_the_fork_and_allow_github_asset_delivery():
+    tag = "v1.5.2"
+    assert updater._is_allowed_https_url("https://codeload.github.com/zdrastes/path-of-assistant/zip/refs/tags/v1.5.2", tag)
+    assert updater._is_allowed_https_url("https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.5.2.zip", tag)
+    assert updater._is_allowed_https_url("https://github.com/zdrastes/path-of-assistant/releases/download/v1.5.2/PathOfAssistant-win.zip", tag)
+    for url in ("https://codeload.github.com/a/b/zip/refs/tags/v1.5.2",
+                "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.5.2.zip",
+                "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v9.0.0.zip",
+                "http://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.5.2.zip",
+                "https://evil.example/payload.zip"):
+        assert not updater._is_allowed_https_url(url, tag)
+    assert updater._is_allowed_https_url("https://release-assets.githubusercontent.com/github-production-release-asset/1/2", tag)
 
 
 def test_safe_extract_and_apply_zip_preserves_protected_files(tmp_path):
@@ -137,8 +139,8 @@ def _git(cwd, *args):
 
 
 @pytest.fixture
-def git_copy(tmp_path):
-    """A clone that is one commit behind its origin."""
+def git_copy(tmp_path, monkeypatch):
+    """A clone behind a release, with another unreleased commit on main."""
     origin, copy = tmp_path / "origin", tmp_path / "copy"
     origin.mkdir()
     _git(origin, "init", "-b", "main")
@@ -146,26 +148,57 @@ def git_copy(tmp_path):
     _git(origin, "add", ".")
     _git(origin, "commit", "-m", "one")
     _git(tmp_path, "clone", str(origin), str(copy))
+    (origin / "backend/app").mkdir(parents=True)
+    (origin / "backend/app/main.py").write_text('version="1.5.2"\n', encoding="utf-8")
+    _git(origin, "add", "backend/app/main.py")
     (origin / "a.txt").write_text("2", encoding="utf-8")
     _git(origin, "commit", "-am", "two")
+    _git(origin, "tag", "v1.5.2")
+    (origin / "a.txt").write_text("3", encoding="utf-8")
+    _git(origin, "commit", "-am", "unreleased")
+    monkeypatch.setattr(updater, "GITHUB_REPO_URL", str(origin))
     return copy
 
 
-def test_git_update_pulls_main_and_ignores_untracked_files(git_copy):
+def test_git_update_pulls_only_the_selected_tag_and_ignores_untracked_files(git_copy):
     (git_copy / "mine.txt").write_text("x", encoding="utf-8")
-    assert updater._apply_git_update(git_copy) == {"a.txt"}
+    assert updater._apply_git_update(git_copy, "v1.5.2") == {"a.txt", "backend/app/main.py"}
     assert (git_copy / "a.txt").read_text(encoding="utf-8") == "2"
     with pytest.raises(RuntimeError, match="nothing new"):
-        updater._apply_git_update(git_copy)
+        updater._apply_git_update(git_copy, "v1.5.2")
 
 
 def test_git_update_refuses_local_changes_and_other_branches(git_copy):
     (git_copy / "a.txt").write_text("edited", encoding="utf-8")
     with pytest.raises(RuntimeError, match="Local git changes"):
-        updater._apply_git_update(git_copy)
+        updater._apply_git_update(git_copy, "v1.5.2")
     _git(git_copy, "checkout", "-b", "feature")
     with pytest.raises(RuntimeError, match="'feature'"):
-        updater._apply_git_update(git_copy)
+        updater._apply_git_update(git_copy, "v1.5.2")
+
+
+@pytest.mark.parametrize("problem", ["version", "protected"])
+def test_git_release_must_be_verified_before_fast_forward(git_copy, problem):
+    origin = git_copy.parent / "origin"
+    if problem == "protected":
+        (origin / "backend/data").mkdir()
+        (origin / "backend/data/app_settings.json").write_text("{}", encoding="utf-8")
+        (origin / "backend/app/main.py").write_text('version="1.6.0"\n', encoding="utf-8")
+        _git(origin, "add", "backend")
+        _git(origin, "commit", "-m", "protected")
+    _git(origin, "tag", "v1.6.0")
+    head = (git_copy / ".git/refs/heads/main").read_bytes()
+    with pytest.raises(RuntimeError, match=problem):
+        updater._apply_git_update(git_copy, "v1.6.0")
+    assert (git_copy / ".git/refs/heads/main").read_bytes() == head
+    assert (git_copy / "a.txt").read_text(encoding="utf-8") == "1"
+    assert not (git_copy / "backend").exists()
+
+
+def test_git_update_refuses_unrelated_remote(git_copy):
+    _git(git_copy, "remote", "set-url", "origin", "https://github.com/ariftahab/path-of-assistant.git")
+    with pytest.raises(RuntimeError, match="origin"):
+        updater._apply_git_update(git_copy, "v1.5.2")
 
 
 def test_post_update_installs_new_npm_packages_before_building(tmp_path, monkeypatch):
@@ -272,84 +305,72 @@ def test_restart_route_maps_status_codes(monkeypatch):
     assert res.status_code == 200 and res.json() == {"restarting": True, "target_version": "1.8.2"}
 
 
-def test_update_on_close_route_schedules(monkeypatch):
+def test_manual_install_must_confirm_the_displayed_fork_release(monkeypatch):
     client = TestClient(main_mod.app)
-    called = []
-    monkeypatch.setattr(main_mod, "schedule_update_on_close", lambda version: called.append(version) or True)
-    res = client.post("/api/update/on-close")
-    assert res.status_code == 200 and res.json() == {"scheduled": True}
-    assert called == [main_mod.app.version]
+    calls = []
+
+    async def apply(version, *, expected_release):
+        calls.append(expected_release)
+        return {"status": "updated"}
+
+    monkeypatch.setattr(main_mod, "apply_update", apply)
+    assert client.post("/api/update").status_code == 422
+    assert client.post("/api/update", json={"release_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.11.1"}).status_code == 409
+    own = "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.11.2"
+    assert client.post("/api/update", json={"release_url": own}).status_code == 200
+    assert calls == [own]
+
+
+def test_old_tabs_cannot_trigger_an_update_on_close():
+    client = TestClient(main_mod.app)
+    assert client.post("/api/update/on-close").json() == {"scheduled": False}
 
 
 @pytest.mark.anyio
-async def test_run_update_on_close_restarts_when_pending(tmp_path, monkeypatch):
-    flag = tmp_path / updater.RESTART_FLAG
-    flag.parent.mkdir(parents=True)
-    flag.write_text("restart", encoding="utf-8")
-    restarted = []
-    monkeypatch.setattr(updater, "can_restart", lambda root=tmp_path: True)
-    monkeypatch.setattr(
-        updater,
-        "trigger_restart",
-        lambda root=tmp_path: restarted.append(root) or {"status": "restarting", "message": "Restarting…", "target_version": "1.9.0"},
-    )
-    res = await updater.run_update_on_close("1.8.6", root=tmp_path)
-    assert res["status"] == "restarting"
-    assert restarted == [tmp_path]
+async def test_manual_install_refuses_if_the_version_changed(tmp_path, monkeypatch):
+    async def latest(version):
+        return {"version": "1.5.3", "html_url": f"{updater.GITHUB_REPO_URL}/releases/tag/v1.5.3"}, None
+
+    monkeypatch.setattr(updater, "_fetch_latest_release", latest)
+    result = await updater.apply_update("1.5.1", root=tmp_path, expected_release=f"{updater.GITHUB_REPO_URL}/releases/tag/v1.5.2")
+    assert result["status"] == "failed" and "changed" in result["message"]
+
+
+def test_zip_wrong_version_leaves_local_files_untouched(tmp_path):
+    payload = _build_zip({"backend/app/main.py": b'version="1.11.1"\n', "frontend/package.json": b"{}"})
+    with pytest.raises(RuntimeError, match="version"):
+        updater._extract_and_apply_zip(payload, tmp_path, expected_version="1.12.0")
+    assert not (tmp_path / "backend").exists()
+
+
+def test_zip_accepts_equivalent_release_versions(tmp_path):
+    payload = _build_zip({"backend/app/main.py": b'version="2.0.0"\n', "frontend/package.json": b"{}"})
+    updater._extract_and_apply_zip(payload, tmp_path, expected_version="2.0")
+    assert updater.version_on_disk(tmp_path) == "2.0.0"
 
 
 @pytest.mark.anyio
-async def test_run_update_on_close_applies_and_restarts_when_available(tmp_path, monkeypatch):
-    async def fake_check(current_version, force=False, root=tmp_path):
-        return {"state": "update_available", "current": current_version, "latest": "1.9.0"}
+async def test_release_check_rejects_another_repository(monkeypatch):
+    requested = []
 
-    applied = []
-    async def fake_apply(current_version, root=tmp_path):
-        applied.append(current_version)
-        return {"status": "updated", "version": "1.9.0", "restart_required": True}
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
 
-    restarted = []
-    monkeypatch.setattr(updater, "check_update_status", fake_check)
-    monkeypatch.setattr(updater, "apply_update", fake_apply)
-    monkeypatch.setattr(updater, "can_restart", lambda root=tmp_path: True)
-    monkeypatch.setattr(
-        updater,
-        "trigger_restart",
-        lambda root=tmp_path: restarted.append(root) or {"status": "restarting", "message": "Restarting…", "target_version": "1.9.0"},
-    )
-    res = await updater.run_update_on_close("1.8.6", root=tmp_path)
-    assert res["status"] == "restarting"
-    assert applied == ["1.8.6"]
-    assert restarted == [tmp_path]
+        async def __aenter__(self):
+            return self
 
+        async def __aexit__(self, *_args):
+            return False
 
-@pytest.mark.anyio
-async def test_run_update_on_close_skips_when_up_to_date(tmp_path, monkeypatch):
-    async def fake_check(current_version, force=False, root=tmp_path):
-        return {"state": "up_to_date", "current": current_version, "latest": current_version}
+        async def head(self, url, **kwargs):
+            requested.append(url)
+            return updater.httpx.Response(302, headers={"location": "/ariftahab/path-of-assistant/releases/tag/v1.11.1"})
 
-    monkeypatch.setattr(updater, "check_update_status", fake_check)
-    res = await updater.run_update_on_close("1.8.6", root=tmp_path)
-    assert res["status"] == "skipped"
-
-
-@pytest.mark.anyio
-async def test_schedule_and_cancel_update_on_close_in_grace_period(tmp_path, monkeypatch):
-    ran = []
-
-    async def fake_run(current_version, root=tmp_path):
-        ran.append(current_version)
-        return {"status": "skipped"}
-
-    monkeypatch.setattr(updater, "run_update_on_close", fake_run)
-    updater.cancel_update_on_close()
-    assert updater.schedule_update_on_close("1.8.6", delay_seconds=1.0, root=tmp_path) is True
-    # Duplicate schedule while pending returns False
-    assert updater.schedule_update_on_close("1.8.6", delay_seconds=1.0, root=tmp_path) is False
-    await asyncio.sleep(0.05)
-    assert updater.cancel_update_on_close() is True
-    await asyncio.sleep(0.05)
-    assert ran == []
+    monkeypatch.setattr(updater.httpx, "AsyncClient", FakeClient)
+    release, error = await updater._fetch_latest_release("1.10.3")
+    assert release is None and error
+    assert requested == ["https://github.com/zdrastes/path-of-assistant/releases/latest"]
 
 
 @pytest.mark.anyio
@@ -368,13 +389,14 @@ async def test_apply_update_zip_end_to_end(tmp_path, monkeypatch):
             {
                 "tag_name": "v1.5.2",
                 "version": "1.5.2",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.5.2",
-                "zipball_url": "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.5.2.zip",
+                "html_url": "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.5.2",
+                "zipball_url": "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.5.2.zip",
             },
             None,
         )
 
-    async def fake_download(_url, _current):
+    async def fake_download(_url, _current, tag):
+        assert tag == "v1.5.2"
         return payload
 
     monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
@@ -396,38 +418,21 @@ async def test_apply_update_zip_end_to_end(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("tagged", "expected"),
-    [(True, {"backend/app/main.py"}), (False, {"backend/requirements.txt", "frontend/package-lock.json"})],
-)
-async def test_files_updated_outside_the_app_only_need_a_restart(tmp_path, monkeypatch, tagged, expected):
+@pytest.mark.parametrize("disk_version", ["1.5.2", "1.5.3"])
+async def test_files_changed_outside_app_require_restart_without_update_steps(tmp_path, monkeypatch, disk_version):
     main_py = tmp_path / "backend" / "app" / "main.py"
     main_py.parent.mkdir(parents=True)
-    main_py.write_text('version="1.5.1"', encoding="utf-8")
-    _git(tmp_path, "init", "-b", "main")
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-m", "one")
-    if tagged:
-        _git(tmp_path, "tag", "v1.5.1")
-    main_py.write_text('version="1.5.2"', encoding="utf-8")
-    _git(tmp_path, "commit", "-am", "two")
+    main_py.write_text(f'version="{disk_version}"', encoding="utf-8")
 
     async def fake_fetch(_current):
-        return {"version": "1.5.2", "html_url": "https://github.com/x", "zipball_url": ""}, None
+        return {"version": "1.5.2", "html_url": f"{updater.GITHUB_REPO_URL}/releases/tag/v1.5.2"}, None
 
-    steps = []
-    real_steps = updater._post_update_steps
     monkeypatch.setattr(updater, "_fetch_latest_release", fake_fetch)
-    monkeypatch.setattr(updater, "_apply_git_update", lambda _root: pytest.fail("there is nothing to pull"))
-    monkeypatch.setattr(
-        updater, "_post_update_steps", lambda root, changed: steps.append(changed) or real_steps(root, {"a.txt"})
-    )
-
+    monkeypatch.setattr(updater, "_post_update_steps", lambda *args: pytest.fail("unverified local files"))
     result = await updater.apply_update("1.5.1", root=tmp_path)
-    assert result["status"] == "updated" and result["version"] == "1.5.2"
-    assert result["restart_required"] is True and updater.RESTART_MESSAGE in result["message"]
-    assert steps == [expected]
-    assert updater.restart_pending(tmp_path)  # the launcher stops the old server on the next start
+    assert result["status"] == "failed" and "restart" in result["message"].lower()
+    assert not updater.restart_pending(tmp_path)
+
 
 
 @pytest.mark.anyio
@@ -450,23 +455,24 @@ async def test_apply_update_prefers_release_asset_with_prebuilt_frontend(tmp_pat
         top="PathOfAssistant",
     )
 
-    asset_url = "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
+    asset_url = "https://github.com/zdrastes/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
 
     async def fake_fetch(_current):
         return (
             {
                 "tag_name": "v1.8.0",
                 "version": "1.8.0",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0",
+                "html_url": "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.8.0",
                 "asset_url": asset_url,
-                "zipball_url": "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip",
+                "zipball_url": "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.8.0.zip",
             },
             None,
         )
 
     downloaded: list[str] = []
 
-    async def fake_download(url, _current):
+    async def fake_download(url, _current, tag):
+        assert tag == "v1.8.0"
         downloaded.append(url)
         return payload
 
@@ -503,15 +509,15 @@ async def test_apply_update_falls_back_to_tag_archive_when_asset_returns_404(tmp
             "frontend/package.json": b'{"name": "fe"}',
         }
     )
-    asset_url = "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-    zipball_url = "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip"
+    asset_url = "https://github.com/zdrastes/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
+    zipball_url = "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.8.0.zip"
 
     async def fake_fetch(_current):
         return (
             {
                 "tag_name": "v1.8.0",
                 "version": "1.8.0",
-                "html_url": "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0",
+                "html_url": "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.8.0",
                 "asset_url": asset_url,
                 "zipball_url": zipball_url,
             },
@@ -520,7 +526,8 @@ async def test_apply_update_falls_back_to_tag_archive_when_asset_returns_404(tmp
 
     attempted: list[str] = []
 
-    async def fake_download(url, _current):
+    async def fake_download(url, _current, tag):
+        assert tag == "v1.8.0"
         attempted.append(url)
         if url == asset_url:
             raise updater._DownloadNotFoundError("Download failed (HTTP 404).")
@@ -558,19 +565,19 @@ async def test_fetch_latest_release_uses_web_redirect_without_github_api(monkeyp
 
         async def head(self, url, **_kw):
             requested.append(("HEAD", url))
-            return FakeResp(302, location="https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0")
+            return FakeResp(302, location="https://github.com/zdrastes/path-of-assistant/releases/tag/v1.8.0")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", FakeClient)
     release, err = await updater._fetch_latest_release("1.7.6")
     assert err is None
     assert release is not None
-    assert requested == [("HEAD", "https://github.com/ariftahab/path-of-assistant/releases/latest")]
+    assert requested == [("HEAD", "https://github.com/zdrastes/path-of-assistant/releases/latest")]
     assert all("api.github.com" not in u for _, u in requested)
     assert release["tag_name"] == "v1.8.0"
     assert release["version"] == "1.8.0"
-    assert release["html_url"] == "https://github.com/ariftahab/path-of-assistant/releases/tag/v1.8.0"
-    assert release["asset_url"] == "https://github.com/ariftahab/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
-    assert release["zipball_url"] == "https://github.com/ariftahab/path-of-assistant/archive/refs/tags/v1.8.0.zip"
+    assert release["html_url"] == "https://github.com/zdrastes/path-of-assistant/releases/tag/v1.8.0"
+    assert release["asset_url"] == "https://github.com/zdrastes/path-of-assistant/releases/download/v1.8.0/PathOfAssistant-win.zip"
+    assert release["zipball_url"] == "https://github.com/zdrastes/path-of-assistant/archive/refs/tags/v1.8.0.zip"
 
 
 @pytest.mark.anyio
@@ -592,7 +599,7 @@ async def test_fetch_latest_release_handles_no_releases_and_405_fallback(monkeyp
             return False
 
         async def head(self, _url, **_kw):
-            return FakeResp(302, location="https://github.com/ariftahab/path-of-assistant/releases")
+            return FakeResp(302, location="https://github.com/zdrastes/path-of-assistant/releases")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", NoReleasesClient)
     release, err = await updater._fetch_latest_release("1.7.6")
@@ -612,7 +619,7 @@ async def test_fetch_latest_release_handles_no_releases_and_405_fallback(monkeyp
             return FakeResp(405)
 
         async def get(self, _url, **_kw):
-            return FakeResp(302, location="/ariftahab/path-of-assistant/releases/tag/v1.9.0")
+            return FakeResp(302, location="/zdrastes/path-of-assistant/releases/tag/v1.9.0")
 
     monkeypatch.setattr(updater.httpx, "AsyncClient", Head405Client)
     release, err = await updater._fetch_latest_release("1.7.6")

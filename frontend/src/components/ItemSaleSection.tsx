@@ -1,0 +1,201 @@
+"use client";
+
+import { Coins, ExternalLink, Hammer, Loader2, RefreshCw } from "lucide-react";
+import { ItemSale, OverlayItemValue, openTradeLink } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import { ModList } from "./ItemValueSection";
+
+interface Props {
+  sale?: ItemSale;
+  value?: OverlayItemValue;
+  locStat: (line: string) => string;
+  onAppraise?: () => void;
+  busy?: boolean;
+}
+
+export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy }: Props) {
+  const { t, ts, lang } = useI18n();
+  if (!sale) {
+    return (
+      <button
+        type="button" onClick={onAppraise} disabled={busy}
+        className="flex w-full items-center gap-2 rounded-md border border-[#67472c] bg-[#21140f] px-3 py-2 text-xs font-semibold text-[#f3cf88] hover:border-[#dfba78] disabled:opacity-50"
+      >
+        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Coins className="h-4 w-4" />}
+        {t("sale.title")}
+        <kbd className="ml-auto font-mono text-[10px] text-[#c7a77b]">Alt+E</kbd>
+      </button>
+    );
+  }
+
+  const market = sale.market;
+  const quote = market?.quick_sale;
+  const price = market?.price;
+  const plans = market?.plans;
+  const liquidity = market?.liquidity;
+  const quick = plans?.quick;
+  const single = plans?.market && !quick && !plans.patient;
+  const craft = sale.craft;
+  const amount = (n: number, currency: string) => `${n.toLocaleString(lang)} ${currency}`;
+  const outlook = sale.outlook;
+  const focus = outlook?.pick ?? "market";
+  const target = plans?.[focus];
+  const info = outlook?.tiers[focus];
+  const fallback = outlook?.after && plans?.[outlook.after];
+  const unpricedList = sale.decision === "list" && !target;
+  const decision = unpricedList ? "check" : sale.decision;
+  const tone = { list: "text-emerald-300", skip: "text-rose-300", check: "text-amber-200" }[decision];
+  const headline = target && decision !== "skip"
+    ? t(decision === "list" ? "sale.list_at" : "sale.reference", { price: amount(target.amount, target.currency) })
+    : t(decision === "check" && !sale.pending ? "sale.unpriced" : `sale.${decision}`);
+  const unavailable = () => {
+    if (market?.error === "price_check_disabled") return t("sale.off");
+    if (market?.error === "nothing_to_search" || market?.error === "translation_failed") return t("sale.no_match");
+    if (market?.error) return market.message ? ts(market.message) : t("value.price_failed");
+    if (!price) return t("value.price_none");
+    if (market?.reliability?.partial) return t("sale.partial");
+    if (market?.reliability?.mixed_currency) return t("sale.mixed");
+    if (market?.reliability?.low_confidence) return t("value.price_unsure");
+    return t("sale.spread");
+  };
+  return (
+    <section aria-live="polite" data-sale={decision} className="space-y-1.5 rounded-lg border border-[#73502b] bg-gradient-to-br from-[#25180f] to-[#10090a] px-3 py-2 text-[11.5px] leading-snug text-[#d6c9bf]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-semibold text-[#dfba78]">
+          <Coins className="h-4 w-4" /> {t("sale.title")}
+        </div>
+        {sale.pending || busy ? (
+          <span className="inline-flex items-center gap-1 text-[10.5px] text-[#d8bc91]">
+            <Loader2 className="h-3 w-3 animate-spin" />{t(sale.rates_pending ? "sale.rates_pending" : market ? "sale.ai_pending" : "sale.searching")}
+          </span>
+        ) : onAppraise ? (
+          <button type="button" onClick={onAppraise} title={t("sale.retry")} aria-label={t("sale.retry")} className="rounded p-1 text-[#d8bc91] hover:bg-[#513526]">
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+      <div>
+        <div className="flex items-baseline justify-between gap-2">
+          <strong className={`text-sm ${tone}`}>{headline}</strong>
+          <span className="text-[10px] text-[#bba797]">{sale.ai ? t("sale.ai") : t("sale.local")}</span>
+        </div>
+        {!unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
+      </div>
+      {market && (
+        <div className="space-y-1.5">
+          {outlook && (
+            <div className="text-[11px] font-medium text-[#dfba78]">
+              {t("sale.chance24")}{decision === "skip" && ` · ${t("sale.reference_only")}`}
+            </div>
+          )}
+          {plans?.market ? (
+            <div className="flex divide-x divide-[#624329]/70 overflow-hidden rounded-md border border-[#67472c] bg-[#100a08] text-center">
+              {(["quick", "market", "patient"] as const).map((key) => {
+                const plan = plans[key];
+                if (!plan) return null;
+                const chance = outlook?.tiers[key]?.chance;
+                const active = outlook ? outlook.pick === key : key === "market";
+                return (
+                <div key={key} data-target={key} className={`flex min-w-0 flex-1 flex-col px-1 py-1.5 ${active ? "bg-[#382415]" : ""}`}>
+                  <span className="break-words text-[10.5px] text-[#d9c1a8]">
+                    {single ? t("sale.single") : t(`sale.target_${key}`)}
+                    {plan.discount && <span className="ml-1 text-amber-300">−{plan.discount}%</span>}
+                  </span>
+                  <strong className={`mt-0.5 break-words font-mono text-[13px] leading-4 ${active ? "text-[#ffdb88]" : "text-[#f6e8d8]"}`}>
+                    {amount(plan.amount, plan.currency)}
+                  </strong>
+                  {price && !plan.discount && plan.equivalent != null && (
+                    <span data-equivalent className="mt-0.5 break-words text-[10px] tabular-nums text-[#d9c1a8]">
+                      ≈ {amount(plan.equivalent, price.currency)}
+                    </span>
+                  )}
+                  {chance && (
+                    <span data-chance={chance} className={`mt-auto pt-1 text-[10.5px] font-medium ${{
+                      high: "text-emerald-300", medium: "text-amber-200", low: "text-rose-300", unknown: "text-zinc-400",
+                    }[chance]}`}>{t(`sale.chance_${chance}`)}</span>
+                  )}
+                </div>
+                );
+              })}
+            </div>
+          ) : quote && Number.isSafeInteger(quote.amount) && quote.amount > 0 ? (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span>{t("sale.quick")}</span>
+              <strong className="font-mono text-lg leading-6 text-[#ffe0a2]">{amount(quote.amount, quote.currency)}</strong>
+            </div>
+          ) : <p className="break-words text-amber-200">{unavailable()}</p>}
+          {outlook && info && (
+            <div data-outlook className="space-y-0.5 text-[11px] text-[#cbb5a1]">
+              {outlook.reason !== "normal" && <div className="text-[#efd1a4]">{t(`sale.reason_${outlook.reason}`)}</div>}
+              <div>{t("sale.cheaper", { n: info.cheaper, total: outlook.sample })}
+                {outlook.compared > 0 && ` · ${t("sale.stronger", { n: info.stronger, total: outlook.compared })}`}</div>
+              {outlook.dated > 0 && <div>{t("sale.older", { n: outlook.old, total: outlook.dated })}</div>}
+              {info.trials > 0 && <div>{t("sale.personal", { n: info.wins, total: info.trials })}</div>}
+              {fallback && <div className="text-[#f4d18a]">{t("sale.after24", { price: amount(fallback.amount, fallback.currency) })}</div>}
+            </div>
+          )}
+          {quick?.discount && plans?.market && (
+            <div data-discount className="text-[10.5px] text-[#dfba78]">
+              {t("sale.discount")}{quick.currency !== plans.market.currency && quick.equivalent != null && ` ≈ ${amount(quick.equivalent, plans.market.currency)}`}
+            </div>
+          )}
+          {price && !plans?.market && (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-[11px]">
+              <span>{t("sale.median", { n: price.listings })}</span>
+              <span className="font-mono">{amount(price.median, price.currency)}</span>
+            </div>
+          )}
+          {price && (
+            <div data-sample className="flex flex-wrap justify-between gap-x-2 text-[10.5px] text-[#cbb5a1]">
+              <span>{t("sale.sample", { n: price.listings, total: (market.total ?? price.listings) >= 10000 ? "10 000+" : market.total ?? price.listings })}</span>
+              {price.min != null && price.max != null && price.min !== price.max && (
+                <span className="font-mono">{market.converted && "≈ "}{price.min.toLocaleString(lang)}–{amount(price.max, price.currency)}</span>
+              )}
+            </div>
+          )}
+          {liquidity && (
+            <div data-liquidity={liquidity.level} className="flex flex-wrap items-baseline justify-between gap-x-1 text-[10.5px]">
+              <span>{t("sale.liquidity")} <strong className={liquidity.level === "high" ? "text-emerald-300" : liquidity.level === "low" ? "text-amber-300" : "text-[#d6c9bf]"}>
+                {t(`sale.liq_${liquidity.level}`)}
+              </strong></span>
+              <span className="text-[#cbb5a1]">{t(`sale.liq_${liquidity.reason}`)}</span>
+            </div>
+          )}
+        </div>
+      )}
+      <ModList mods={value?.mods ?? []} comparisons={sale.comparisons} locStat={locStat} />
+      {craft && (
+        <div data-craft={craft.status} className="border-t border-[#624329]/60 pt-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px]">
+            <span className="inline-flex items-center gap-1 font-semibold text-[#dfba78]">
+              <Hammer className="h-3 w-3" />{t("sale.craft")}
+            </span>
+            {craft.prefixes != null && craft.suffixes != null && (
+              <span className="text-[#ddc7b6]">{t("sale.open", { p: craft.prefixes, s: craft.suffixes })}</span>
+            )}
+          </div>
+          <div className={`mt-0.5 text-[11px] ${craft.status === "promising" ? "text-emerald-300" : "text-[#d6c9bf]"}`}>
+            {t(`sale.craft_${craft.status}`)}
+          </div>
+        </div>
+      )}
+      {market && (
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10.5px]">
+          {market.url && (
+            <a href={market.url} onClick={(e) => openTradeLink(e, market.url)} target="_blank" rel="noreferrer"
+               className="inline-flex items-center gap-1 text-[11px] text-[#dfba78] hover:underline">
+              <ExternalLink className="h-3 w-3" />{t("value.price_link")}
+            </a>
+          )}
+          {market.league && <span className="text-[#bba797]">{market.league}</span>}
+          {market.exchange && (
+            <p data-exchange className="w-full text-[10.5px] text-[#cbb5a1]">
+              {market.converted && `${t("sale.converted")} · `}1 {market.exchange.currency} ≈ {amount(market.exchange.amount, "exalted")} · poe.ninja
+            </p>
+          )}
+          {!market.error && <p className="w-full text-[10px] text-[#bba797]">{t("value.price_note")}</p>}
+        </div>
+      )}
+    </section>
+  );
+}

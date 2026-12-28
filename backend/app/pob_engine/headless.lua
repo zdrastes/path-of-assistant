@@ -472,10 +472,10 @@ local function auditStats(output)
 end
 
 -- Explicit mod lines as shown to the player: rolls resolved, no PoB2 markup
-local function explicitLines(item)
+local function explicitLines(item, recognizedOnly)
 	local lines = { }
 	for _, modLine in ipairs(item.explicitModLines or { }) do
-		if item:CheckModLineVariant(modLine) then
+		if item:CheckModLineVariant(modLine) and (not recognizedOnly or (modLine.modList and not modLine.extra)) then
 			local line = modLine.range and itemLib.applyRange(modLine.line, modLine.range, modLine.valueScalar) or modLine.line
 			for part in line:gmatch("[^\n]+") do
 				lines[#lines + 1] = part
@@ -515,8 +515,11 @@ function poa_item_mods(itemText)
 		rarity = item.rarity,
 		type = item.type,
 		weapon = item.base.weapon and true or false,
+		craft_locked = (item.corrupted or item.mirrored or item.sanctified) and true or false,
+		custom_limits = ((item.prefixes and item.prefixes.limit) or (item.suffixes and item.suffixes.limit)) and true or false,
 		tags = tags,
 		explicits = explicitLines(item),
+		recognized_unique_mods = item.rarity == "UNIQUE" and explicitLines(item, true) or nil,
 		mods = rollableMods(item),
 	})
 end

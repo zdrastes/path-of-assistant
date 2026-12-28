@@ -110,6 +110,75 @@ def test_guard_checks_room_for_several_requests():
     assert guard.wait_needed("fetch", 2) > 0  # the 7th would eat into the user's half
 
 
+def test_quick_sale_uses_a_real_lower_quartile_ask_after_trimming_bait():
+    items = [listing(p) for p in (0.01, 7, 8, 9, 10, 11, 12, 13, 14, 15)] + [listing(1, "divine")]
+    out = summarize_listings(items, total=55)
+    assert out["quick_sale"] == {"amount": 9, "currency": "exalted"}
+    assert out["price"]["median"] == 11
+    assert out["targets"] == {"quick": 9, "market": 11, "patient": 13, "currency": "exalted"}
+
+
+def test_targets_can_coincide_and_use_the_sample_median():
+    assert summarize_listings([listing(3)] * 5, 5)["targets"] == {
+        "quick": 3, "market": 3, "patient": 3, "currency": "exalted",
+    }
+    out = summarize_listings([listing(p) for p in (1, 2, 3, 4, 5, 6)], total=6)
+    assert out["targets"] == {"quick": 2, "market": 3.5, "patient": 5, "currency": "exalted"}
+
+
+def test_rolls_support_trade_descriptions_and_markup_without_guessing_other_mods():
+    from app.tools.trade_price import compare_rolls
+    rows = []
+    for armour in (140, 150, 160, 170, 180):
+        row = listing(4)
+        row["item"]["explicitMods"] = [
+            {"description": f"+{armour} to [Armour|Armour]", "hash": "stat.explicit.stat_3484657501"},
+            {"description": "[Gain] 37% of Damage as Extra [Cold] Damage"},
+            {"description": None},
+        ]
+        rows.append(row)
+    lines = ["+160 to Armour", "Gain 39% of Damage as Extra Cold Damage"]
+    assert compare_rolls(summarize_listings(rows, 5), lines, {}) == [
+        {"line": lines[0], "own": 160, "median": 160, "count": 5},
+        {"line": lines[1], "own": 39, "median": 37, "count": 5},
+    ]
+
+
+def test_roll_comparison_uses_one_exact_observation_per_offer_in_the_main_currency():
+    from app.tools.trade_price import compare_rolls
+    rows = []
+    for i, life in enumerate([90, 100, 110, 150, 200, 300]):
+        row = listing(4, "divine" if i == 5 else "exalted")
+        row["item"]["explicitMods"] = [f"+{life} to maximum Life", "+8 to maximum Mana", "Adds 4 to 7 Fire Damage"]
+        row["item"]["implicitMods"] = ["+5 to maximum Life"]
+        row["item"]["extended"] = {"pdps": 400 + i}
+        rows.append(row)
+    rows[3]["item"]["explicitMods"].append("+50 to maximum Life")  # ambiguous
+    rows[4]["item"]["explicitMods"] = ["+200 to maximum Life per second"]
+    out = summarize_listings(rows, 60)
+    assert compare_rolls(out, ["+115 to maximum Life", "+3 to Level", "Adds 9 to 11 Fire Damage"], {}) == [
+        {"line": "+115 to maximum Life", "own": 115, "median": 100, "count": 3},
+    ]
+    assert compare_rolls(out, [], {"physical_dps": 454}) == [
+        {"line": "pDPS", "own": 454, "median": 402, "count": 5},
+    ]
+    assert compare_rolls(out, ["+103 to maximum Life"], {})[0]["own"] == 103  # same query cache
+    assert not compare_rolls(summarize_listings(rows[:2], 2), ["+110 to maximum Life"], {})
+    assert not compare_rolls(out, ["+115 to maximum Life", "+100 to maximum Life"], {})
+
+
+def test_quick_sale_withheld_for_sparse_incomplete_mixed_and_volatile_results():
+    good = [listing(4)] * 5
+    for items, partial in [
+        ([], False), (good[:-1], False), (good, True),
+        (good + [listing(1, "divine")] * 4, False),
+        ([listing(a) for a in (1, 2, 4, 10, 15)], False),
+        (good[:-1] + [listing(0), listing(-1), listing(float("nan")), listing(float("inf"))], False),
+    ]:
+        out = summarize_listings(items, total=50, partial=partial)
+        assert out.get("quick_sale") is None and out.get("targets") is None
+
+
 def test_summary_uses_main_currency_and_drops_bait():
     items = [listing(0.01)] + [listing(a) for a in (2, 2, 3, 3, 3, 4, 5, 6, 8)] + [listing(1, "divine")]
     out = summarize_listings(items, total=391)
@@ -722,6 +791,17 @@ def test_an_http_error_says_why_the_trade_site_refused(body, detail):
 def test_an_odd_refusal_body_stays_a_structured_error(body, detail):
     out, _ = _run_with(lambda request, n: httpx.Response(400, content=body))
     assert out["error"] == "trade_http_error" and out.get("detail") == detail
+
+
+def test_missing_listings_even_on_http_success_withhold_the_sale_target():
+    def handler(request, n):
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "Q", "total": 10, "result": [f"id{i}" for i in range(10)]})
+        return httpx.Response(200, json={"result": [listing(4) for _ in range(6)]})
+
+    result, calls = _run_with(handler)
+    assert len(calls) == 2 and result["reliability"]["partial"]
+    assert not result.get("quick_sale")
 
 
 def test_a_failed_second_fetch_gives_a_partial_result():

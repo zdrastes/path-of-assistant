@@ -1,10 +1,9 @@
-"""In-app update check and safe updater (git pull --ff-only or GitHub release zipball)."""
+"""Manual updates from a selected release of the zdrastes fork."""
 
 from __future__ import annotations
 
 import asyncio
 import io
-import logging
 import os
 import re
 import shutil
@@ -16,22 +15,14 @@ import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
-GITHUB_REPO = "ariftahab/path-of-assistant"
+GITHUB_REPO = "zdrastes/path-of-assistant"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_LATEST_RELEASE_URL = f"{GITHUB_REPO_URL}/releases/latest"
 RELEASE_ASSET_NAME = "PathOfAssistant-win.zip"
-ALLOWED_DOWNLOAD_HOSTS = frozenset(
-    {
-        "github.com",
-        "codeload.github.com",
-        "release-assets.githubusercontent.com",
-        "objects.githubusercontent.com",
-    }
-)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 CACHE_TTL_SECONDS = 60 * 60
@@ -66,6 +57,7 @@ PROTECTED_DATA_PREFIXES = (
     "sessions.db",
     "app_settings.json",
     "trade_price_state.",
+    "sale_history.",
     "trade_data_cache.json",
     "update_pending.txt",
 )
@@ -80,10 +72,6 @@ _update_lock = asyncio.Lock()
 _status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _RESTART_COOLDOWN_SECONDS = 15.0
 _last_restart_ts: float = 0.0
-CLOSE_UPDATE_DELAY_SECONDS = 3.0
-_close_update_task: asyncio.Task[Any] | None = None
-_close_update_in_grace: bool = False
-logger = logging.getLogger(__name__)
 
 
 def parse_semver(version: str) -> tuple[int, int, int] | None:
@@ -116,9 +104,19 @@ def is_protected_path(rel_posix: str) -> bool:
     return False
 
 
-def _is_allowed_https_url(url: str) -> bool:
+def _is_allowed_https_url(url: str, tag: str) -> bool:
     parsed = urlsplit(url)
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() in ALLOWED_DOWNLOAD_HOSTS
+    if parsed.scheme != "https":
+        return False
+    if parsed.netloc == "github.com":
+        return parsed.path in {
+            f"/{GITHUB_REPO}/archive/refs/tags/{tag}.zip",
+            f"/{GITHUB_REPO}/releases/download/{tag}/{RELEASE_ASSET_NAME}",
+        }
+    if parsed.netloc == "codeload.github.com":
+        return parsed.path == f"/{GITHUB_REPO}/zip/refs/tags/{tag}"
+    return (parsed.netloc in {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+            and parsed.path.startswith("/github-production-release-asset/"))
 
 
 def version_on_disk(root: Path = PROJECT_ROOT) -> str | None:
@@ -199,80 +197,6 @@ def trigger_restart(root: Path = PROJECT_ROOT) -> dict[str, Any]:
     return {"status": "restarting", "message": "Restarting…", "target_version": version_on_disk(root)}
 
 
-def cancel_update_on_close() -> bool:
-    """Cancel a pending close-triggered update while still in the reload grace period."""
-    global _close_update_task, _close_update_in_grace
-    task = _close_update_task
-    if task is not None and not task.done() and _close_update_in_grace:
-        task.cancel()
-        _close_update_task = None
-        _close_update_in_grace = False
-        return True
-    return False
-
-
-async def run_update_on_close(current_version: str, root: Path = PROJECT_ROOT) -> dict[str, Any]:
-    """Finish a pending restart or download, apply, and restart when an update is available."""
-    if _update_lock.locked():
-        async with _update_lock:
-            pass
-
-    if restart_pending(root):
-        if can_restart(root):
-            return trigger_restart(root)
-        return {"status": "restart_pending", "message": RESTART_MESSAGE}
-
-    status = await check_update_status(current_version, force=False, root=root)
-    if status.get("state") == "restart_pending":
-        if can_restart(root):
-            return trigger_restart(root)
-        return {"status": "restart_pending", "message": RESTART_MESSAGE}
-    if status.get("state") != "update_available":
-        return {"status": "skipped", "message": f"No update to apply ({status.get('state')})."}
-
-    logger.info(
-        "App window closed with update available (v%s -> v%s); updating in background.",
-        current_version,
-        status.get("latest"),
-    )
-    result = await apply_update(current_version, root=root)
-    if result.get("status") == "updated" and result.get("restart_required") and can_restart(root):
-        return trigger_restart(root)
-    return result
-
-
-def schedule_update_on_close(
-    current_version: str,
-    *,
-    delay_seconds: float = CLOSE_UPDATE_DELAY_SECONDS,
-    root: Path = PROJECT_ROOT,
-) -> bool:
-    """Schedule a background update/restart shortly after the app window closes."""
-    global _close_update_task, _close_update_in_grace
-    if _close_update_task is not None and not _close_update_task.done():
-        return False
-
-    async def _runner() -> None:
-        global _close_update_task, _close_update_in_grace
-        _close_update_in_grace = True
-        try:
-            if delay_seconds > 0:
-                await asyncio.sleep(delay_seconds)
-            _close_update_in_grace = False
-            await run_update_on_close(current_version, root=root)
-        except asyncio.CancelledError:
-            return
-        except Exception:
-            logger.warning("Background update on close failed", exc_info=True)
-        finally:
-            if _close_update_task is asyncio.current_task():
-                _close_update_task = None
-                _close_update_in_grace = False
-
-    _close_update_task = asyncio.create_task(_runner())
-    return True
-
-
 def clear_restart_flag(root: Path = PROJECT_ROOT) -> None:
     """Called on server start: the update is live, unless the launcher still has packages to install."""
     flag = root / RESTART_FLAG
@@ -291,60 +215,38 @@ class _DownloadNotFoundError(RuntimeError):
     """Raised when a release download URL returns HTTP 404 (e.g. asset not uploaded yet)."""
 
 
-def _extract_release_tag(url: str) -> str | None:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
-        return None
-    marker = "/releases/tag/"
-    if marker not in parsed.path:
-        return None
-    raw_tag = parsed.path.split(marker, 1)[1].strip("/").split("/", 1)[0]
-    tag = unquote(raw_tag).strip()
-    return tag or None
+def release_tag(url: str) -> str | None:
+    """Only accept a canonical stable release URL belonging to this fork."""
+    prefix = f"{GITHUB_REPO_URL}/releases/tag/"
+    tag = url.removeprefix(prefix)
+    return tag if url.startswith(prefix) and re.fullmatch(r"[vV]?[0-9]+\.[0-9]+(?:\.[0-9]+)?", tag) else None
 
 
 async def _fetch_latest_release(current_version: str) -> tuple[dict[str, str] | None, str | None]:
     """Discover the latest release tag via github.com's /releases/latest redirect (no api.github.com)."""
     headers = {"User-Agent": f"PathOfAssistant/{current_version}"}
     current_url = GITHUB_LATEST_RELEASE_URL
-    tag: str | None = None
-
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
-            for _ in range(5):
-                res = await client.head(current_url, headers=headers)
-                if res.status_code == 405:
-                    res = await client.get(current_url, headers=headers)
-                if res.status_code in (301, 302, 303, 307, 308):
-                    location = res.headers.get("location")
-                    if not location:
-                        return None, "Invalid release response."
-                    next_url = urljoin(current_url, location)
-                    parsed = urlsplit(next_url)
-                    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
-                        return None, "Invalid release response."
-                    tag = _extract_release_tag(next_url)
-                    if tag:
-                        break
-                    if parsed.path.rstrip("/").endswith("/releases"):
-                        return None, "No releases found."
-                    current_url = next_url
-                    continue
-                if res.status_code == 404:
-                    return None, "No releases found."
-                if res.status_code in (403, 429):
-                    return None, "GitHub rate limit reached."
-                if res.status_code == 200:
-                    tag = _extract_release_tag(str(res.url))
-                    if tag:
-                        break
-                    return None, "No releases found."
-                return None, "Could not reach GitHub."
+            res = await client.head(current_url, headers=headers)
+            if res.status_code == 405:
+                res = await client.get(current_url, headers=headers)
     except httpx.HTTPError:
         return None, "Could not reach GitHub."
 
-    if not tag:
+    if res.status_code == 404:
         return None, "No releases found."
+    if res.status_code in (403, 429):
+        return None, "GitHub rate limit reached."
+    if res.status_code not in (301, 302, 303, 307, 308):
+        return None, "Could not reach GitHub."
+    # Inspect the redirect without following it. Only a tag in this fork is a release.
+    destination = urljoin(current_url, res.headers.get("location") or "")
+    if destination.rstrip("/") == f"{GITHUB_REPO_URL}/releases":
+        return None, "No releases found."
+    tag = release_tag(destination)
+    if not tag:
+        return None, "Invalid release response."
 
     tag_quoted = quote(tag, safe=".-_+~")
     html_url = f"{GITHUB_REPO_URL}/releases/tag/{tag_quoted}"
@@ -406,13 +308,17 @@ async def check_update_status(
     return result
 
 
-async def _download_zipball(url: str, current_version: str) -> bytes:
+async def _download_zipball(url: str, current_version: str, tag: str) -> bytes:
     """Download a GitHub release zipball while validating every redirect stays on allowed HTTPS hosts."""
     headers = {"User-Agent": f"PathOfAssistant/{current_version}"}
+    # Only the fork may initiate a download. GitHub may redirect its own asset to a CDN.
+    prefix = f"{GITHUB_REPO_URL}/"
+    if not url.startswith(prefix):
+        raise RuntimeError("Unexpected release repository.")
     current_url = url
     async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
         for _ in range(6):
-            if not _is_allowed_https_url(current_url):
+            if not _is_allowed_https_url(current_url, tag):
                 raise RuntimeError("Blocked unexpected download host.")
             async with client.stream("GET", current_url, headers=headers) as res:
                 if res.status_code in (301, 302, 303, 307, 308):
@@ -506,7 +412,7 @@ def _replace_files(stage: Path, backup: Path, root: Path) -> set[str]:
     return changed
 
 
-def _extract_and_apply_zip(zip_bytes: bytes, root: Path) -> tuple[set[str], bool]:
+def _extract_and_apply_zip(zip_bytes: bytes, root: Path, expected_version: str | None = None) -> tuple[set[str], bool]:
     """Validate and stage the zipball, replace non-protected files; return (changed_paths, has_prebuilt_frontend)."""
     with tempfile.TemporaryDirectory(prefix="poa_update_") as tmp:
         stage = Path(tmp).resolve() / "stage"
@@ -553,6 +459,8 @@ def _extract_and_apply_zip(zip_bytes: bytes, root: Path) -> tuple[set[str], bool
         ).is_file():
             raise RuntimeError("Downloaded archive does not look like Path of Assistant.")
 
+        if expected_version and parse_semver(version_on_disk(stage) or "") != parse_semver(expected_version):
+            raise RuntimeError("The archive version differs from the selected release.")
         has_prebuilt_frontend = (stage / "frontend" / "out" / "index.html").is_file()
         changed = _replace_files(stage, Path(tmp) / "backup", root)
         return changed, has_prebuilt_frontend
@@ -619,7 +527,7 @@ def _post_update_steps(root: Path, changed: set[str], *, prebuilt_frontend: bool
     return warnings
 
 
-def _apply_git_update(root: Path) -> set[str]:
+def _apply_git_update(root: Path, tag: str) -> set[str]:
     """Fast-forward ``main`` and return the changed paths; raises RuntimeError with the reason if it cannot."""
     git_bin = shutil.which("git")
     if not git_bin:
@@ -640,28 +548,29 @@ def _apply_git_update(root: Path) -> set[str]:
         raise RuntimeError(
             "Local git changes detected. Commit or stash them before updating, or download from GitHub."
         )
+    origin = git("remote", "get-url", "origin").rstrip("/")
+    if origin.removesuffix(".git") not in {GITHUB_REPO_URL, f"git@github.com:{GITHUB_REPO}", f"ssh://git@github.com/{GITHUB_REPO}"}:
+        raise RuntimeError("The git origin is not the selected Path of Assistant fork.")
     before = git("rev-parse", "HEAD")
-    git("pull", "--ff-only", timeout=120)
-    changed = set(git("diff", "--name-only", before, "HEAD").splitlines())
+    # Fetch only the confirmed tag. Inspect the exact commit before changing HEAD or local files.
+    git("-c", "http.followRedirects=false", "fetch", "--no-tags", "--no-recurse-submodules",
+        "origin", f"refs/tags/{tag}", timeout=120)
+    commit = git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    version = _APP_VERSION_RE.search(git("show", f"{commit}:backend/app/main.py"))
+    if not version or parse_semver(version[1]) != parse_semver(tag):
+        raise RuntimeError("The tag version differs from the selected release.")
+    changed = set(git("diff", "--no-renames", "--name-only", "-z", before, commit).split("\0")) - {""}
+    if any(is_protected_path(path) for path in changed):
+        raise RuntimeError("The release changes protected paths.")
     if not changed:
         raise RuntimeError("git found nothing new to pull. Check that this copy follows the main repository.")
+    if git("merge-base", before, commit) != before or git("rev-parse", "HEAD") != before:
+        raise RuntimeError("Cannot fast-forward this copy to the selected release.")
+    git("merge", "--ff-only", commit, timeout=120)
     return changed
 
 
-def _changed_since(version: str, root: Path) -> set[str]:
-    """Paths that differ from a release, for files updated outside the app (``git pull`` by hand).
-
-    When git cannot tell, everything that needs a step after an update counts as changed.
-    """
-    git_bin = shutil.which("git")
-    if git_bin and _install_mode(root) == "git" and parse_semver(version):
-        res = _run_cmd([git_bin, "diff", "--name-only", f"v{version.lstrip('vV')}", "--"], root, timeout=30)
-        if res.returncode == 0:
-            return set(res.stdout.splitlines())
-    return {"backend/requirements.txt", "frontend/package-lock.json"}
-
-
-async def apply_update(current_version: str, root: Path = PROJECT_ROOT) -> dict[str, Any]:
+async def apply_update(current_version: str, root: Path = PROJECT_ROOT, *, expected_release: str | None = None) -> dict[str, Any]:
     mode = _install_mode(root)
 
     def result(status: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -693,33 +602,32 @@ async def apply_update(current_version: str, root: Path = PROJECT_ROOT) -> dict[
             return result("failed", err or "Could not check GitHub for updates.")
 
         release_url = release["html_url"]
+        tag = release_tag(release_url)
+        if not tag or (expected_release and release_url != expected_release):
+            return result("failed", "The release changed. Check for updates again.")
         if not is_newer_version(release["version"], current_version):
             return result("up_to_date", "Already up to date.", release_url=release_url)
 
         on_disk = version_on_disk(root)
-        files_are_new = bool(
-            on_disk and is_newer_version(on_disk, current_version) and not is_newer_version(release["version"], on_disk)
-        )
+        if on_disk and parse_semver(on_disk) != parse_semver(current_version):
+            return result("failed", "Files changed outside the app. Restart before updating.")
         prebuilt_frontend = False
         try:
-            if files_are_new:
-                # Only the running server is old: nothing to download, but it still needs the restart
-                changed = await asyncio.to_thread(_changed_since, current_version, root)
-            elif mode == "git":
-                changed = await asyncio.to_thread(_apply_git_update, root)
+            if mode == "git":
+                changed = await asyncio.to_thread(_apply_git_update, root, tag)
             else:
                 asset_url = release.get("asset_url") or ""
                 zipball_url = release.get("zipball_url") or ""
                 if not asset_url and not zipball_url:
                     raise RuntimeError("Release archive URL missing; download manually from GitHub.")
                 try:
-                    zip_bytes = await _download_zipball(asset_url or zipball_url, current_version)
+                    zip_bytes = await _download_zipball(asset_url or zipball_url, current_version, tag)
                 except _DownloadNotFoundError:
                     if asset_url and zipball_url and zipball_url != asset_url:
-                        zip_bytes = await _download_zipball(zipball_url, current_version)
+                        zip_bytes = await _download_zipball(zipball_url, current_version, tag)
                     else:
                         raise
-                changed, prebuilt_frontend = await asyncio.to_thread(_extract_and_apply_zip, zip_bytes, root)
+                changed, prebuilt_frontend = await asyncio.to_thread(_extract_and_apply_zip, zip_bytes, root, release["version"])
             if prebuilt_frontend:
                 warnings = await asyncio.to_thread(_post_update_steps, root, changed, prebuilt_frontend=True)
             else:

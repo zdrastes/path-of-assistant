@@ -8,6 +8,7 @@ import {
   EyeOff,
   GripVertical,
   Heart,
+  History,
   Loader2,
   Lock,
   MapPin,
@@ -48,13 +49,14 @@ import {
 import { DrawerHotkey, hotkeyFromEvent } from "@/lib/hotkey";
 import { SUPPORT_URL } from "@/lib/settings";
 import ComparisonCard from "./ComparisonCard";
+import SaleHistory from "./SaleHistory";
 import { useI18n, useLocalizedGameTexts } from "@/lib/i18n";
 import { errorText, serverText, translate } from "@/lib/translate";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "chat" | "build";
+type DrawerTab = "compare" | "history" | "chat" | "build";
 
 interface OverlayChatMsg {
   id: string;
@@ -133,6 +135,11 @@ export default function OverlayHUD() {
   const [pendingTimedOut, setPendingTimedOut] = useState<boolean>(false);
   // Counts fresh comparisons, so copying the same item again restarts the pending wait
   const [compareSeq, setCompareSeq] = useState<number>(0);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const compareScroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (compareScroll.current) compareScroll.current.scrollTop = 0;
+  }, [compareSeq]);
 
   // "Equipped": the compared item goes into the session build as a local change
   const [isEquipping, setIsEquipping] = useState<boolean>(false);
@@ -386,6 +393,13 @@ export default function OverlayHUD() {
     };
   }, [comparisonRaw, compareSeq, pendingTimeoutS, resyncComparison]);
 
+  // Recover a missed final appraisal event after a brief WebView disconnect.
+  useEffect(() => {
+    if (!comparison?.sale?.pending) return;
+    const timer = window.setInterval(resyncComparison, 10000);
+    return () => window.clearInterval(timer);
+  }, [comparison?.sale?.pending, resyncComparison]);
+
   // Live SSE subscription for clipboard item compares, Client.txt zone/level updates, and global hotkeys
   useEffect(() => {
     const es = new EventSource(getOverlayEventsUrl());
@@ -406,6 +420,8 @@ export default function OverlayHUD() {
               ? { ...incoming, opacity: prev.opacity }
               : incoming
           );
+        } else if (msg.type === "sale_history_changed") {
+          setHistoryRevision((n) => n + 1);
         } else if (msg.type === "comparison_cleared") {
           setComparison(null);
           setComparisonRaw("");
@@ -457,7 +473,7 @@ export default function OverlayHUD() {
   }, [isNative, mode, setMode, isCapturingKey]);
 
   const handleManualCompare = useCallback(
-    async (raw: string, slotOverride?: string | null) => {
+    async (raw: string, slotOverride?: string | null, appraise = false) => {
       const cleaned = raw.trim();
       if (!cleaned) return;
       setIsComparing(true);
@@ -468,8 +484,13 @@ export default function OverlayHUD() {
           // The ref, not the state: after a session switch this still runs with the old closure
           sessionId: selectedSessionIdRef.current || null,
           slotOverride: slotOverride || null,
-          source: "manual",
+          source: appraise ? "appraise" : "manual",
         });
+        if (appraise) {
+          // The server may already have published a newer sale result than this initial response.
+          await resyncComparison();
+          return;
+        }
         setComparison(res.comparison);
         setComparisonRaw(cleaned);
         setCompareSeq((n) => n + 1);
@@ -483,7 +504,7 @@ export default function OverlayHUD() {
         setIsComparing(false);
       }
     },
-    [loadState]
+    [loadState, resyncComparison]
   );
 
   const handleClearComparison = useCallback(async () => {
@@ -1019,6 +1040,7 @@ export default function OverlayHUD() {
           <p className="mt-1 text-[11px] text-[#a69590]">
             {t("overlay.hover_body")}
           </p>
+          {isNative && <p className="mt-1 text-[11px] text-[#dfba78]">Alt+E · {t("sale.title")}</p>}
           <button
             type="button"
             onClick={handleClipboardButton}
@@ -1042,6 +1064,8 @@ export default function OverlayHUD() {
         onClear={handleClearComparison}
         onEquip={handleEquipped}
         onAskAI={askAIAboutComparedItem}
+        onAppraise={() => handleManualCompare(comparisonRaw, comparison.matched_slot, true)}
+        appraising={isComparing}
       />
     );
   };
@@ -1061,6 +1085,11 @@ export default function OverlayHUD() {
             </span>
           </div>
           <div className="flex items-center gap-1">
+            <button type="button" title={t("sale.history")} aria-label={t("sale.history")}
+                    onClick={() => { setDrawerTab("history"); setMode("drawer"); }}
+                    className="rounded p-1 text-[#d9ae70] hover:bg-[#291b12] hover:text-[#ffdb88]">
+              <History className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1094,11 +1123,14 @@ export default function OverlayHUD() {
         </div>
 
         {renderLocalChanges()}
-        <div className="flex-1 overflow-y-auto p-3">{renderComparisonCard()}</div>
+        <div ref={compareScroll} className="flex-1 overflow-y-auto p-3">
+          {renderComparisonCard()}
+          {compareError && <p className="mt-2 text-xs text-rose-200">{compareError}</p>}
+        </div>
 
         <div className="flex items-center justify-between border-t border-[#241416] bg-[#0e0708] px-3 py-1.5 font-mono text-[10px] text-[#7f6d68]">
           <span>Esc: {t("overlay.mini_hud")} · {drawerKey}: {t("overlay.drawer")} · Ctrl+C: {t("overlay.auto_compare_short")}</span>
-          <span>{t("overlay.tos_safe")}</span>
+          <span className="shrink-0 text-[#bba797]">Alt+E</span>
         </div>
       </div>
     );
@@ -1191,10 +1223,11 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-3 border-b border-[#2a1719] bg-[#110809] text-xs font-medium">
+      <div className="grid grid-cols-4 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
         {(
           [
             { id: "compare", label: t("overlay.tab_compare"), icon: Swords },
+            { id: "history", label: t("sale.history_tab"), icon: History },
             { id: "chat", label: t("overlay.tab_ai"), icon: MessageSquare },
             { id: "build", label: t("overlay.tab_build"), icon: Shield },
           ] as const
@@ -1212,8 +1245,8 @@ export default function OverlayHUD() {
                   : "border-transparent text-[#9d8a84] hover:text-[#efe6da]"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
             </button>
           );
         })}
@@ -1226,9 +1259,11 @@ export default function OverlayHUD() {
         </div>
       )}
 
+      {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
+
       {/* TAB 1: ITEM COMPARE */}
       {drawerTab === "compare" && (
-        <div className="flex-1 space-y-3 overflow-y-auto p-3">
+        <div ref={compareScroll} className="flex-1 space-y-3 overflow-y-auto p-3">
           {renderComparisonCard()}
 
           {compareError && (
@@ -1563,6 +1598,10 @@ export default function OverlayHUD() {
           <div className="space-y-2.5 rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="font-serif text-xs font-semibold text-[#dfba78]">
               {t("overlay.controls")}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[#d6c9bf]">
+              {t("sale.title")} <kbd className="font-mono text-[#dfba78]">Alt+E</kbd>
             </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-2">

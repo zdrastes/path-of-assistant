@@ -241,6 +241,19 @@ def _spawned_turn(runner, name):
     return list(spawn.call_args.args), proc.stdin.written.decode("utf-8")
 
 
+def test_codex_item_jobs_are_lightweight_and_read_only(monkeypatch):
+    from app import agent
+    plan = [{"provider": "codex", "bin_path": "codex", "model": ""}]
+    monkeypatch.setattr(agent, "_plan_cli_attempts", lambda *args: (plan, []))
+    proc = _FakeProcess([])
+    with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as spawn:
+        asyncio.run(agent.run_cli_oneshot("item facts"))
+    args = list(spawn.call_args.args)
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert "--search" not in args and "--ephemeral" in args
+    assert "model_reasoning_effort=low" in args
+
+
 def test_codex_sandbox_lets_the_poe2_tools_reach_the_network():
     # `codex exec` is read-only without network by default: wiki and trade lookups would fail
     args, stdin = _spawned_turn(_run_codex_turn, "codex")

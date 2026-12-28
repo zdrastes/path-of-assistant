@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Path of Assistant · Продажи PoE 2",
+  "description": "Сверка личных продаж торговца с объявлениями в локальном Path of Assistant. Только после подключения.",
+  "version": "1.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjt0OxwcK6BiumKmVp5inq7muoKZBLOGe06gyXWT68UjRhThH6RT4Asx72UTEfxWax18Tja7OHXhmKBGBaPdgPFky7KQoXpznQ7zJbVMEKclxavjSFxq/hdZdiUn5ompbRqsQreEQ3vVErVCf+VQNks1zNp27P67179K9EHfQ7n6T4r+7inWZH0CVjsaaqYCOTDOhPmolpSLg8FHYlWifjFyobRLClFd24VlsmN+/TMbC8tBtSD12z/EpcTrmF1UzJWGATZRZQwlggY2PBTi+16qjhfbZeeQ0wx4VioO/2hpMA1/p1wqaCcojohgpM7kybJ/7gJmJ42PfCn19AAt46QIDAQAB",
+  "permissions": ["storage", "alarms", "offscreen"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src http://127.0.0.1:* https://www.pathofexile.com https://ru.pathofexile.com"
+  },
+  "host_permissions": ["http://127.0.0.1/*", "https://www.pathofexile.com/*", "https://ru.pathofexile.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_popup": "popup.html"},
+  "content_scripts": [{
+    "matches": ["https://www.pathofexile.com/trade2/search/poe2/*", "https://ru.pathofexile.com/trade2/search/poe2/*"],
+    "js": ["identify.js"]
+  }]
+}

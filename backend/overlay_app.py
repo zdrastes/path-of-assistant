@@ -1,9 +1,8 @@
-"""Path of Assistant — ToS-Safe Windows In-Game Overlay Runner (WebView2).
+"""Path of Assistant — Windows In-Game Overlay Runner (WebView2).
 
-100% Terms-of-Service compliant:
 - Never modifies Path of Exile 2 game files
 - Never reads game process memory or injects DLLs
-- Never automates gameplay or sends game inputs
+- Alt+E requests one item copy while the game is foreground
 - Uses standard Windows Borderless-Windowed always-on-top WebView2, standard
   RegisterHotKey desktop shortcuts, clipboard text parsing on Ctrl+C, and
   read-only tailing of PoE 2's logs/Client.txt.
@@ -38,7 +37,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.item_parser import is_poe_item_text  # noqa: E402
+from app.item_parser import ADVANCED_HEADER_RE, is_poe_item_text, strip_advanced_copy  # noqa: E402
 
 LOG_PATH = BACKEND_DIR / "data" / "overlay.log"
 POSITIONS_PATH = BACKEND_DIR / "data" / "overlay_positions.json"
@@ -83,7 +82,8 @@ MOD_NOREPEAT = 0x4000
 
 VK_OEM_3 = 0xC0  # " key on Turkish Q keyboard (` / ~ key on US keyboard, left of 1)
 
-HOTKEY_TOGGLE_DRAWER = 1  # the drawer toggle — the overlay's only global hotkey
+HOTKEY_TOGGLE_DRAWER = 1
+HOTKEY_APPRAISE = 2
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -98,6 +98,8 @@ DEFAULT_HOTKEY: Hotkey = (VK_OEM_3, 0, '"')
 _FORBIDDEN_HOTKEY_VKS = frozenset({0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12, 0x14, 0x1B, 0x5B, 0x5C, 0x5D,
                                    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
 VK_C = 0x43
+VK_E = 0x45
+VK_CONTROL = 0x11
 
 CF_UNICODETEXT = 13
 
@@ -191,6 +193,10 @@ def _validate_hotkey(vk: Any, mods: Any, label: Any) -> Hotkey:
         raise ValueError("Only Ctrl, Alt and Shift can be combined with the key.")
     if vk_i == VK_C and mods_i == MOD_CONTROL:
         raise ValueError("Ctrl+C is how PoE 2 copies items. Pick another key.")
+    if vk_i == VK_C and mods_i == MOD_CONTROL | MOD_ALT:
+        raise ValueError("Ctrl+Alt+C is reserved for item appraisal. Pick another key.")
+    if vk_i == VK_E and mods_i == MOD_ALT:
+        raise ValueError("Alt+E is reserved for item appraisal. Pick another key.")
     text = str(label or "").strip()[:24] or f"Key {vk_i}"
     return (vk_i, mods_i, text)
 
@@ -364,6 +370,23 @@ if IS_WINDOWS:
 
     _user32.GetClipboardSequenceNumber.argtypes = []
     _user32.GetClipboardSequenceNumber.restype = wt.DWORD
+
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = wt.SHORT
+
+    class _KeyInput(ctypes.Structure):
+        _fields_ = [("vk", wt.WORD), ("scan", wt.WORD), ("flags", wt.DWORD),
+                    ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
+
+    class _InputData(ctypes.Union):
+        # INPUT's largest variant is MOUSEINPUT (32 bytes on Win64, 24 on Win32).
+        _fields_ = [("key", _KeyInput), ("padding", ctypes.c_byte * (32 if ctypes.sizeof(ctypes.c_void_p) == 8 else 24))]
+
+    class _Input(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("data", _InputData)]
+
+    _user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(_Input), ctypes.c_int]
+    _user32.SendInput.restype = wt.UINT
 
     _user32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
     _user32.IsClipboardFormatAvailable.restype = wt.BOOL
@@ -567,6 +590,29 @@ def _foreground_is_game_or_overlay() -> bool:
     return _hotkey_allowed(*_foreground_window_info())
 
 
+def _verified_game_pid() -> int:
+    # Remapping requires an actual game executable, never just a matching title.
+    _, exe, pid = _foreground_window_info()
+    return pid if exe and _is_game_window("", exe) else 0
+
+
+def _send_item_copy(pid: int) -> bool:
+    """Translate a single physical Alt+E into the copy chord. Leave the user's Alt key alone."""
+    if not IS_WINDOWS or not pid:
+        return False
+    if any(_user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_CONTROL, VK_C, 0x10, 0x5B, 0x5C)):
+        return False
+    # With Alt still down the game supplies the advanced copy. A quick tap gives a normal copy.
+    batch = (_Input * 4)()
+    for event, key, flags in zip(batch, (VK_CONTROL, VK_C, VK_C, VK_CONTROL), (0, 0, 2, 2)):
+        event.type = 1  # INPUT_KEYBOARD
+        event.data.key.vk = key
+        event.data.key.flags = flags  # KEYEVENTF_KEYUP
+    if _verified_game_pid() != pid:
+        return False
+    return _user32.SendInput(len(batch), batch, ctypes.sizeof(_Input)) == len(batch)
+
+
 def _read_clipboard_text() -> str:
     """Safely read Unicode text from the Windows clipboard without extra dependencies."""
     if not IS_WINDOWS:
@@ -621,7 +667,11 @@ class OverlayController:
         self._last_clip_at = 0.0
         # Items waiting for the compare request, sent by their own thread so a slow backend never
         # stalls the clipboard / focus / topmost poll loop.
-        self._clip_compare_queue: queue.Queue[str] = queue.Queue()
+        self._clip_compare_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._sale_chord_down = False
+        self._sale_copy_until = 0.0
+        self._sale_copy_pid = 0
+        self._sale_requests: queue.SimpleQueue[tuple[int, float]] = queue.SimpleQueue()
         # Geometry changes come from the JS bridge, hotkey and clipboard threads: serialise them.
         self._geom_lock = threading.RLock()
         # One remembered anchor shared by mini, compare and drawer, persisted so a restart reopens in the same spot.
@@ -966,7 +1016,7 @@ class OverlayController:
             time.sleep(0.15)
 
     def _hotkey_loop(self) -> None:
-        """Own the single drawer-toggle hotkey (default `"`, rebindable in the overlay settings).
+        """Register the drawer toggle and the game-only Alt+E appraisal shortcut.
 
         RegisterHotKey swallows the key system-wide, so it is held only while PoE 2 or the overlay is in front;
         in every other app (Discord, a browser, an editor) the key types normally. A new binding from the
@@ -974,6 +1024,8 @@ class OverlayController:
         """
         registered: Hotkey | None = None
         warned: Hotkey | None = None
+        sale_pid = 0
+        sale_warned = False
 
         def _release() -> None:
             nonlocal registered
@@ -982,9 +1034,20 @@ class OverlayController:
                 registered = None
 
         def _sync_registration() -> None:
-            nonlocal registered, warned
+            nonlocal registered, warned, sale_pid, sale_warned
             hotkey = self._hotkey
-            want = not self._hotkey_paused and _foreground_is_game_or_overlay()
+            title, exe, pid = _foreground_window_info()
+            want = not self._hotkey_paused and _hotkey_allowed(title, exe, pid)
+            game_pid = pid if want and exe and _is_game_window(title, exe) else 0
+            if sale_pid and sale_pid != game_pid:
+                _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
+                sale_pid = 0
+            if game_pid and not sale_pid:
+                if _user32.RegisterHotKey(None, HOTKEY_APPRAISE, MOD_ALT | MOD_NOREPEAT, VK_E):
+                    sale_pid, sale_warned = game_pid, False
+                elif not sale_warned:
+                    logger.warning("Alt+E is already in use. Ctrl+Alt+C still appraises items.")
+                    sale_warned = True
             if registered is not None and (not want or registered != hotkey):
                 _release()
             if want and registered is None:
@@ -1008,63 +1071,103 @@ class OverlayController:
                 if _user32.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
                     hk_id = int(msg.wParam)
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
-                    if hk_id == HOTKEY_TOGGLE_DRAWER:
+                    if hk_id == HOTKEY_APPRAISE and sale_pid and not self._hotkey_paused:
+                        self._sale_requests.put((sale_pid, time.monotonic()))
+                    elif hk_id == HOTKEY_TOGGLE_DRAWER:
                         next_mode = "mini" if self._mode == "drawer" else "drawer"
                         self.set_mode(next_mode, activate=(next_mode == "drawer"))
                         self._dispatch_ui_command("toggle_drawer", {"mode": next_mode})
                 else:
                     time.sleep(0.05)
         finally:
+            if sale_pid:
+                _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
             _release()
 
     def _clipboard_compare_loop(self) -> None:
         """Send queued Ctrl+C items to the backend, newest only, off the poll thread."""
         while not self._stop_event.is_set():
             try:
-                text = self._clip_compare_queue.get(timeout=0.5)
+                text, source = self._clip_compare_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
                 while True:  # several copies while a request was running: only the last one matters
-                    text = self._clip_compare_queue.get_nowait()
+                    text, source = self._clip_compare_queue.get_nowait()
             except queue.Empty:
                 pass
             try:
                 resp = _http_post_json(
                     f"{self.base_url}/api/overlay/compare-item",
-                    {"raw_text": text, "source": "clipboard"},
-                    timeout=5.0,
+                    {"raw_text": text, "source": source},
+                    timeout=15.0,
                 )
                 if resp and self._mode == "mini":
                     self.set_mode("compare", activate=False)
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
 
+    def _request_appraisal(self, pid: int, now: float) -> None:
+        """Run on the clipboard thread so the baseline and the copy cannot race the watcher."""
+        if self._hotkey_paused or not pid or _verified_game_pid() != pid:
+            return
+        self._last_clip_seq = _get_clipboard_seq()
+        self._sale_copy_until = 0.0
+        if _send_item_copy(pid):
+            self._sale_copy_pid = pid
+            self._sale_copy_until = now + .35
+
+    def _poll_item_copy(self, seq: int, chord: bool, now: float) -> None:
+        """Observe Ctrl+Alt+C without swallowing it: PoE itself must still make the copy."""
+        pressed = chord and not self._sale_chord_down and not self._hotkey_paused
+        self._sale_chord_down = chord
+        changed = seq != self._last_clip_seq
+        self._last_clip_seq = seq
+        if not (changed or pressed):
+            return
+        title, exe, pid = _foreground_window_info()
+        if not _clipboard_read_allowed(title, exe):
+            self._sale_copy_until = 0.0
+            return
+        if pressed:
+            self._sale_copy_pid = pid
+            self._sale_copy_until = now + 0.35
+        if not changed:
+            return
+        sale = now < self._sale_copy_until and self._sale_copy_pid == pid
+        self._sale_copy_until = 0.0
+        if not (sale or self._auto_compare_clipboard):
+            return
+        text = _read_clipboard_text().strip()
+        if not text or not is_poe_item_text(text):
+            return
+        # Debounce the original copy before removing advanced rolls, even if PoE writes it twice.
+        if not sale and not _is_new_clip(text, now, self._last_clip_text, self._last_clip_at):
+            return
+        self._last_clip_text, self._last_clip_at = text, now
+        if sale:
+            text = "\n".join(strip_advanced_copy(line) for line in text.splitlines()
+                             if not ADVANCED_HEADER_RE.match(line))
+        self._clip_compare_queue.put((text, "appraise" if sale else "clipboard"))
+
     def _clipboard_and_focus_loop(self) -> None:
-        """Poll clipboard sequence number (250ms), keep topmost over borderless game, and handle optional auto-hide."""
+        """Sample the copy chord promptly, keeping window and focus maintenance on the slower timer."""
         tick = 0
+        next_focus = 0.0
         while not self._stop_event.is_set():
             try:
+                now = time.monotonic()
+                if not self._sale_requests.empty():
+                    pid, pressed_at = self._sale_requests.get_nowait()
+                    if now - pressed_at < .2:
+                        self._request_appraisal(pid, now)
+                chord = all(_user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_C, VK_CONTROL, 0x12))
+                self._poll_item_copy(_get_clipboard_seq(), chord, now)
+                if now < next_focus:
+                    self._stop_event.wait(0.015)
+                    continue
+                next_focus = now + 0.25
                 tick += 1
-                # 1. Clipboard auto-compare on PoE 2 Ctrl+C
-                seq = _get_clipboard_seq()
-                if seq != self._last_clip_seq:
-                    self._last_clip_seq = seq
-                    # The text is read only when the copy was made in the game window; a change made
-                    # while any other program is in front is skipped for good, not read later.
-                    title, exe, _pid = _foreground_window_info()
-                    if self._auto_compare_clipboard and _clipboard_read_allowed(title, exe):
-                        text = _read_clipboard_text().strip()
-                        now = time.monotonic()
-                        if (
-                            text
-                            and _is_new_clip(text, now, self._last_clip_text, self._last_clip_at)
-                            and is_poe_item_text(text)
-                        ):
-                            self._last_clip_text = text
-                            self._last_clip_at = now
-                            logger.info("Detected PoE 2 Ctrl+C item in clipboard (%d chars)", len(text))
-                            self._clip_compare_queue.put(text)
 
                 # 2. Optional auto-hide when Path of Exile 2 is not focused
                 if self._auto_hide_outside_poe2 and self._visible and self.window is not None:
@@ -1095,7 +1198,7 @@ class OverlayController:
             except Exception as exc:
                 logger.debug("Background poll error: %s", exc)
 
-            time.sleep(0.25)
+            self._stop_event.wait(0.015)
 
 
 class OverlayBridge:
@@ -1148,7 +1251,7 @@ class OverlayBridge:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Path of Assistant — ToS-Safe PoE 2 In-Game Overlay")
+    parser = argparse.ArgumentParser(description="Path of Assistant — PoE 2 In-Game Overlay")
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--mode", choices=tuple(MODE_GEOMETRY.keys()), default="mini")
     parser.add_argument("--debug", action="store_true", help="Enable WebView2 developer tools")

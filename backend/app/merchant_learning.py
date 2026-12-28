@@ -1,0 +1,162 @@
+"""Private, local calibration of trade estimates. No merchant data goes to the CLI."""
+from __future__ import annotations
+
+from statistics import median
+
+from app.sale_demand import evidence
+from app.sale_market import _listing_options
+from app.tools.trade import translate_game_mod, translate_game_name
+from app.tools.trade_price import _DPS, _offer_rolls
+
+DAY = 86400
+MIN_SAMPLE = 3
+_DEFENCES = {"ar": "armour", "ev": "evasion_rating", "es": "energy_shield"}
+
+
+def _name(text):
+    if not text.isascii():
+        text = translate_game_name(text, "item") or text
+    return text.strip().casefold()
+
+
+def item_profile(row, previous=None):
+    """Reuse the trade parser; keep normalized numeric rolls only."""
+    data = row.details
+    if not data or not row.base:
+        return previous
+    lines = [s if s.isascii() else translate_game_mod(s) or s for s in data.mods]
+    rolls = _offer_rolls({"explicitMods": lines, "extended": data.stats})
+    rolls.update({key: data.stats[k] for k, key in _DEFENCES.items() if k in data.stats})
+    profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
+                   unique=_name(row.name) if data.rarity == "unique" else "")
+    if previous and all(previous.get(k) == v for k, v in profile.items()):
+        rolls = {**previous["rolls"], **rolls}
+    if not rolls and not profile["unique"]:
+        return None
+    return {**profile, "rolls": rolls}
+
+
+def examples(data, now):
+    """One latest observation per league/item. Missing listings do not imply sales."""
+    latest = {}
+    for table, field in (("offers", "indexed"), ("sales", "sold")):
+        for key, row in data.get(table, {}).items():
+            ref = key.partition(":")[0]
+            if row[field] >= latest.get(ref, (0,))[0]:
+                latest[ref] = row[field], row
+    result = []
+    for stamp, row in latest.values():
+        if not row.get("profile") or not 0 <= now - stamp <= 30 * DAY:
+            continue
+        sold = "sold" in row
+        elapsed = row.get("elapsed")
+        outcome = None
+        if not row.get("changed"):
+            if sold and elapsed is not None and 0 <= elapsed <= stamp:
+                outcome = elapsed <= DAY
+            elif not sold and stamp + DAY <= row["seen"] <= now:
+                outcome = False
+        if sold or outcome is not None:
+            result.append(dict(league=row["league"], profile=row["profile"], sold=sold,
+                               outcome=outcome, amount=row["amount"], currency=row["currency"]))
+    return result
+
+
+def _matches(profile, identity, wanted):
+    if any(profile.get(k) != v for k, v in identity.items()):
+        return False
+    if identity["unique"]:
+        return True
+    if len(wanted) < 2 and not any(k in wanted for k in _DPS.values()):
+        return False
+    rolls = profile["rolls"]
+    return all(k in rolls and .8 <= rolls[k] / value <= 1.25 for k, value in wanted.items())
+
+
+def _adjust(market, signals, amounts, outcomes, rates):
+    center = signals["tiers"]["market"]["price"]
+    nearby = [won for price, won in outcomes if abs(price / center - 1) <= .15]
+    factor = 1.
+    if len(amounts) >= MIN_SAMPLE:
+        weight = min(.6, len(amounts) / (len(amounts) + 4))
+        factor += weight * (median(amounts) / center - 1)
+    if len(nearby) >= MIN_SAMPLE and 3 * sum(nearby) <= len(nearby):
+        factor = min(.9, factor)
+    factor = min(1.2, max(.8, factor))
+    if factor == 1:
+        return market
+    # Round each actual quote in the sample currency. The closest option can
+    # overshoot the cap, so consider the next whole currency before giving up.
+    plans = {}
+    last = 0
+    for key in ("quick", "market", "patient"):
+        if key not in signals["tiers"]:
+            continue
+        price = signals["tiers"][key]["price"]
+        options = _listing_options(price * factor, signals["unit"], rates)
+        options.append((price, market["plans"][key]))
+        for amount, quote in options:
+            ratio = amount / price
+            if (round(amount, 2) <= last or not .79999 <= ratio <= 1.20001
+                    or (ratio - 1) * (factor - 1) < -1e-8):
+                continue
+            if key == "market" and round(amount, 2) == price:
+                return market
+            plans[key] = quote
+            last = round(amount, 2)
+            break
+        else:
+            return market
+    quick = plans.get("quick")
+    return {**market, "plans": plans,
+            "quick_sale": {k: quick[k] for k in ("amount", "currency")} if quick else None}
+
+
+def calibrate(market, signals, records, basis):
+    raw, rates, item, parsed, spec = basis
+    rarity = spec["rarity"]
+    base = spec.get("base_type") or ((item or {}).get("name") if rarity == "magic" else parsed.get("base_type"))
+    if not base or not market.get("league") or not market.get("targets") or market.get("reference_count"):
+        return market, signals, [], 0
+    identity = dict(base=base.strip().casefold(), rarity=rarity, corrupted=bool(spec.get("corrupted")),
+                    unique=(spec.get("item_name") or "").strip().casefold())
+    wanted = {k: v for k, v in signals["profile"].items() if not k.startswith("min_")}
+    for key in _DEFENCES.values():
+        if spec.get("min_" + key.removesuffix("_rating")):
+            wanted[key] = parsed["defences"][key]
+    amounts, outcomes = [], []
+    for row in records:
+        # Never apply today's exchange rate to a historical receipt.
+        if (row["league"] != market["league"] or row["currency"] != signals["unit"]
+                or not _matches(row["profile"], identity, wanted)):
+            continue
+        if row["sold"]:
+            amounts.append(row["amount"])
+        if row["outcome"] is not None:
+            outcomes.append((row["amount"], row["outcome"]))
+    adjusted = _adjust(market, signals, amounts, outcomes, rates)
+    if adjusted is not market:
+        updated = evidence(raw, adjusted, rates, item, parsed, spec)
+        if updated:
+            market, signals = adjusted, updated
+    return market, signals, outcomes, len(amounts)
+
+
+def merchant_notice(before, result, count, ru):
+    outlook = result["outlook"]
+    tier = outlook["tiers"][outlook["pick"] or "market"]
+    details = []
+    if count:
+        details.append(f"похожих продаж — {count}" if ru else f"similar sales: {count}")
+    if before is not result["market"]:
+        def quote(p):
+            return f"{p['amount']} {p['currency']}"
+        old = quote(before["plans"]["market"])
+        new = quote(result["market"]["plans"]["market"])
+        details.append(f"{old} → {new}")
+    if tier.get("merchant"):
+        fraction = f"{tier['wins']}/{tier['trials']}"
+        details.append(f"за 24 ч при близкой цене — {fraction}" if ru else f"within 24h near this price: {fraction}")
+    if details:
+        label = "Торговец" if ru else "Merchant"
+        result["explanation"] = (label + " · " + " · ".join(details) + ". " + (result.get("explanation") or "")).strip()

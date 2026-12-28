@@ -1,0 +1,174 @@
+"""24-hour listing guidance. Offers describe competition, only explicit outcomes describe sales."""
+from __future__ import annotations
+
+import time
+
+from app.tools.trade_price import _DPS, _rolls
+
+UNITS = ("exalted", "regal", "divine", "chaos", "alch", "vaal", "aug", "transmute")
+_HOUR = 3600
+
+
+def _strength(item, parsed, spec):
+    # Never substitute total DPS for the physical or elemental component a buyer filters on.
+    dps = parsed.get("dps") or {}
+    selected = {label: dps.get(stat) for stat, label in _DPS.items() if spec.get("min_" + label.lower())}
+    if selected:
+        return selected if all(v and v > 0 for v in selected.values()) else {}
+    own = _rolls(item.get("explicits") or [], {})
+    keys = _rolls(spec.get("stats") or [], {})
+    # Only use positive, higher-is-better stats that actually mattered to this search.
+    return {k: own[k][1] for k in keys if k in own and own[k][1] > 0
+            and not any(word in k for word in ("reduced", "taken", "cost", "lose", "duration", "less "))}
+
+
+def _compare(own, rolls):
+    if not own:
+        return None
+    if not own.keys() <= rolls.keys():
+        return None
+    if len(own) == 1:
+        key = next(iter(own))
+        return rolls[key] / own[key] if key in _DPS.values() else None
+    # Require the same combination. A single high roll cannot offset multiple missing stats.
+    ratios = [rolls[key] / value for key, value in own.items()]
+    if min(ratios) < .95 and max(ratios) > 1.05:
+        return 1.0
+    return sum(min(1.5, ratio) for ratio in ratios) / len(ratios)
+
+
+def evidence(raw, market, rates, item, parsed, spec):
+    plans = market.get("plans") or {}
+    if not plans.get("market"):
+        return None
+    unit = market["price"]["currency"]
+    own = _strength(item or {}, parsed, spec)
+    now = time.time()
+    rows = []
+    for row in raw.get("observations") or []:
+        if not market.get("converted") and row["currency"] != unit:
+            continue
+        price = row["amount"] * (rates[row["currency"]] if market.get("converted") else 1)
+        stamp = row.get("listed")
+        age = (now - stamp) / _HOUR if stamp and 0 < stamp <= now else None
+        rows.append((round(price, 2), age, _compare(own, row.get("rolls") or {})))
+    if len(rows) < 5:
+        return None
+    tiers = {}
+    for key, plan in plans.items():
+        amount = plan["amount"]
+        if plan["currency"] != unit:
+            if not rates.get(unit) or not rates.get(plan["currency"]):
+                return None
+            amount *= rates[plan["currency"]] / rates[unit]
+        price = round(amount, 2)
+        tiers[key] = dict(cheaper=sum(p < price for p, _, _ in rows),
+                          stronger=sum(p <= price and r is not None and r > 1.05 for p, _, r in rows),
+                          at_or_below=sum(p <= price for p, _, _ in rows),
+                          price=price)
+    ages = [a for _, a, _ in rows if a is not None]
+    ratios = [r for _, _, r in rows if r is not None]
+    profile = {**own, **{k: spec[k] for k in ("min_armour", "min_evasion", "min_energy_shield") if spec.get(k)}}
+    group = [parsed.get("item_class"), parsed.get("rarity"), spec.get("item_name") or "",
+             bool(spec.get("corrupted")), sorted(profile)]
+    return dict(tiers=tiers, sample=len(rows), dated=len(ages), old=sum(a >= 24 for a in ages),
+                compared=len(ratios), behind=sum(r > 1.05 for r in ratios), ahead=sum(r < .95 for r in ratios),
+                group=group, profile=profile, rates={k: rates[k] for k in UNITS if rates.get(k)}, unit=unit)
+
+
+def _personal(history, league, signals):
+    """Use historical FX at appraisal time. A withdrawal or short exposure is inconclusive."""
+    if not league or not signals["group"][0] or not (signals["profile"] or signals["group"][2]):
+        return []
+    rows = []
+    for row in history:
+        event = row.get("outcome") or {}
+        if event.get("status") not in ("sold", "unsold"):
+            continue
+        sale = row["sale"]
+        old = sale.get("outlook") or {}
+        if old.get("group") != signals["group"] or (sale.get("market") or {}).get("league") != league:
+            continue
+        prior = old.get("profile") or {}
+        if any(not isinstance(prior.get(k), (float, int)) or not .8 <= prior[k] / v <= 1.25
+               for k, v in signals["profile"].items()):
+            continue
+        hours = event.get("hours")
+        amount = event.get("amount")
+        if not isinstance(hours, (float, int)) or not isinstance(amount, (float, int)) or amount <= 0:
+            continue
+        if event["status"] == "unsold" and hours < 24:
+            continue
+        unit = signals["unit"]
+        if event.get("currency") != unit:
+            fx = old.get("rates") or {}
+            if not fx.get(event.get("currency")) or not fx.get(unit):
+                continue
+            amount *= fx[event["currency"]] / fx[unit]
+        rows.append((amount, event["status"] == "sold" and hours <= 24))
+    return rows
+
+
+def reconcile(sale, signals, history, merchant=()):
+    """Recompute on each parallel result without mutating earlier previews or the offer cache."""
+    market = sale["market"]
+    history = _personal(history, market.get("league"), signals)
+    size = signals["sample"]
+    matched = signals["compared"]
+    covered = matched >= max(5, size / 2)
+    behind = covered and signals["behind"] >= .6 * matched
+    ahead = covered and signals["ahead"] >= .6 * matched
+    stale = signals["dated"] >= max(5, size * .75) and signals["old"] >= .6 * signals["dated"]
+    crowded = (market.get("liquidity") or {}).get("reason") == "competition"
+    weak = sale.get("buyer_fit") == "weak" or (sale["ai"] and sale["decision"] == "skip")
+    niche = sale.get("buyer_fit") == "niche"
+    tiers = {}
+    previous = 3
+    for key in ("quick", "market", "patient"):
+        tier = signals["tiers"].get(key)
+        if not tier:
+            continue
+        # A manual outcome can refer to the same sale. Never add the two samples.
+        recorded = [won for price, won in merchant if abs(price / tier["price"] - 1) <= .15]
+        manual = [won for price, won in history if abs(price / tier["price"] - 1) <= .15]
+        outcomes = recorded if recorded and (len(recorded) >= 3 or not manual) else manual
+        wins, n = sum(outcomes), len(outcomes)
+        score = int(ahead) - int(behind) - int(niche) - 2 * int(weak)
+        score -= int(stale) + int(crowded) + int(tier["stronger"] >= max(2, size * .25))
+        score -= int(tier["cheaper"] >= .6 * size or (key == "patient" and tier["cheaper"] >= .5 * size))
+        score += int(key == "quick" and tier["cheaper"] <= .25 * size)
+        positive = n >= 3 and wins * 3 >= 2 * n
+        negative = n >= 3 and wins * 3 <= n
+        score += 2 if positive else -2 if negative else 0
+        # The levels are qualitative. Never treat a fresh listing as a completed sale.
+        uncertain = not covered and n < 3 and not stale and not weak
+        competitive = ahead or (key == "quick" and (market.get("liquidity") or {}).get("level") == "high")
+        backed = positive or (competitive and signals["dated"] >= .75 * size and not stale and not crowded)
+        rank = 0 if score < 0 else 2 if score >= 1 and backed else 1
+        rank = min(previous, rank)
+        if not uncertain:
+            previous = rank
+        tiers[key] = {**tier, "chance": "unknown" if uncertain else ("low", "medium", "high")[rank],
+                      "wins": wins, "trials": n}
+        if recorded and outcomes is recorded:
+            tiers[key]["merchant"] = True
+    central = tiers["market"]
+    best = tiers.get("quick", central)
+    reason = "stronger" if behind else "stale" if stale else "crowded" if crowded else "fit" if weak else "normal"
+    if best["chance"] == "low" and (behind or stale or weak or best["trials"] >= 3):
+        sale["decision"] = "skip"
+    elif best["chance"] == "unknown" and (crowded or niche):
+        sale["decision"] = "check"
+    elif best["chance"] == "low":
+        sale["decision"] = "check"
+    elif sale["decision"] != "list" and not weak and (ahead or best["chance"] == "high"):
+        sale["decision"] = "list"
+    elif not sale["ai"] and sale["decision"] == "skip":
+        sale["decision"] = "check"
+    pick = None
+    if sale["decision"] == "list":
+        pick = "quick" if central["chance"] == "low" and "quick" in tiers else "market"
+    if best["trials"] >= 3 and best["wins"] * 3 <= best["trials"] and best["chance"] == "low":
+        reason = "past"
+    sale["outlook"] = {**signals, "tiers": tiers, "pick": pick, "reason": reason,
+                       "after": "quick" if pick == "market" and "quick" in tiers else None}

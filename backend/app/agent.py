@@ -1822,6 +1822,7 @@ async def _run_codex_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
     image_paths: list[str] | None = None,
+    item_job: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute one turn via OpenAI Codex CLI (`codex --search exec --json --sandbox workspace-write -`)."""
     del conversation_id  # Codex exec runs statelessly with recent history in prompt
@@ -1838,6 +1839,12 @@ async def _run_codex_turn(
         "-c",
         "sandbox_workspace_write.network_access=true",
     ]
+    if item_job:
+        # Item translation and appraisal are self-contained. No wiki, agent tools or chat history needed.
+        cmd = [
+            bin_path, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+            "-c", "model_reasoning_effort=low", "-c", "web_search=disabled",
+        ]
     if model:
         cmd.extend(["-m", model])
     for img_path in image_paths or []:
@@ -2857,6 +2864,7 @@ async def _stream_cli_attempt(
     image_paths: list[str] | None,
     collected_tokens: list[str],
     state: dict[str, Any],
+    item_job: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run one CLI turn, forwarding tokens/status and recording ok/error/usage in ``state``."""
     async for ev in _run_cli_turn(
@@ -2867,6 +2875,7 @@ async def _stream_cli_attempt(
         timeout_seconds=timeout_seconds,
         conversation_id=conversation_id,
         image_paths=image_paths or None,
+        **({"item_job": True} if item_job else {}),
     ):
         etype = ev.get("type")
         if etype == "token":
@@ -2901,6 +2910,7 @@ async def _run_cli_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
     image_paths: list[str] | None = None,
+    item_job: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     kwargs: dict[str, Any] = {
         "model": model,
@@ -2913,6 +2923,8 @@ async def _run_cli_turn(
     elif provider == "codex":
         runner = _run_codex_turn
         kwargs["image_paths"] = image_paths
+        if item_job:
+            kwargs["item_job"] = True
     elif provider == "claude":
         runner = _run_claude_turn
     elif provider == "opencode":
@@ -2953,6 +2965,7 @@ async def run_cli_oneshot(prompt: str, timeout_seconds: int = 90) -> str | None:
                 image_paths=None,
                 collected_tokens=tokens,
                 state=state,
+                item_job=True,
             ):
                 pass
         except Exception as exc:  # a broken CLI must not take the caller down

@@ -167,6 +167,9 @@ class ItemTextTable:
         self.base_types: dict[str, str] = {k.lower(): v for k, v in data.get("base_types", {}).items()}
         self.words: dict[str, str] = {k.lower(): v for k, v in data.get("words", {}).items()}
         self.labels: dict[str, str] = {k.lower(): v for k, v in data.get("labels", {}).items()}
+        if self.language == "Russian":
+            # Clipboard labels differ from the inflected sort label in ClientStrings.
+            self.labels.update({"качество": "Quality", "расколотый предмет": "Fractured Item"})
         # Longest first, so 'Asker Büyük Miğferi' wins over a shorter base inside it
         self._bases_by_length = sorted(
             ((_lower_same_length(k), v) for k, v in data.get("base_types", {}).items()), key=lambda kv: -len(kv[0])
@@ -246,6 +249,26 @@ class ItemTextTable:
             out = re.sub(r"\s*（", " (", out).replace("）", ")")
         return None if unknown else out
 
+    def _property_value(self, label: str, value: str) -> str | None:
+        if label == "Sockets":
+            return value
+        if self.language == "Russian":
+            if label == "Requires":
+                # The dictionary has «Инт.» and «Ловк.», but item copies often omit the dot.
+                value = re.sub(
+                    r"\b(Инт|Ловк)\b\.?", lambda m: self.labels.get(m[1].lower() + ".", m[0]),
+                    value, flags=re.IGNORECASE,
+                )
+            elif label in ("Grants Skill", "Grants Skill if in off hand"):
+                grant = re.fullmatch(r"(.+?)\s+(\d+)\s+уровня", value.strip(), re.IGNORECASE)
+                if grant:
+                    gems = load_gem_table("ru")
+                    names = [en for en, ru in gems.names.items() if ru.casefold() == grant[1].casefold()] if gems else []
+                    if len(names) == 1:
+                        return f"Level {grant[2]} {names[0]}"
+                    return None
+        return self.words_in(value)
+
     def header_name(self, line: str) -> tuple[str, bool]:
         """Translate a name line; returns (text, is_base_type)."""
         low = line.lower()
@@ -298,13 +321,19 @@ class ItemTextTable:
                     lines.append(TranslatedLine(line, name, is_base or name != line, is_base=is_base, is_name=True))
                     continue
                 if m and label:
-                    # 'Sockets: S S' has the same letters in every language
-                    value = m.group(2) if label == "Sockets" else self.words_in(m.group(2))
+                    value = self._property_value(label, m.group(2))
                     if value is None and label in _TAGGED_PROPERTIES and (tagged := _VALUE_TAG_RE.match(m.group(2))):
                         value = tagged.group(1)
                     known = value is not None
                     value = _DECIMAL_COMMA_RE.sub(".", m.group(2) if value is None else value)
                     lines.append(TranslatedLine(line, f"{label}: {value}".rstrip(), known))
+                    continue
+                if self.language == "Russian" and line.lower().replace("ё", "е") == (
+                    "поместите в доступное гнездо для самоцвета на дереве пассивных умений. "
+                    "щелкните правой кнопкой мыши, чтобы вынуть из гнезда."
+                ):
+                    lines.append(TranslatedLine(line, "Place into an allocated Jewel Socket on the Passive Skill Tree. "
+                                               "Right click to remove from the Socket.", True))
                     continue
                 translated = self.mod_line(line)
                 mods_seen = mods_seen or translated is not None

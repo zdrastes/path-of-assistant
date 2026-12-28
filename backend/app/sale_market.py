@@ -1,0 +1,220 @@
+"""Appraisal-only currency conversion and liquidity signals from the same trade search."""
+from __future__ import annotations
+
+import asyncio
+import math
+import statistics
+import threading
+import time
+
+import httpx
+
+from app.tools.trade_price import MIN_LISTINGS_FOR_CONFIDENCE, _fmt_amount
+
+RATES_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+_TTL = 15 * 60
+_RETRY = 2 * 60
+_cache: dict[str, tuple[float, dict[str, float]]] = {}
+_lock = threading.Lock()
+_UNITS = ("exalted", "chaos", "divine", "regal", "alch", "vaal", "aug", "transmute")
+
+
+def _fetch(league: str) -> dict:
+    response = httpx.get(RATES_URL, params={"league": league, "type": "Currency"}, timeout=2.5)
+    response.raise_for_status()
+    return response.json()
+
+
+def _load(league: str) -> dict[str, float]:
+    # Only a league name leaves this process. No session cookies, build, item or seller data.
+    with _lock:
+        expiry, rates = _cache.get(league, (0, {}))
+        if expiry > time.monotonic():
+            return rates
+        try:
+            values = {}
+            for row in _fetch(league)["lines"]:
+                if not isinstance(row, dict):
+                    continue
+                amount, unit = row.get("primaryValue"), row.get("id")
+                if isinstance(unit, str) and type(amount) in (float, int) and 1e-12 < amount < 1e12:
+                    values[unit] = amount
+            base = values["exalted"]
+            rates = {unit: amount / base for unit, amount in values.items()}
+        except (httpx.HTTPError, KeyError, ValueError, TypeError, OSError):
+            rates = {}
+        _cache[league] = (time.monotonic() + (_TTL if rates else _RETRY), rates)
+        return rates
+
+
+async def rates_for(league: str) -> dict[str, float]:
+    if not league:
+        return {}
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_load, league), timeout=3)
+    except (TimeoutError, RuntimeError):
+        return {}
+
+
+def _discount(amount: float, currency: str, rates: dict) -> dict | None:
+    """Aim for 10% below an undifferentiated floor, in whole tradable units only."""
+    base = rates.get(currency, 1)
+    choices = []
+    for unit in dict.fromkeys((currency, *_UNITS)):
+        ratio = 1 if unit == currency else rates.get(unit, 0) / base if currency in rates else 0
+        if not ratio or ratio > 1:
+            continue
+        count = round(amount * .90 / ratio)
+        if count <= 0 or (unit != currency and count > 1000):
+            continue
+        equivalent = count * ratio
+        discount = 1 - equivalent / amount
+        if .04999 <= discount <= .20001 and 0 < _fmt_amount(equivalent) < amount:
+            choices.append((abs(discount - .1), {"amount": count, "currency": unit,
+                            "equivalent": _fmt_amount(equivalent), "discount": round(discount * 100)}))
+    return min(choices, key=lambda x: x[0])[1] if choices else None
+
+
+def _listing_options(amount: float, currency: str, rates: dict) -> list[tuple[float, dict]]:
+    """Closest whole quotes first. Compare all tiers in the sample's currency."""
+    nearest = math.floor(amount + .5)
+    options = []
+    if nearest > 0:
+        options.append((nearest, {"amount": nearest, "currency": currency}))
+    base = rates.get(currency)
+    if amount == nearest or not base:
+        return options
+    for unit in _UNITS:
+        rate = rates.get(unit)
+        if unit == currency or not rate:
+            continue
+        count = math.floor(amount * base / rate + .5)
+        if not 1 <= count <= 1000:
+            continue
+        value = count * rate / base
+        equivalent = _fmt_amount(value)
+        # Allow the old, wider tolerance only below one unit where whole asks are scarce.
+        if equivalent > 0 and abs(value / amount - 1) <= (.2 if amount < 1 else .05):
+            options.append((value, {"amount": count, "currency": unit, "equivalent": equivalent}))
+    return sorted(options, key=lambda pair: abs(pair[0] - amount))
+
+
+def _plans(targets: dict | None, rates: dict) -> dict:
+    if not targets:
+        return {}
+    currency = targets["currency"]
+    options = {key: _listing_options(targets[key], currency, rates)
+               for key in ("quick", "market", "patient")}
+    # Choose the closest market quote that keeps the most distinct observed tiers.
+    # Require strict ordering even at the precision shown in the overlay.
+    plans = {}
+    for value, market in options["market"]:
+        candidate = {"market": market}
+        for key, direction in (("quick", -1), ("patient", 1)):
+            if targets[key] == targets["market"]:
+                continue
+            for other, quote in options[key]:
+                if (_fmt_amount(other) - _fmt_amount(value)) * direction > 0:
+                    candidate[key] = quote
+                    break
+        if len(candidate) > len(plans):
+            plans = candidate
+    if plans and targets["quick"] == targets["market"]:
+        market = plans["market"]
+        if discounted := _discount(market["amount"], market["currency"], rates):
+            plans["quick"] = discounted
+    return plans
+
+
+def _liquidity(sample: list[tuple], total: int, targets: dict | None) -> dict:
+    unknown = {"level": "unknown", "reason": "insufficient"}
+    if not targets or len(sample) < MIN_LISTINGS_FOR_CONFIDENCE:
+        return unknown
+    now = time.time()
+    ages = [now - t for _, t in sample if t and 0 < t <= now]
+    tied = sum(abs(v / targets["market"] - 1) <= .01 for v, _ in sample)
+    if total >= 100 and tied >= .6 * len(sample):
+        return {"level": "low", "reason": "competition"}
+    if len(ages) < max(5, .75 * len(sample)):
+        return unknown
+    if statistics.median(ages) >= 3 * 86400:
+        return {"level": "low", "reason": "old"}
+    if (total < 100 and sum(a <= 86400 for a in ages) >= 2 * len(ages) / 3
+            and targets["patient"] <= targets["quick"] * 1.4):
+        return {"level": "high", "reason": "recent"}
+    return {"level": "medium", "reason": "mixed"}
+
+
+def _reference_band(sample: list[tuple], unit: str) -> tuple[dict, int] | None:
+    """A competitive group for dispersed asks. Avoid isolated lows and separated markets."""
+    prices = sorted(p for p, _ in sample)
+    if len(prices) < 10:
+        return None
+    # Look only near the floor. A handful of cheap outliers must not anchor
+    # the whole range, nor can a wall of much dearer listings set the price.
+    band = []
+    for start in range(len(prices) // 10, len(prices) // 4 + 1):
+        group = [p for p in prices[start:] if p <= 3 * prices[start]]
+        if len(group) >= max(MIN_LISTINGS_FOR_CONFIDENCE, .4 * len(prices)) and len(set(group)) >= 3:
+            band = group
+            break
+    if not band:
+        return None
+    low = _fmt_amount(band[(len(band) - 1) // 4])
+    high = _fmt_amount(band[math.ceil(.9 * (len(band) - 1))])
+    if low <= 0 or high <= low:
+        return None
+    # Pick a real interior ask nearest the median when many sellers share the floor.
+    middle = statistics.median(band)
+    inner = [p for p in band if low < _fmt_amount(p) < high]
+    center = min(inner, key=lambda p: abs(p - middle)) if inner else middle
+    return {"currency": unit, "quick": low, "market": _fmt_amount(center), "patient": high}, len(band)
+
+
+def estimate(raw: dict, rates: dict[str, float]) -> dict:
+    """Never modify the guard's cache. Only combine currencies if every rate is known."""
+    result = {k: v for k, v in raw.items() if k not in ("observations", "roll_medians")}
+    price = raw.get("price")
+    if not price:
+        return result
+    observations = raw.get("observations") or []
+    main = price["currency"]
+    units = {entry["currency"] for entry in observations}
+    convert = len(units) > 1 and units.issubset(rates)
+    unit = "exalted" if convert else main
+    sample = [(row["amount"] * (rates[row["currency"]] if convert else 1), row.get("listed"))
+              for row in observations if convert or row["currency"] == main]
+    targets = raw.get("targets")
+    if convert:
+        amounts = sorted(x[0] for x in sample)
+        n = len(amounts)
+        trimmed = amounts[n // 10:]
+        lo = trimmed[(len(trimmed) - 1) // 4]
+        hi = trimmed[math.ceil(3 * (len(trimmed) - 1) / 4)]
+        median = _fmt_amount(statistics.median(trimmed))
+        result["price"] = {"currency": unit, "min": _fmt_amount(amounts[0]), "max": _fmt_amount(amounts[-1]),
+                           "median": median, "listings": n}
+        flags = {**raw["reliability"], "mixed_currency": False, "listings": n,
+                 "low_confidence": n < MIN_LISTINGS_FOR_CONFIDENCE}
+        result["reliability"] = flags
+        targets = None
+        if not flags["partial"] and not flags["low_confidence"] and hi <= 3 * lo and _fmt_amount(lo) > 0:
+            targets = {"quick": _fmt_amount(lo), "market": median, "patient": _fmt_amount(hi), "currency": unit}
+        result["targets"] = targets
+        result["converted"] = True
+    result["liquidity"] = _liquidity(sample, raw.get("total", 0), targets)
+    reliability = result.get("reliability") or {}
+    if (not targets and not raw.get("error") and (convert or len(units) == 1)
+            and not any(reliability.get(k, True) for k in ("partial", "low_confidence", "mixed_currency"))):
+        band = _reference_band(sample, unit)
+        if band:
+            targets, result["reference_count"] = band
+    result["plans"] = plans = _plans(targets, rates)
+    result["quick_sale"] = ({k: plans["quick"][k] for k in ("amount", "currency")} if "quick" in plans else None)
+    if rates and unit in rates:
+        quote_units = [plans.get(key, {}).get("currency") for key in ("market", "quick", "patient")]
+        currency = unit if unit != "exalted" else next(
+            (c for c in (*quote_units, main, "divine") if c in rates and c != "exalted"), None)
+        if currency and _fmt_amount(rates[currency]) > 0:
+            result["exchange"] = {"amount": _fmt_amount(rates[currency]), "currency": currency}
+    return result

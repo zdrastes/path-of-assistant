@@ -697,6 +697,25 @@ JAPANESE_HELM = """アイテムクラス：兜
 """
 
 
+@pytest.mark.parametrize("suffix", ["Инт", "Инт."])
+def test_russian_requirements_and_granted_skill_do_not_wait_for_cli(suffix):
+    raw = (
+        "Класс предмета: Кольца\nРедкость: Редкий\nЗов бури\nКольцо с рубином\n--------\n"
+        f"Требуется: Уровень 32, 17 Сила, 38 {suffix}, 12 Ловк\n--------\n"
+        "Уровень предмета: 48\n--------\nДарует умение: Спасение от огня 13 уровня\n--------\n+42 к силе"
+    )
+    async def no_cli(*args):
+        pytest.fail("the game's own labels and skill table should cover these lines")
+
+    out = asyncio.run(translate_item_to_english(raw, runner=no_cli))
+    assert out["source"] == "game data"
+    assert "Requires: Level 32, 17 Str, 38 Int, 12 Dex" in out["text"]
+    assert "Grants Skill: Level 13 Purity of Fire" in out["text"]
+    assert item_numbers(out["text"]) == item_numbers(raw)
+    unknown = item_translate.translate_item_offline(raw.replace("Спасение от огня", "Неизвестный навык"))
+    assert not unknown["ok"] and "Неизвестный навык" in unknown["unknown"][0]
+
+
 def test_french_portuguese_and_japanese_items_translate_offline():
     from app.item_translate import detect_language, translate_item_offline
 

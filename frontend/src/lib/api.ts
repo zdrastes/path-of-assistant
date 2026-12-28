@@ -638,13 +638,112 @@ export interface ItemPriceResult {
   error?: string;
   message?: string;
   url?: string;
+  league?: string;
+  quick_sale?: { amount: number; currency: string } | null;
+  targets?: { quick: number; market: number; patient: number; currency: string } | null;
+  plans?: Partial<Record<"quick" | "market" | "patient", {
+    amount: number; currency: string; discount?: number;
+    /** Value in the sample currency, or in the market quote's currency for a calculated discount. */
+    equivalent?: number;
+  }>>;
+  liquidity?: {
+    level: "high" | "medium" | "low" | "unknown";
+    reason: "competition" | "recent" | "old" | "mixed" | "insufficient";
+  };
+  converted?: boolean;
+  exchange?: { amount: number; currency: string };
   total?: number;
-  price?: { currency: string; median: number; listings: number } | null;
+  price?: { currency: string; min?: number; median: number; max?: number; listings: number } | null;
   cheapest_price?: { amount: number; currency: string } | null;
-  reliability?: { low_confidence: boolean };
+  reliability?: { low_confidence: boolean; partial: boolean; mixed_currency: boolean };
+}
+
+export interface RollComparison {
+  line: string;
+  own: number;
+  median: number;
+  count: number;
+}
+
+export type SaleTier = "quick" | "market" | "patient";
+export type MerchantReceipt = {
+  name: string; base: string; league: string; sold: number; elapsed: number | null;
+  amount: number; currency: string; changed: boolean;
+};
+export type MerchantState = {
+  linked: boolean; paired: boolean; synced: number | null; league: string | null; partial: boolean; sales: MerchantReceipt[];
+};
+export async function merchantRequest(action: "read" | "connect" | "unlink" | "erase") {
+  const suffix = action === "connect" ? "/connect" : action === "erase" ? "?erase=true" : "";
+  const res = await fetch(`${API_BASE}/api/overlay/merchant${suffix}`, {
+    method: action === "read" ? "GET" : action === "connect" ? "POST" : "DELETE", cache: "no-store",
+  });
+  if (!res.ok) throw new Error("merchant");
+  return res.json();
+}
+
+export type SaleOutcome = {
+  status: "sold" | "unsold" | "removed";
+  amount?: number;
+  currency?: string;
+  hours?: number;
+};
+
+export interface ItemSale {
+  outlook?: {
+    tiers: Partial<Record<SaleTier, {
+      chance: "high" | "medium" | "low" | "unknown";
+      cheaper: number; stronger: number; wins: number; trials: number;
+    }>>;
+    pick?: SaleTier | null;
+    after?: SaleTier | null;
+    reason: "stronger" | "stale" | "crowded" | "fit" | "past" | "normal";
+    compared: number; dated: number; old: number; sample: number;
+  };
+  pending: boolean;
+  rates_pending?: boolean;
+  decision: "list" | "skip" | "check";
+  ai: boolean;
+  explanation?: string;
+  market?: ItemPriceResult;
+  comparisons?: RollComparison[];
+  craft?: {
+    status: "promising" | "limited" | "check" | "full" | "locked" | "unique" | "unknown";
+    prefixes?: number;
+    suffixes?: number;
+  };
+}
+
+export interface SaleHistoryEntry {
+  outcome?: SaleOutcome;
+  at: number;
+  name: string;
+  base: string;
+  sale: ItemSale;
+  value?: OverlayItemValue | null;
+}
+
+export async function getSaleHistory(signal: AbortSignal): Promise<SaleHistoryEntry[]> {
+  const res = await fetch(`${API_BASE}/api/overlay/sale-history`, { cache: "no-store", signal });
+  if (!res.ok) throw new Error("Cannot read appraisal history");
+  return (await res.json()).entries;
+}
+
+export async function saveSaleOutcome(at: number, outcome?: SaleOutcome): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/overlay/sale-history/outcome`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ at, ...(outcome ?? { status: "reset" }) }),
+  });
+  if (!res.ok) throw new Error("Cannot save sale outcome");
+}
+
+export async function clearSaleHistory(): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/overlay/sale-history`, { method: "DELETE" });
+  if (!res.ok) throw new Error("Cannot clear appraisal history");
 }
 
 export interface OverlayComparisonResult {
+  sale?: ItemSale;
   item_value?: OverlayItemValue;
   verdict: "upgrade" | "sidegrade" | "downgrade" | "inspect";
   /** Set once this item was equipped into the session build. */
@@ -747,7 +846,7 @@ export async function compareOverlayItem(
   options?: {
     sessionId?: string | null;
     slotOverride?: string | null;
-    source?: "manual" | "clipboard" | "hotkey";
+    source?: "manual" | "clipboard" | "hotkey" | "appraise";
     /** Judge the item alone; without it the server falls back to the newest build. */
     withoutBuild?: boolean;
   }

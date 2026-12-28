@@ -218,6 +218,10 @@ export default function OverlaySettingsPanel() {
             />
           </label>
           <div className="flex items-center justify-between gap-2">
+            <span>{t("sale.title")}</span>
+            <kbd className="font-mono text-[#dfba78]">Alt+E / Ctrl+Alt+C</kbd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
             <span>{t("overlay.drawer_key")}</span>
             <span className="flex gap-1.5">
               <button

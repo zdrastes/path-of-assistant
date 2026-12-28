@@ -138,11 +138,12 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
   };
 
   const handleUpdate = async () => {
-    if (updating || restarting) return;
+    if (updating || restarting || updateStatus.state !== "update_available" || !updateStatus.latest) return;
+    if (!window.confirm(t("settings.confirm_fork", { version: updateStatus.latest }))) return;
     setUpdating(true);
     setUpdateResult(null);
     try {
-      const result = await runAppUpdate();
+      const result = await runAppUpdate(updateStatus.release_url);
       setUpdateResult(result);
       if (result.status === "updated" || result.status === "up_to_date") {
         setUpdateStatus((prev) => ({
@@ -445,6 +446,7 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
               <span className="text-[#9c8985]">
                 Path of Assistant{currentVersion ? ` v${currentVersion}` : ""}
               </span>
+              <span className="text-[11px] text-[#cbb5a1]">{t("settings.manual_releases")}</span>
               {updateStatus.state === "checking" && (
                 <span className="inline-flex items-center gap-1 text-[#8a7672]">
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -475,7 +477,7 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
                 </span>
               )}
               {updateStatus.state === "error" && updateStatus.message && (
-                <span className="text-[#8a7672]">{ts(updateStatus.message)}</span>
+                <span className="text-[#8a7672]">{updateStatus.message === "No releases found." ? t("settings.no_releases") : ts(updateStatus.message)}</span>
               )}
             </div>
 
@@ -534,12 +536,13 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
               </a>
               <a
                 href={GITHUB_REPO_URL}
+                title="zdrastes/path-of-assistant"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#dfba78] transition hover:text-[#f3dca4]"
               >
                 <Github className="h-3.5 w-3.5" />
-                GitHub
+                GitHub · zdrastes
                 <ExternalLink className="h-3 w-3" />
               </a>
             </div>

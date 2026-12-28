@@ -30,10 +30,12 @@ import contextlib
 import json
 import math
 import os
+import re
 import statistics
 import time
 import uuid
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import quote
@@ -400,12 +402,81 @@ async def _process_lock(guard: RateGuard) -> AsyncIterator[None]:
                 lock.unlink()
 
 
+_ROLL = re.compile(r"-?\d+(?:\.\d+)?")
+_TRADE_TAG = re.compile(r"\[(?:[^\[\]|]*\|)?([^\[\]|]+)\]")
+_DPS = {"physical_dps": "pDPS", "elemental_dps": "eDPS", "total_dps": "DPS"}
+
+
+def _rolls(lines: list[str], dps: dict) -> dict[str, tuple[str, float]]:
+    """Single rolls only. Two lines with the same shape on one item are ambiguous."""
+    rolls = {}
+    seen = set()
+    for line in lines:
+        # Newer trade responses wrap the rendered line in a description object.
+        if isinstance(line, dict):
+            line = line.get("description")
+        if not isinstance(line, str) or len(line) > 400:
+            continue
+        line = _TRADE_TAG.sub(r"\1", line)
+        values = _ROLL.findall(line)
+        if len(values) != 1:
+            continue
+        key = " ".join(_ROLL.sub("#", line).lower().split())
+        if key == _trade.CHARM_SLOTS + "s":
+            key = _trade.CHARM_SLOTS
+        if key in seen:
+            rolls.pop(key, None)
+            continue
+        seen.add(key)
+        rolls[key] = (line, float(values[0]))
+    for label in _DPS.values():
+        number = dps.get(label.lower())
+        if isinstance(number, (int, float)) and 0 < number < 1e9:
+            rolls[label] = (label, number)
+    return rolls
+
+
+def _offer_rolls(item: dict) -> dict:
+    """Keep numeric rolls with their ask, without seller, account or listing identifiers."""
+    lines = [line for field in ("explicitMods", "fracturedMods")
+             if isinstance(item.get(field), list) for line in item[field]]
+    # Include the belt's searchable slot count without mixing other implicit
+    # values (life, resistances, etc.) into the explicit roll comparison.
+    implicit = item.get("implicitMods")
+    if isinstance(implicit, list):
+        slots = _rolls(implicit, {}).get(_trade.CHARM_SLOTS)
+        if slots:
+            lines.append(slots[0])
+    extended = item.get("extended")
+    return {key: value for key, (_, value) in
+            _rolls(lines, extended if isinstance(extended, dict) else {}).items() if math.isfinite(value)}
+
+
+def _roll_medians(items: list[dict]) -> dict:
+    samples: dict[str, list[float]] = {}
+    for rolls in items:
+        for key, roll in rolls.items():
+            samples.setdefault(key, []).append(roll)
+    return {key: {"median": _fmt_amount(statistics.median(values)), "count": len(values)}
+            for key, values in samples.items() if len(values) >= 3}
+
+
+def compare_rolls(market: dict, explicits: list[str], dps: dict) -> list[dict]:
+    """Compare only like-for-like lines, even for two items sharing a cached search."""
+    medians = market.get("roll_medians") or {}
+    rolls = _rolls(explicits, {label.lower(): dps.get(k) for k, label in _DPS.items()})
+    return [{"line": line, "own": _fmt_amount(roll), **medians[key]}
+            for key, (line, roll) in rolls.items() if key in medians]
+
+
 def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = False) -> dict[str, Any]:
     """Cheapest listing and the median asking price among the cheapest listings (asking prices, not sales).
 
     The API returns listings sorted by value across currencies, so the first priced one is the cheapest.
     """
     by_currency: dict[str, list[float]] = {}
+    comparable_items: dict[str, list[dict]] = {}
+    observations = []
     cheapest = []
     first: tuple[float, str] | None = None
     read = 0
@@ -418,13 +489,24 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
             amount = float(amount)
         except (TypeError, ValueError):
             continue
-        if not currency:
+        if not isinstance(currency, str) or not currency or not math.isfinite(amount) or amount <= 0:
             continue
         read += 1
         if first is None:
             first = (amount, currency)
         by_currency.setdefault(currency, []).append(amount)
+        indexed = (it.get("listing") or {}).get("indexed")
+        try:
+            stamp = datetime.fromisoformat(indexed)
+            listed = int(stamp.timestamp()) if stamp.tzinfo else None
+        except (ValueError, TypeError, OSError, OverflowError):
+            listed = None
         item = it.get("item") or {}
+        if not isinstance(item, dict):
+            item = {}
+        rolls = _offer_rolls(item)
+        observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls})
+        comparable_items.setdefault(currency, []).append(rolls)
         if len(cheapest) < CHEAPEST_SHOWN:
             name = " ".join(x for x in (item.get("name"), item.get("typeLine") or item.get("baseType")) if x)
             cheapest.append({
@@ -486,7 +568,21 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         )
     if partial:
         summary += " Partial: not all of the cheapest listings could be read."
+    # Suggest a competitive observed ask, never a currency conversion or an invented discount.
+    # A very wide middle half usually means the filters mixed different kinds of rolls.
+    q1 = trimmed[(len(trimmed) - 1) // 4]
+    q3 = trimmed[math.ceil(3 * (len(trimmed) - 1) / 4)]
+    quick_sale = None
+    targets = None
+    if not (partial or reliability["low_confidence"] or reliability["mixed_currency"]) and q3 <= 3 * q1:
+        if _fmt_amount(q1) > 0:
+            quick_sale = {"amount": _fmt_amount(q1), "currency": main}
+            targets = {"quick": _fmt_amount(q1), "market": price["median"], "patient": _fmt_amount(q3),
+                       "currency": main}
     return {"summary": summary, "total": total, "price": price, "cheapest_price": cheapest_price,
+            "quick_sale": quick_sale, "targets": targets,
+            "observations": observations,
+            "roll_medians": _roll_medians(comparable_items.get(main, [])),
             "other_currencies": others, "cheapest": cheapest, "reliability": reliability}
 
 
@@ -649,7 +745,9 @@ async def price_check(
     if not price_check_enabled():
         return _disabled(spec, data)
 
-    spec_key = "spec:" + json.dumps(spec, sort_keys=True, default=str)
+    # Earlier specs resolved built-in belt slots as explicit modifiers. Never reuse
+    # that pre-resolution result. The exact query cache and request budgets remain valid.
+    spec_key = "spec:v2:" + json.dumps(spec, sort_keys=True, default=str)
     try:
         if data is None:
             # Building the query needs the trade data, which may have to be downloaded. First see,
@@ -817,7 +915,7 @@ async def _locked_price_check(
 
     return remember({
         **base,
-        **summarize_listings(items, total, partial=partial),
+        **summarize_listings(items, total, partial=partial or len(items) < min(len(ids), LISTINGS_TO_READ)),
         "note": "Asking prices of live listings (instant buyout / in person), cheapest first; not completed sales.",
         "disclosure": DISCLOSURE,
     })

@@ -1,0 +1,106 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ChevronRight, Store } from "lucide-react";
+import { merchantRequest, MerchantState } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+
+export default function MerchantSales({revision}: {revision: number}) {
+  const {lang} = useI18n();
+  const tr = (ru: string, en: string) => lang === "ru" ? ru : en;
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<MerchantState>();
+  const [key, setKey] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [limit, setLimit] = useState(20);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let ignore = false;
+    if (open) merchantRequest("read").then(s => {
+      if (!ignore) { setState(s); setFailed(false); if (s.paired) setKey(""); }
+    }).catch(() => { if (!ignore) setFailed(true); });
+    return () => {ignore = true;};
+  }, [open, revision]);
+  async function act(action: "connect" | "unlink" | "erase") {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const result = await merchantRequest(action);
+      setKey(result.key ?? "");
+      setCopied(false);
+      setConfirm(false);
+      setState(await merchantRequest("read"));
+    } catch {setFailed(true);}
+    finally {setBusy(false);}
+  }
+  function duration(seconds: number | null) {
+    if (seconds === null) return tr("Срок неизвестен", "Duration unknown");
+    const mins = Math.floor(seconds/60);
+    return tr("От индексации ≈ ", "Since indexing ≈ ") +
+      (mins < 1 ? tr("<1 мин","<1 min") :
+       (mins >= 60 ? Math.floor(mins/60) + tr(" ч ", " h ") : "") + mins%60 + tr(" мин", " min"));
+  }
+  const stamp = (s:number) => new Date(s*1000).toLocaleString(lang, {
+    day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"
+  });
+  const button = "rounded border border-[#6b4628] bg-[#2c1c12] px-2 py-1 text-[#ebc88e] hover:bg-[#402817] disabled:opacity-50";
+  return <section data-merchant className="overflow-hidden rounded-lg border border-[#594026] bg-[#1d120d]">
+    <button className="flex w-full items-center gap-2 p-2 text-left font-semibold text-[#eaca91]"
+      aria-expanded={open} onClick={() => {setOpen(!open); setKey(""); setConfirm(false);}}>
+      <Store size={14}/>{tr("Торговец · продажи", "Merchant sales")}
+      <ChevronRight className={"ml-auto " + (open ? "rotate-90" : "")} size={14}/>
+    </button>
+    {open && <div className="space-y-2 border-t border-[#50321d] p-2">
+      {failed && <div role="alert">{tr("Нет связи с приложением", "App unavailable")}</div>}
+      {state && <>
+        <div className="flex flex-wrap justify-between gap-1">
+          <span>{state.synced ? tr("История на ", "History as of ") + stamp(state.synced) :
+            tr("Жду первую загрузку", "Waiting for first sync")}</span>
+          <span>{tr("Продано", "Sold")} · {state.sales.length}</span>
+        </div>
+        {state.partial && <div className="text-amber-300">{tr("Данные неполные. Проверяются до 20 новых объявлений за раз.", "Partial data. Up to 20 newest listings per check.")}</div>}
+        {state.sales.length > 0 && <div className="max-h-60 overflow-y-auto">
+          {state.sales.slice(0,limit).map((s,i) =>
+            <div key={i} className="border-t border-[#452d1d] py-2">
+              <div className="flex items-start justify-between gap-2">
+                <strong className="min-w-0 break-words text-[#f4d18a]">{s.name || s.base}</strong>
+                <span className="break-all font-mono text-emerald-300">{s.amount} {s.currency}</span>
+              </div>
+              {s.base && s.name && s.name !== s.base && <div>{s.base}</div>}
+              <div className="text-[#bca693]">{stamp(s.sold)} · {s.league}</div>
+              <div>{duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+            </div>)}
+          {state.sales.length > limit && <button className={button} onClick={() => setLimit(limit+20)}>{tr("Ещё", "More")}</button>}
+        </div>}
+        {state.paired && <div className="text-[#d5b17d]">{tr("Подключено", "Paired")} · {state.league}</div>}
+        {!state.paired && <p>
+          {tr("Загрузите папку merchant-extension в Chrome или Edge. Войдите на сайт торговли PoE 2, откройте поиск своей лиги и вставьте код в расширение. Вкладку можно закрыть после подключения. Оставьте браузер и приложение запущенными.",
+           "Load merchant-extension in Chrome or Edge. Sign in on PoE 2 trade, open league search and paste the code in the extension. You can close the tab after pairing. Keep the browser and app running.")}
+        </p>}
+        {key && <div className="flex gap-1">
+          <input className="min-w-0 flex-1 rounded bg-black p-1" readOnly type="password" value={key}
+            aria-label="Path of Assistant" onFocus={e => e.currentTarget.select()}/>
+          <button className={button} onClick={async e => {
+            const field = e.currentTarget.previousElementSibling as HTMLInputElement;
+            try {await navigator.clipboard.writeText(key); setCopied(true);}
+            catch {field.focus(); field.select();}
+          }}>{copied ? tr("Скопировано","Copied") : tr("Копировать код","Copy code")}</button>
+        </div>}
+        <div className="flex flex-wrap gap-2">
+          {!key && <button disabled={busy} className={button} onClick={() => act("connect")}>
+            {state.linked ? tr("Новый код","New code") : tr("Получить код","Get code")}</button>}
+          {state.linked && <button disabled={busy} className={button} onClick={() => act("unlink")}>{tr("Отключить","Disconnect")}</button>}
+          {!confirm && (state.sales.length > 0 || state.synced || state.linked) &&
+            <button onClick={() => setConfirm(true)}>{tr("Удалить данные","Delete data")}</button>}
+        </div>
+        {confirm && <div>
+          {tr("Отвязать аккаунт и удалить журнал торговца?","Unlink account and delete merchant history?")}
+          <div className="mt-1 flex gap-2"><button className={button} onClick={() => setConfirm(false)}>{tr("Отмена","Cancel")}</button>
+          <button disabled={busy} className={button} onClick={() => act("erase")}>{tr("Удалить","Delete")}</button></div>
+        </div>}
+      </>}
+    </div>}
+  </section>;
+}

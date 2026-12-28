@@ -5,7 +5,7 @@
 # Path of Assistant
 
 **Local-first Path of Exile 2 build workspace, Path of Building 2 companion & AI mechanics advisor.**
-100% ToS-safe · Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
+Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
 
 <p>
   <a href="https://github.com/ariftahab/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/ariftahab/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>
@@ -58,7 +58,9 @@
 1. **Download and double-click [`PathOfAssistant-Setup.exe`](https://github.com/ariftahab/path-of-assistant/releases/latest/download/PathOfAssistant-Setup.exe).**
    *(Unsigned open-source app — if Windows SmartScreen shows **"Windows protected your PC"**, click **More info → Run anyway**.)*
 2. **Sign in with your free Google account** when your browser opens (Setup installs Python and the free Antigravity CLI automatically if missing).
-3. **Done.** Launches automatically, adds a Desktop shortcut, and updates inside the app (**Settings → Update**).
+3. **Done.** The installer launches the app and adds a desktop shortcut.
+
+This fork checks [zdrastes/path-of-assistant releases](https://github.com/zdrastes/path-of-assistant/releases) for updates. Choose **Settings → Update** and confirm the displayed release to install it. Closing the window never installs an update. A release can overwrite local code changes. The upstream installers linked in this guide install the original distribution.
 
 ### macOS
 
@@ -210,17 +212,28 @@ A frameless, always-on-top HUD over Path of Exile 2 powered by the same local se
 | :---: | :--- | :--- |
 | **1** | Click **Overlay** in the app *(or run `launch_overlay.vbs`)* | Mini HUD appears at the top of the screen with your current zone and build DPS. |
 | **2** | Press **`Ctrl+C`** on any item in game | **Item Compare** opens with an upgrade / sidegrade / downgrade verdict and exact **character DPS before → after** (plus Life, ES, EHP &amp; uncapped resists) calculated by your installed PoB2. |
+| **2a** | Hover gear and press **`Alt+E`** in PoE 2, or click **AI sale appraisal** on the overlay card | See whether to list it, skip it or check similar items. The configured AI CLI explains the recommendation. An initial local estimate stays available if the CLI fails. |
 | **3** | Click **Ask AI Strategist: Should I Equip This?** | **Quick AI** answers using your real PoB2 stats, resistances, and skills. |
 | **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Toggles the drawer cleanly back to the mini HUD. |
 
 <details>
-<summary>Overlay details: headless PoB2 calcs, non-English items, "Equipped" local changes, ToS safety &amp; Linux/macOS</summary>
+<summary>Overlay details, sale prices, PoB2 calculations and platform support</summary>
+
+- **Sale appraisal** works even with automatic Ctrl+C comparisons off. In the foreground game, one manual **Alt+E** requests a single copy of the hovered item through Windows. The overlay reads the fresh clipboard text for appraisal. If another program owns Alt+E, use **Ctrl+Alt+C** directly in the game. Ordinary Ctrl+C still only compares. The overlay never lists items. The button also works after a manual paste.
+- Once the item is parsed, the AI reviews its stats while the optional price check looks for comparable listings. The card shows each result as it arrives. A recommendation to list includes the target price. If there are too few strong rolls to compare, the search uses useful lower-tier modifiers and, on armour, the main defence shown on the item. These filters go into the same trade request. Without a reliable market estimate, the card withholds the listing recommendation.
+- **Listing targets** require **Settings → Live price check**. Quick, market and patient targets use the lower quartile, median and upper quartile of up to 20 inexpensive comparable offers. The cheapest tenth is trimmed for samples of ten or more. Each listing requires whole orbs. For fractional targets the card compares whole amounts in other currencies and shows their approximate value in the sample currency. It keeps three distinct tiers when the rates allow it, within 5% of each target or 20% for amounts below one orb. Without a suitable alternative the card rounds to the nearest whole unit, with halves rounded up, and combines duplicate prices. Saved appraisals retain their original exchange values. When quick equals median, the card can suggest a clearly labeled discount in whole currency units, aiming for 10% below the median within a 5–20% range. It never invents a premium. Targets are withheld for fewer than five offers, incomplete results, or a greater than threefold spread between quartiles.
+- **Currency** uses public PoE 2 exchange data from [poe.ninja](https://poe.ninja/poe2/economy/standard/currency). With price checks enabled, an appraisal requests the Currency overview for the trade league in parallel, without sending item or account data to poe.ninja. Successful rates are cached for 15 minutes. Mixed asks are compared in exalted orbs when all rates are known. Otherwise only the dominant currency is considered and it needs at least 60% of the sample. The price appears even if the exchange service is slow or unavailable.
+- **Liquidity** is an estimate based on listing age, similar prices and competing supply. Old or crowded listings lower it. Fresh listings close in price can raise it. These are asking prices. The tool cannot see actual sales or predict a sale time.
+- **24-hour outlook** ranks each quote by competition, age of offers, comparable rolls or weapon DPS, build fit and your recorded outcomes. A matching property must occur on the same listing as the competing price. The labels are estimates. A recommendation may favor the quick price or advise skipping a listing even when a build benefits from the item. Prices remain visible for comparison. The assistant never changes prices in the game.
+- **History** opens from the clock icon or the History tab. The last 100 explicit appraisals and their outcomes are stored locally in `backend/data/sale_history.json`. Expand an appraisal, select Sold or Unsold, and enter the actual price, currency and elapsed hours. You can edit or reset a result. A sale within 24 hours counts as a success. Later sales and unsold listings after 24 hours count as misses. Withdrawals and shorter unsold periods are excluded. After three relevant outcomes, new appraisals can adjust their rating for similar gear and prices in that league. Old snapshots without comparison data remain available for reference. Viewing a snapshot never repeats a search or AI call. Clearing history requires confirmation and removes this feedback.
+- **Mod comparison** uses offers in the original most common currency. The arrow shows whether your roll is numerically higher or lower than the median of at least three offers with that exact stat. The count is in parentheses. Multi-number and ambiguous lines are skipped. Gold marks fitting T1 mods, green marks other strong fits, and T? means the tier is unknown.
+- **Crafting potential** estimates open prefixes and suffixes for ordinary magic and rare items using PoB2's matched mod families. Check the advanced tooltip before spending currency. Incomplete matches and unusual limits suppress the counts. No extra trade search or AI call is needed.
 
 - **Exact PoB2 character DPS:** Runs your installed PoB2 calc engine silently in the background (no window, no auto-updates, nothing written to your PoB2 folder). When PoB2 cannot calculate a result, the card clearly explains why and labels weapon-only DPS as a fallback. Set a custom path via `POB2_INSTALL_DIR` in `backend/.env`.
 - **Any game language:** Turkish, German, Spanish, French, Portuguese, Russian, Traditional Chinese, Japanese and Korean client copies translate instantly offline via the game's own text (`data/item_text_<language>.json`); unknown lines or other languages show weapon DPS right away and update with verified AI-translated PoB2 character DPS a few seconds later (accepted only when every number and weapon base damage matches).
 - **"Equipped" keeps your build current:** Click **Equipped** on a comparison card (or tell chat *"I equipped it"* / *"taktım"*) to update the session build via PoB2 without touching your PoB2 save file. Revert anytime with **Undo all** or **Refresh PoB2**.
 - **Rebindable key &amp; sticky preferences:** Rebind the drawer toggle in **Build &amp; HUD → Overlay Controls** (captured only while PoE 2 or the overlay is focused). Saves position across monitors, opacity, Auto-Compare, Auto-Hide, and click-through lock. Zone &amp; level come from read-only tailing of `logs/Client.txt`.
-- **100% ToS-safe by design:** Never reads game memory, injects DLLs, modifies game files, or sends inputs to the game. Requires Windows 10/11, Edge WebView2 (preinstalled on Windows 11), and PoE 2 in **Windowed Fullscreen** or **Windowed** mode.
+- **Windows overlay:** Never reads game memory, injects DLLs or modifies game files. Alt+E remaps one manual keypress to one copy command. Review [GGG's third-party app guidelines](https://www.pathofexile.com/developer/docs) before use. Requires Windows 10/11, Edge WebView2 (preinstalled on Windows 11), and PoE 2 in **Windowed Fullscreen** or **Windowed** mode.
 - **macOS / Linux:** The overlay UI works in any browser at `http://127.0.0.1:8765/overlay` (manual paste + Quick AI), without the always-on-top native window, global hotkey, or clipboard watcher.
 
 </details>

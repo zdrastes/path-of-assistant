@@ -1,0 +1,83 @@
+import time
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app import merchant
+
+BASE = "/api/overlay/merchant"
+NOW = int(time.time()) - 10
+ACCOUNT = "a" * 64
+ITEM = dict(id="item_one", name="Test Blade", base="Sword", amount=3, currency="exalted")
+BATCH = dict(account=ACCOUNT, league="Standard", listings=[], sales=[])
+
+
+@pytest.fixture()
+def pair(tmp_path, monkeypatch):
+    monkeypatch.setattr(merchant, "store", merchant.MerchantStore(tmp_path / "ledger.json"))
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    key = client.post(BASE + "/connect").json()["key"]
+    return client, {"Origin": merchant.ORIGIN, "X-Poa-Link": key}
+
+
+def test_link_access_and_revoke(pair):
+    c, h = pair
+    assert c.post(BASE + "/connect", headers={"Origin": "https://example.com"}).status_code == 403
+    for bad in [{}, {"Origin": merchant.ORIGIN}, {**h, "Origin": "https://bad.test"},
+                {**h, "Host": "example.com"}, {**h, "X-Poa-Link": "wrong"}]:
+        assert c.post(BASE + "/sync", headers=bad, json=BATCH).status_code == 403
+    assert c.post(BASE + "/sync", headers=h, json=BATCH).status_code == 200
+    assert c.post(BASE + "/sync", headers=h, json={**BATCH, "account": "b"*64}).status_code == 409
+    assert c.get(BASE, headers=h).status_code == 403
+    assert h["X-Poa-Link"] not in merchant.store.path.read_text()
+    assert c.delete(BASE).status_code == 200
+    assert c.post(BASE + "/sync", headers=h, json=BATCH).status_code == 403
+
+
+def test_preflight_validates_account_before_collecting_history(pair):
+    c, h = pair
+    assert c.post(BASE + "/sync", headers=h, json=BATCH).is_success
+    for tag, status in [(ACCOUNT, 200), ("b" * 64, 409)]:
+        assert c.post(BASE + "/sync", headers={**h, "X-Poa-Account": tag}).status_code == status
+    assert c.get(BASE).json()["paired"]
+
+
+def test_confirmed_price_duration_replay_and_unknown(pair):
+    c, h = pair
+
+    def send(**kw):
+        assert c.post(BASE + "/sync", headers=h, json={**BATCH, **kw}).status_code == 200
+        return c.get(BASE).json()["sales"]
+
+    assert send(listings=[dict(ITEM, indexed=NOW-7200)]) == []
+    assert send() == []  # disappearance proves nothing
+    sale = dict(ITEM, sold=NOW, amount=2)
+    result = send(sales=[sale])
+    assert result[0]["amount"] == 2 and result[0]["elapsed"] == 7200
+    assert send(sales=[sale, sale]) == result
+    assert send(sales=[dict(sale, id="two", sold=NOW+1)])[0]["elapsed"] is None
+    assert send(league="Other", sales=[dict(sale, sold=NOW+2)])[0]["elapsed"] is None
+    assert len(send()) == 3
+    assert c.delete(BASE + "?erase=true").is_success
+    assert c.get(BASE).json()["sales"] == []
+
+
+def test_bad_input_and_relisting(pair):
+    c, h = pair
+    for invalid in [dict(ITEM, sold=NOW, amount=0), dict(ITEM, sold=NOW, secret="no"),
+                    dict(ITEM, sold=NOW+86400)]:
+        assert c.post(BASE+"/sync", headers=h, json={**BATCH, "sales":[invalid]}).status_code == 422
+    for stamp in [NOW-90000, NOW-100]:
+        assert c.post(BASE+"/sync", headers=h, json={**BATCH,"listings":[dict(ITEM,indexed=stamp)]}).is_success
+    assert c.post(BASE+"/sync", headers=h, json={**BATCH,"sales":[dict(ITEM,sold=NOW)]}).is_success
+    assert c.get(BASE).json()["sales"][0]["elapsed"] == 100
+
+
+def test_link_uses_running_instance_port(pair):
+    client, headers = pair
+    c = TestClient(app, base_url="http://127.0.0.1:8766")
+    key = c.post(BASE+"/connect").json()["key"]
+    assert key.startswith("8766.")
+    headers["X-Poa-Link"] = key
+    assert client.post(BASE+"/sync", headers=headers, json=BATCH).status_code == 403
+    assert c.post(BASE+"/sync", headers=headers, json=BATCH).status_code == 200

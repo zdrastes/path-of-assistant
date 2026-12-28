@@ -349,6 +349,9 @@ def translate_game_name(text: str, kind: str) -> str | None:
 # --------------------------------------------------------------------------- #
 # Pure helpers (unit-tested without network)
 # --------------------------------------------------------------------------- #
+CHARM_SLOTS = "has # charm slot"
+
+
 def normalize_mod_text(text: str) -> str:
     """Turn '+85 to maximum Life' / '# to maximum Life' into one comparable template."""
     t = _plain_numbers(text or "").strip().lower()
@@ -356,7 +359,9 @@ def normalize_mod_text(text: str) -> str:
     t = t.replace("+#", "#").replace("-#", "#")
     t = t.replace("+", "")
     t = _SPACES_RE.sub(" ", t)
-    return t.strip(" .")
+    t = t.strip(" .")
+    # The site uses the singular template even for two or three slots.
+    return CHARM_SLOTS if t == CHARM_SLOTS + "s" else t
 
 
 def _plain_numbers(text: str) -> str:
@@ -998,6 +1003,10 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
         stat_type = stat_type or suffix_type
 
         def resolve(mod_text: str) -> dict[str, Any]:
+            # Belts have built-in slots. Explicit twins with the same wording
+            # return no ordinary belts. Keep explicit type and ID requests intact.
+            if not stat_type and category_opt == "accessory.belt" and normalize_mod_text(mod_text) == CHARM_SLOTS:
+                return resolve_stat(mod_text, stats_data, "implicit", item_class=searched_class)
             return resolve_stat(mod_text, stats_data, stat_type, item_class=searched_class)
 
         hit = resolve(lookup)

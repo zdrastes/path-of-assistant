@@ -9,6 +9,7 @@ from typing import Any
 
 from app.client_log import ClientLogWatcher
 from app.config import get_settings
+from app.sale_history import SaleHistory
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class OverlayHub:
     def __init__(self, prefs_path: Path = PREFS_PATH) -> None:
         settings = get_settings()
         self.prefs_path = prefs_path
+        self.sale_history = SaleHistory(prefs_path.with_name("sale_history.json"))
         self.client_log = ClientLogWatcher(configured_path=settings.poe2_client_txt)
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._seq: int = 0
@@ -134,13 +136,18 @@ class OverlayHub:
         ``meta`` replaces ``latest_comparison_meta`` for a new comparison and is merged into it for
         an update (so a background update keeps ``compared_at``).
         """
+        if update and self.latest_comparison_raw == raw_text and (self.latest_comparison or {}).get("sale"):
+            # Character translation/equip can finish after the independent sale result.
+            comparison = {**comparison, "sale": self.latest_comparison["sale"]}
         self.latest_comparison_raw = raw_text
         self.latest_comparison = comparison
         self.latest_comparison_at = time.time()
         if update:
             self.latest_comparison_meta = {**self.latest_comparison_meta, **(meta or {})}
         else:
-            self.latest_comparison_meta = {"compared_at": self.latest_comparison_at, **(meta or {})}
+            self.latest_comparison_meta = {
+                "compared_at": self.latest_comparison_at, "comparison_id": self._seq + 1, **(meta or {}),
+            }
         return self.publish(
             "item_compared",
             {
@@ -150,6 +157,19 @@ class OverlayHub:
                 "update": update,
             },
         )
+
+    def update_sale(self, comparison_id: int, sale: dict[str, Any], item_value: dict | None = None) -> bool:
+        """Only update the originating copy, without resetting the character-translation timestamp."""
+        if not self.latest_comparison or self.latest_comparison_meta.get("comparison_id") != comparison_id:
+            return False
+        self.latest_comparison = {**self.latest_comparison, "sale": sale}
+        if item_value and not self.latest_comparison.get("item_value"):
+            self.latest_comparison["item_value"] = item_value
+        self.publish("item_compared", {
+            "source": "appraise", "raw_text": self.latest_comparison_raw,
+            "comparison": self.latest_comparison, "update": True,
+        })
+        return True
 
     def clear_comparison(self) -> dict[str, Any]:
         self.latest_comparison_raw = ""
