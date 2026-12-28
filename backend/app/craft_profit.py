@@ -4,7 +4,7 @@ import math
 import statistics
 
 from app.craft_plan import CraftSpec
-from app.craft_base import base_goals, base_report, preview_odds
+from app.craft_base import _minimum, base_goals, base_quote, base_report, preview_odds
 from app.craft_odds import craft_pool, expected_return, percent
 from app.item_parser import looks_like_item_copy, parse_single_item
 from app.item_ratings import RANGE, _signature
@@ -25,6 +25,8 @@ def inspect_item(raw):
         raw = result["text"]
     parsed = parse_single_item(raw)
     item = pob_engine.item_mods(raw) or {}
+    if item.get("base_name") and item.get("rarity") in {"NORMAL", "MAGIC"}:
+        parsed["base_type"] = item["base_name"]
     value = assess_item(item)
     return item, parsed, value, craft_potential(item, parsed, value)
 
@@ -54,11 +56,14 @@ def targets(item, level, space):
     return pool
 
 
-def compare(pool, observations, rates, base, cost, upgrade=False):
+def compare(pool, observations, rates, base, cost, upgrade=False, controls=None):
     """Compare lower-quartile asks against both the existing item and peers lacking that roll."""
     options = []
     for key, tiers in pool.items():
         with_roll, without = [], []
+        if controls is not None:
+            without = [r["amount"] * rates[r["currency"]] for r in controls
+                       if rates.get(r["currency"]) and key not in (r.get("rolls") or {})]
         for row in observations:
             rate = rates.get(row["currency"])
             rolls = row.get("rolls") or {}
@@ -66,7 +71,8 @@ def compare(pool, observations, rates, base, cost, upgrade=False):
                 continue
             amount = rate * row["amount"]
             if key not in rolls:
-                without.append(amount)
+                if controls is None:
+                    without.append(amount)
             elif any(lo <= rolls[key] <= hi for lo, hi, _ in tiers):
                 with_roll.append((amount, rolls[key]))
         if len(with_roll) < 3 or len(without) < 3:
@@ -121,20 +127,49 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
         return None, []
     magic = item["rarity"] == "MAGIC"
     routes = []
-    def add(unit, data, slots):
+    def add(unit, data, slots, focused=None):
         if (unit not in rates or data.get("error") or data.get("reliability", {}).get("partial")
                 or data.get("league") != raw.get("league")):
             return
-        pool = targets(item, parsed.get("item_level"), slots)
-        options = compare(pool, data.get("observations") or [], rates, base, rates[unit], unit == "regal")
+        pool = focused or targets(item, parsed.get("item_level"), slots)
+        offers = data.get("observations") or []
+        controls = None
+        if focused:
+            # One orb cannot produce a fully crafted six-affix competitor.
+            max_lines = len(item["explicits"]) + 1
+            offers = [r for r in offers if 0 < (r.get("explicit_lines") or 0) <= max_lines]
+            controls = raw.get("observations") or []
+        options = compare(pool, offers, rates, base, rates[unit], unit == "regal" or bool(focused), controls)
         if odds and (priced := _price_rolls(options, pool, odds, unit, base, rates[unit], rates.get("regal", 0))):
             routes.append(priced)
             return
         if options:
             routes.append({**options[0], "unit": unit, "alternatives": options[1:3]})
 
-    add("aug" if magic else "exalted", raw, space)
-    if magic and "regal" in rates and item.get("type") not in {"Flask", "Charm", "Relic"}:
+    if magic and item.get("weapon") and item.get("base_name") and raw.get("league"):
+        # A DPS-only sample of the cheapest weapons rarely contains the target roll.
+        # Keep the original sample as the control, and query the actual upgraded base.
+        async def upgrade(unit, rarity, extra):
+            if unit not in rates:
+                return
+            slots = {k: space[k] + extra for k in ("prefixes", "suffixes")}
+            pool = targets(item, parsed["item_level"], slots)
+            goals = base_goals(pool, odds)
+            if not goals:
+                return
+            stats = [{"text": key, "min": min(ranges)[0], "type": "explicit"} for key, ranges in goals.items()]
+            query = {**spec, "base_type": item["base_name"], "rarity": rarity,
+                     "league": raw["league"], "stats": stats, "min_matches": 1}
+            try:
+                data = await price_check(query)
+            except (OSError, ValueError, TimeoutError, KeyError):
+                return
+            focused = {key: [t for t in pool[key] if t[:2] in bounds] for key, bounds in goals.items()}
+            add(unit, data, slots, focused)
+
+        await asyncio.gather(upgrade("aug", "magic", 0), upgrade("regal", "rare", 2))
+    elif magic and "regal" in rates and item.get("type") not in {"Flask", "Charm", "Relic"}:
+        add("aug", raw, space)
         # A second price check only for a change in rarity. Same guard, currency table and league.
         extra = 1 if item.get("type") == "Jewel" else 2
         slots = {k: space[k] + extra for k in ("prefixes", "suffixes")}
@@ -143,16 +178,19 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
             add("regal", rare, slots)
         except (OSError, ValueError, TimeoutError, KeyError):
             pass
+    else:
+        add("aug" if magic else "exalted", raw, space)
     return base, sorted(routes, key=lambda r: ("ev" in r, r.get("ev", r["net"])), reverse=True)
 
 
-def unpriced_odds(item, parsed, space, odds, ru):
+def unpriced_odds(item, parsed, space, odds, ru, sale=None, base=None):
     """Keep local roll odds useful when the market is unavailable or too thin."""
     if not odds:
         return ""
     magic = item["rarity"] == "MAGIC"
     units = ([("aug", 0), ("regal", 2)] if magic else [("exalted", 0)])
     result = []
+    rates = ((sale or {}).get("_basis") or (None, {}))[1]
     for unit, extra in units:
         slots = {k: space[k] + extra for k in ("prefixes", "suffixes")}
         goals = base_goals(targets(item, parsed["item_level"], slots), odds)
@@ -162,20 +200,26 @@ def unpriced_odds(item, parsed, space, odds, ru):
             if chance:
                 options.append(f"{key.replace('#', f'{min(ranges)[0]:g}')} · {percent(chance)}")
         if options:
-            result.append(f"**1 × {unit}**\n\n" + "\n".join(f"- {o}" for o in options))
+            heading = f"**1 × {unit}**"
+            if base and rates.get(unit):
+                minimum = _minimum(base, rates[unit], {**rates, "exalted": 1.0})
+                heading += (f" · для прибыли с одной попытки нужна продажа от {minimum}"
+                            if ru else f" · minimum profitable one-attempt sale {minimum}")
+            result.append(heading + "\n\n" + "\n".join(f"- {o}" for o in options))
     return "\n\n" + "\n\n".join([odds.note(ru), *result]) if result else ""
 
 
-def report(base, routes, ru, odds=None):
+def report(base, routes, ru, odds=None, plan=None):
     def tr(a, b):
         return a if ru else b
 
     if base is None:
         return tr("**Не тратьте валюту.** Нет надёжной цены исходной вещи или курса в ex. Проверьте оценку Alt+E.",
                   "**Hold off.** No reliable starting price or exchange rate. Check Alt+E.")
+    quote = base_quote(base, plan)
     if not routes:
-        return tr(f"**Пока не крафтить.** Ориентир без изменений ≈ {base:g} ex. Не хватает аналогов с доступным свойством и без него или курса материала.",
-                  f"**Hold off.** As-is ≈ {base:g} ex. Missing matched groups or material price.")
+        return tr(f"**Прибыль пока не подтверждена.** Без крафта — {quote}. Недостаточно сопоставимых цен или нет курса сферы.",
+                  f"**Profit unconfirmed.** As-is — {quote}. Missing comparable asks or orb price.")
     best = routes[0]
     names = {"exalted": tr("Сфера возвышения", "Exalted Orb"),
              "regal": tr("Сфера царей", "Regal Orb"), "aug": tr("Сфера усиления", "Orb of Augmentation")}
@@ -191,7 +235,7 @@ def report(base, routes, ru, odds=None):
     else:
         verdict = tr(f'Лучший вариант при удаче — {names[best["unit"]]}. Без подтверждённого шанса безопаснее продать как есть.',
                      f'Best on hit — {names[best["unit"]]}. Selling as is is safer without verified odds.')
-    lines = [f"**{verdict}**"]
+    lines = [f"**{verdict}**", tr(f"Без крафта — {quote}.", f"As-is — {quote}.")]
     if "ev" in best:
         lines.append(odds.note(ru))
     for row in routes:
@@ -262,8 +306,9 @@ async def profit_plan(spec: CraftSpec, market_lookup):
         sale, odds = await asyncio.gather(market_lookup(item, parsed, value, lambda _: None),
                                           asyncio.to_thread(craft_pool, item, parsed, value))
         base, routes = await estimate_routes(item, parsed, space, sale, odds)
-        local = unpriced_odds(item, parsed, space, odds, ru) if not routes else ""
-        yield token(report(base, routes, ru, odds) + local)
+        local = unpriced_odds(item, parsed, space, odds, ru, sale, base) if not routes else ""
+        plan = ((sale.get("market") or {}).get("plans") or {}).get("market")
+        yield token(report(base, routes, ru, odds, plan) + local)
         try:
             comment = await asyncio.wait_for(advice, timeout=12)
             if comment and comment.get("explanation"):

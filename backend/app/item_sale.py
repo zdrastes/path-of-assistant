@@ -24,9 +24,10 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
         return None
     rarity = str(parsed.get("rarity") or "").lower()
     if rarity == "normal":
+        base = (item or {}).get("base_name") or parsed.get("base_type")
         if (item and item.get("ok") and item.get("rarity") == "NORMAL" and item.get("mods")
-                and parsed.get("base_type") and parsed.get("item_level")):
-            return {"base_type": parsed["base_type"], "min_item_level": parsed["item_level"],
+                and base and parsed.get("item_level")):
+            return {"base_type": base, "min_item_level": parsed["item_level"],
                     "rarity": "normal", "corrupted": bool(props.get("corrupted"))}
         return None
     if rarity not in {"magic", "rare", "unique"}:

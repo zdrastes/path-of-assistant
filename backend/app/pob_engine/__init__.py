@@ -508,6 +508,18 @@ class PobEngine:
                 logger.warning("PoB2 could not list the mods of the item: %s", exc)
                 self._kill()
                 return None
+        # A basic clipboard copy can omit the "(implicit)" marker. On a
+        # normal item, discard only lines confirmed by this exact base.
+        implicit = result.pop("base_implicit", None)
+        if result.get("rarity") == "NORMAL" and isinstance(implicit, str) and result.get("explicits"):
+            from app.item_ratings import _fits
+
+            explicit = list(result["explicits"])
+            for template in implicit.splitlines():
+                match = next((line for line in explicit if _fits(line, template)), None)
+                if match is not None:
+                    explicit.remove(match)
+            result["explicits"] = explicit
         return result if result.get("ok") else None
 
     def try_mods(self, build_xml: str, slot: str, variants: list[list[str]]) -> list[dict[str, Any] | None] | None:

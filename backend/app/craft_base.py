@@ -55,6 +55,13 @@ def preview_odds(goals, odds, ru):
     return "\n\n".join(parts[:2]) + "\n" + "\n".join(parts[2:]) + "\n\n"
 
 
+def base_quote(base, plan):
+    quote = f"{base:.3g} ex"
+    if plan and plan["currency"] != "exalted":
+        return f'{plan["amount"]:g} {plan["currency"]} (≈ {quote})'
+    return quote
+
+
 def _minimum(base, cost, rates):
     """Whole listing strictly above combined cost, subject to the user's 1 regal minimum."""
     choices = []
@@ -197,7 +204,7 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False):
     else:
         verdict = tr(f"Лучший результат при удаче — {name}, {net:+.3g} ex. Только если готовы рискнуть базой.",
                      f"Best on hit — {name}, {net:+.3g} ex. Only if willing to risk the base.")
-    start = (tr(f"Без крафта ≈ {base:.3g} ex.", f"As is ≈ {base:.3g} ex.") if base else
+    start = (tr(f"Без крафта — {base_quote(base, plan)}.", f"As is — {base_quote(base, plan)}.") if base else
              tr("Надёжной цены базы нет.", "No reliable base quote."))
     targets = " / ".join(_label(goals, [k]) for k in goals)
     if odds and not previewed:

@@ -518,6 +518,7 @@ function poa_item_mods(itemText)
 		ok = true,
 		name = item.name,
 		base_name = item.baseName,
+		base_implicit = item.rarity == "NORMAL" and item.base.implicit or nil,
 		rarity = item.rarity,
 		type = item.type,
 		weapon = item.base.weapon and true or false,
