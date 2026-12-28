@@ -10,6 +10,17 @@ from app.item_text_table import load_reverse_table
 from app.tools.trade_price import _rolls
 
 
+def _grades(unit):
+    magic = unit in ("transmute", "aug")
+    slug = {"transmute": "orb-of-transmutation", "aug": "orb-of-augmentation"}.get(unit, unit + "-orb")
+    return ((unit, 1), ("greater-" + slug, 44 if magic else 35), ("perfect-" + slug, 70 if magic else 50))
+
+
+def _graded(entries, p, s, step, floor):
+    eligible = [r for r in entries if r[0]["level"] >= floor]
+    return draw(eligible, p, s, (step,)) if eligible else {}
+
+
 @lru_cache(maxsize=96)
 def _distribution(groups, prefixes, suffixes, steps):
     """Marginal probability per group. Merge paths that leave the same occupied groups and slots."""
@@ -90,11 +101,13 @@ def simulate(item, parsed, value, ru):
     ordinary = (3, "")
     magic = (1, "")
 
-    def add(units, chances, *, reliable=complete, missing=unknown, destructive=False):
+    def add(units, chances, *, reliable=complete, missing=unknown, destructive=False, floor=1):
         if not any(chances.values()):
             return
         index = len(methods)
         methods.append(dict(units=units, complete=reliable, destructive=destructive))
+        if floor > 1:
+            methods[-1]["floor"] = floor
         for key, probability in chances.items():
             if probability:
                 by_id[key].append([index, None if missing else min(1., probability)])
@@ -102,9 +115,13 @@ def simulate(item, parsed, value, ru):
     def route(units, *steps):
         add(units, draw(entries, p, s, steps))
 
+    def graded(unit, step):
+        for slug, floor in _grades(unit):
+            add([slug], _graded(entries, p, s, step, floor), floor=floor)
+
     rarity = item["rarity"]
     if rarity == "NORMAL":
-        route(["transmute"], magic)
+        graded("transmute", magic)
         route(["transmute", "aug"], magic, magic)
         if not limited:
             route(["alch"], ordinary, ordinary, ordinary, ordinary)
@@ -112,7 +129,7 @@ def simulate(item, parsed, value, ru):
             route(["transmute", "aug", "regal"], magic, magic, ordinary)
     if rarity == "MAGIC":
         if p + s < 2:
-            route(["aug"], magic)
+            graded("aug", magic)
             if not limited:
                 route(["aug", "regal"], magic, ordinary)
         if not limited:
@@ -123,7 +140,7 @@ def simulate(item, parsed, value, ru):
             route(["regal", "exalted"], ordinary, ordinary)
     if not limited and rarity in {"MAGIC", "RARE"} and p + s < 6:
         unit, kind = ("regal", "coronation") if rarity == "MAGIC" else ("exalted", "exaltation")
-        route([unit], ordinary)
+        graded(unit, ordinary)
         for side, direction in (("p", "sinistral"), ("s", "dextral")):
             route([f"omen-of-{direction}-{kind}", unit], (3, side))
         if rarity == "RARE" and p + s <= 4:
@@ -140,18 +157,25 @@ def simulate(item, parsed, value, ru):
             if not subset or a + b != len(mods) - 1:
                 paths = []
                 break
-            paths.append((removed["type"], draw(subset, a, b, (ordinary,)), ok, absent))
+            paths.append((removed["type"], [_graded(subset, a, b, ordinary, floor)
+                                            for _, floor in _grades("chaos")], ok, absent))
         for side, direction in ((None, ""), ("Prefix", "sinistral"), ("Suffix", "dextral")):
             options = [r for r in paths if not side or r[0] == side]
             if not options:
                 continue
-            mixture = defaultdict(float)
-            for _, chances, _, _ in options:
-                for key, chance in chances.items():
-                    mixture[key] += chance / len(options)
-            for kind, units in (("erasure", ["chaos"]), ("annulment", ["annul", "exalted"])):
-                add(([f"omen-of-{direction}-{kind}"] if side else []) + units, mixture,
-                    reliable=all(o[2] for o in options), missing=any(o[3] for o in options), destructive=True)
+            for grade, (slug, floor) in enumerate(_grades("chaos")):
+                # Removal odds do not change with grade. Never discard an
+                # impossible removal branch and renormalise the other branches.
+                if not all(any(o[1][grade].values()) for o in options):
+                    continue
+                mixture = defaultdict(float)
+                for _, chances, _, _ in options:
+                    for key, chance in chances[grade].items():
+                        mixture[key] += chance / len(options)
+                for kind, units in (("erasure", [slug]), ("annulment", ["annul", _grades("exalted")[grade][0]])):
+                    add(([f"omen-of-{direction}-{kind}"] if side else []) + units, mixture,
+                        reliable=all(o[2] for o in options), missing=any(o[3] for o in options),
+                        destructive=True, floor=floor)
 
     table = load_reverse_table("ru") if ru else None
     levels = defaultdict(set)
@@ -259,7 +283,8 @@ def finish(sim, card, item, sale, quotes):
                     or len([u for u in units if not u.startswith("omen-")]) != 1
                     or "alch" in units or "omen-of-greater-exaltation" in units):
                 continue
-            rarity = "magic" if units[-1] in ("aug", "transmute") else "rare"
+            rarity = "magic" if units[-1] in ("aug", "transmute") or units[-1].endswith(
+                ("-orb-of-augmentation", "-orb-of-transmutation")) else "rare"
             asks = sorted(a for r, k, v, a in peers if r == rarity and k == key and low <= v <= high)
             if len(asks) >= 3 and asks[-1] <= 3 * asks[0]:
                 price = asks[(len(asks) - 1) // 4]

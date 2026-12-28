@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Coins, Hammer, PauseCircle, RefreshCw } from "lucide-react";
 import type { CraftResult } from "@/lib/api";
 import CraftCalculator, { material } from "./CraftCalculator";
+import SpecialCraftPanel from "./SpecialCraftPanel";
 
 const orbs = {
   transmute: ["Сфера превращения", "Orb of Transmutation"],
@@ -108,6 +109,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
         </div>
       </section>
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}
+      {result.special && <SpecialCraftPanel data={result.special} ru={ru} />}
       {result.slots && !!result.replacements?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b]">
         <div className="space-y-1 px-3 py-2">
           <h4 className="font-semibold text-[#ffdb99]">{tr("Замена свойств", "Replace a modifier")}</h4>

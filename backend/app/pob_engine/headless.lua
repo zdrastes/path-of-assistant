@@ -491,7 +491,7 @@ local function explicitLines(item, recognizedOnly)
 end
 
 -- Prefixes and suffixes PoB2 says can spawn on this item's base
-local function rollableMods(item)
+local function rollableMods(item, crafting)
 	local mods = { }
 	local essences = { }
 	if item.rarity == "MAGIC" then
@@ -518,13 +518,48 @@ local function rollableMods(item)
 				end
 			end
 			mods[#mods + 1] = { id = modId, type = mod.type, affix = mod.affix, level = mod.level, group = mod.group, lines = lines, genesis_only = special, essences = essences[modId] }
+			if crafting then
+				mods[#mods].tags = mod.modTags
+				mods[#mods].unscalable = mod.unscalable
+			end
 		end
 	end
 	return mods
 end
 
 -- A copied item with the prefixes/suffixes its base can roll. Needs no loaded build.
-function poa_item_mods(itemText)
+local function specialCrafts(item)
+	local result = { corruption = {}, essences = {}, quality = item.catalystQuality,
+		catalyst = item.catalyst, can_catalyse = item.canHaveCatalyst or nil }
+	local function copy(mod, name)
+		local lines = {}
+		for _, line in ipairs(mod) do lines[#lines+1] = line end
+		return { name = name, lines = lines, group = mod.group, level = mod.level, type = mod.type }
+	end
+	for _, mod in pairs(data.itemMods.Corruption or {}) do
+		if mod.type == "Corrupted" and item:GetModSpawnWeight(mod) > 0 and #mod > 0 then
+			table.insert(result.corruption, copy(mod))
+		end
+	end
+	if item.rarity == "RARE" then
+		for key, essence in pairs(data.essences or {}) do
+			if key:match("/CurrencyPerfectEssence") or key:match("/CurrencyCorruptedEssence") then
+				local id = essence.mods and essence.mods[item.type]
+				local mod = id and ((item.affixes or {})[id] or (data.itemMods.Exclusive or {})[id])
+				if mod and #mod > 0 and (mod.type == "Prefix" or mod.type == "Suffix") then
+					table.insert(result.essences, copy(mod, essence.name))
+				end
+			end
+		end
+	end
+	return result
+end
+
+function poa_craft_mods(itemText)
+	return poa_item_mods(itemText, true)
+end
+
+function poa_item_mods(itemText, crafting)
 	local item = new("Item"):Item((itemText:gsub("\r\n", "\n")))
 	if not item.base then
 		return json.encode({ ok = false, error = "PoB2 could not read this item." })
@@ -548,7 +583,8 @@ function poa_item_mods(itemText)
 		tags = tags,
 		explicits = explicitLines(item),
 		recognized_unique_mods = item.rarity == "UNIQUE" and explicitLines(item, true) or nil,
-		mods = rollableMods(item),
+		mods = rollableMods(item, crafting),
+		special = crafting and specialCrafts(item) or nil,
 	})
 end
 

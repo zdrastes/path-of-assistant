@@ -15,9 +15,9 @@ from app.tools.trade_price import _rolls, price_check_enabled
 
 _OMENS = {"Prefix": "omen-of-sinistral-erasure", "Suffix": "omen-of-dextral-erasure"}
 _SIM_OMENS = {f"omen-of-{side}-{kind}" for side in ("sinistral", "dextral")
-              for kind in ("annulment", "exaltation", "coronation")} | {"omen-of-greater-exaltation"}
+              for kind in ("annulment", "exaltation", "coronation", "crystallisation")} | {"omen-of-greater-exaltation"}
 _cache = {}
-_locks = {"Ritual": threading.Lock(), "Essences": threading.Lock()}
+_locks = {k: threading.Lock() for k in ("Ritual", "Essences", "Breach")}
 
 
 def _prices(league, category):
@@ -36,7 +36,8 @@ def _prices(league, category):
                 unit, price = row.get("id"), row.get("primaryValue")
                 if not isinstance(unit, str) or not isinstance(primary, str):
                     continue
-                if unit not in _OMENS.values() and unit not in _SIM_OMENS and "essence-" not in unit:
+                if (unit not in _OMENS.values() and unit not in _SIM_OMENS
+                        and "essence-" not in unit and not unit.endswith("-catalyst")):
                     continue
                 if type(price) in (float, int) and 0 < price < 1e12:
                     data[unit] = (primary, price)
@@ -46,7 +47,7 @@ def _prices(league, category):
         return data
 
 
-async def materials(essences=False):
+async def materials(essences=False, catalysts=False):
     """Fetch once per league in parallel with the item search. Never send the item."""
     if not price_check_enabled():
         return "", {}
@@ -54,7 +55,11 @@ async def materials(essences=False):
         league = await asyncio.to_thread(cached_league)
         if not league:
             return "", {}
-        categories = ("Ritual", "Essences") if essences else ("Ritual",)
+        categories = ["Ritual"]
+        if essences:
+            categories.append("Essences")
+        if catalysts:
+            categories.append("Breach")
         rates, *tables = await asyncio.gather(rates_for(league), *(
             asyncio.to_thread(_prices, league, category) for category in categories))
         return league, {**rates, **{key: price * rates[unit] for table in tables

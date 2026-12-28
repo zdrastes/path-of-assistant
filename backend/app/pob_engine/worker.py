@@ -225,8 +225,9 @@ def main() -> int:
                 _reply(json.loads(lua.call("poa_without_barrage", "")))
             elif op == "audit":
                 _reply(json.loads(lua.call("poa_audit", "")))
-            elif op == "item_mods":
-                _reply(json.loads(lua.call("poa_item_mods", str(req.get("item") or ""))))
+            elif op in ("item_mods", "craft_mods"):
+                name = "poa_craft_mods" if op == "craft_mods" else "poa_item_mods"
+                _reply(json.loads(lua.call(name, str(req.get("item") or ""))))
             elif op == "gems":
                 _reply(json.loads(lua.call("poa_gems", "")))
             elif op == "try_supports":

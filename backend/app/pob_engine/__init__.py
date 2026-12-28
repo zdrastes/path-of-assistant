@@ -496,14 +496,15 @@ class PobEngine:
         gems = result.get("gems")
         return gems if isinstance(gems, list) else None
 
-    def item_mods(self, item_text: str) -> dict[str, Any] | None:
+    def item_mods(self, item_text: str, *, crafting: bool = False) -> dict[str, Any] | None:
         """The mods of a copied item and those its base can roll (``poa_item_mods``). Needs no build."""
         if not item_text or not self.available():
             return None
         with self._lock:
             try:
                 self._ensure_started()
-                result = self._request({"op": "item_mods", "item": pob_safe_item_text(item_text)}, COMPARE_TIMEOUT_S)
+                op = "craft_mods" if crafting else "item_mods"
+                result = self._request({"op": op, "item": pob_safe_item_text(item_text)}, COMPARE_TIMEOUT_S)
             except PobEngineError as exc:
                 logger.warning("PoB2 could not list the mods of the item: %s", exc)
                 self._kill()

@@ -286,12 +286,28 @@ export interface CraftSimulation {
   limited: boolean;
   base?: number | null;
   goals: { side: "Prefix" | "Suffix"; label: string; tier: number; level: number; paths: [number, number | null][] }[];
-  methods: { units: string[]; cost?: number; complete: boolean; destructive: boolean }[];
+  methods: { units: string[]; cost?: number; complete: boolean; destructive: boolean; floor?: number }[];
   opportunity?: { goal: number; method: number; probability: number; price: number; miss: number; wins: number; misses: number; ev: number };
   preferred?: { goal: number; method: number; probability: number; price: number; peers: number; ev: number };
 }
 
+export interface SpecialCrafts {
+  base?: number;
+  mods: string[];
+  fracture?: { chance: number; cost: number | null };
+  vaal?: { targets: string[]; cost: number | null };
+  catalysts?: {
+    unit: string; count: number | null; cap: number; change: boolean;
+    affected: string[]; each: number | null; cost: number | null;
+  }[];
+  essences?: {
+    name: string; side: "Prefix" | "Suffix"; target: string;
+    paths: { scope: "Prefix" | "Suffix" | null; risks: number[]; cost: number | null }[];
+  }[];
+}
+
 export interface CraftResult {
+  special?: SpecialCrafts | null;
   simulator?: CraftSimulation;
   demand?: "low" | "medium" | "high" | "unknown";
   slots?: { prefixes: number; suffixes: number };

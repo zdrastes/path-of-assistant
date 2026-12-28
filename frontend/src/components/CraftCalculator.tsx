@@ -12,6 +12,12 @@ const orbs: Record<string, [string, string]> = {
 };
 export function material(unit: string, ru: boolean) {
   if (orbs[unit]) return orbs[unit][ru ? 0 : 1];
+  const grade = /^(greater|perfect)-(orb-of-augmentation|orb-of-transmutation|chaos-orb|regal-orb|exalted-orb)$/.exec(unit);
+  if (ru && grade) {
+    const type: Record<string, string> = { "orb-of-augmentation": "aug", "orb-of-transmutation": "transmute",
+      "chaos-orb": "chaos", "regal-orb": "regal", "exalted-orb": "exalted" };
+    return (grade[1] === "greater" ? "Большая " : "Совершенная ") + orbs[type[grade[2]]][0].toLowerCase();
+  }
   const name = unit.split("-").map(w => w === "of" || w === "the" ? w : w[0].toUpperCase() + w.slice(1)).join(" ");
   if (!ru || !unit.startsWith("omen-")) return name;
   if (unit.includes("greater")) return "Предзнаменование · два свойства";
@@ -80,6 +86,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
                 <span className="shrink-0 font-mono text-[#a6d6ff]">{path.chance != null ? (path.complete ? "" : "≈ ") + num(path.chance * 100) + "%" : tr("Нет весов", "No weights")}</span>
               </div>
               <p>{path.cost != null ? tr("Затраты", "Cost") + " ≈ " + num(path.cost) + " ex" : tr("Нет курса материалов", "Missing rates")}
+                {path.floor && tr(" · уровень мода от ", " · mod level ≥ ") + path.floor}
                 {path.chance != null && path.chance > 0 && " · " + tr("в среднем попыток", "mean attempts") + " ≈ " + num(1 / path.chance)}</p>
               {path.destructive && <p className="text-rose-200">{tr("Удаляет свойство. Учитывайте потерю других модов при оценке результата.", "Removes a modifier. Allow for lost rolls when pricing the result.")}</p>}
               {path.ev != null ? <p className={path.ev > 0 ? "text-emerald-300" : "text-rose-200"}>{i === 0 && path.ev > 0 && tr("Лучший расчёт · ", "Best estimate · ")}{tr("Среднее", "Mean")} {path.ev > 0 ? "+" : ""}{num(path.ev)} ex</p>

@@ -4,7 +4,7 @@ import math
 import re
 import statistics
 
-from app import craft_replace, craft_simulator
+from app import craft_replace, craft_simulator, craft_special
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -41,7 +41,7 @@ def inspect_item(raw):
     parsed = parse_single_item(raw)
     if any(tag in raw.lower() for tag in ("(fractured)", "(desecrated)", "(crafted)", "{fractured", "{desecrated")):
         parsed["special_affixes"] = True
-    item = pob_engine.item_mods(raw) or {}
+    item = pob_engine.item_mods(raw, crafting=True) or {}
     if item.get("type") == "Charm" and item.get("charm_buff"):
         lines = list(item.get("explicits") or [])
         for buff in item["charm_buff"]:
@@ -309,7 +309,10 @@ async def profit_plan(spec: CraftSpec, market_lookup):
         magic = item.get("rarity") == "MAGIC"
         replace = craft_replace.eligible(item, parsed, value, space)
         full = space["status"] == "full" and not magic
-        if (space.get("status") in {"unknown", "locked", "unique"} or not parsed.get("item_level")
+        special = craft_special.eligible(item, parsed)
+        special_only = special and (space["status"] == "unique" or item.get("type") == "Jewel"
+                                    or parsed.get("special_affixes") or space["status"] == "unknown")
+        if not special_only and (space.get("status") in {"unknown", "locked", "unique"} or not parsed.get("item_level")
                 or (full and not replace)
                 or item.get("type") == "Relic"):
             if space.get("status") == "unknown" and value and not parsed.get("properties", {}).get("unidentified"):
@@ -325,8 +328,12 @@ async def profit_plan(spec: CraftSpec, market_lookup):
             yield {"type": "done", "usage": {}}
             return
         limited = item.get("type") in {"Flask", "Charm"}
-        simulation = asyncio.create_task(asyncio.to_thread(craft_simulator.simulate, item, parsed, value, ru))
-        if replace or (magic and not limited and item.get("mods")):
+        if not special_only:
+            simulation = asyncio.create_task(asyncio.to_thread(craft_simulator.simulate, item, parsed, value, ru))
+        if special:
+            materials = asyncio.create_task(craft_replace.materials(
+                bool(magic or item["special"].get("essences")), craft_special.jewellery(item)))
+        elif replace or (magic and not limited and item.get("mods")):
             materials = asyncio.create_task(craft_replace.materials(True) if magic else craft_replace.materials())
 
         async def enrich(card, sale):
@@ -337,13 +344,29 @@ async def profit_plan(spec: CraftSpec, market_lookup):
                 except TimeoutError:
                     pass
             try:
-                craft_simulator.finish(await simulation, card, item, sale, quotes)
+                if simulation:
+                    craft_simulator.finish(await simulation, card, item, sale, quotes)
+                if special:
+                    card["special"] = await asyncio.to_thread(craft_special.compare, item, parsed, sale, quotes, ru)
                 if not replace:
                     craft_simulator.advice(card, sale, value)
             except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
                 pass  # The initial price and single-orb result remain usable.
             return quotes
 
+        if special_only:
+            sale = await market_lookup(item, parsed, value, lambda _: None)
+            card = decision_card(sale, None, [], ru)
+            await enrich(card, sale)
+            note = ("Изменение обычных свойств не рассчитано. Перед применением проверьте ограничения предмета."
+                    if ru else "Ordinary affix odds unavailable. Check item restrictions before applying currency.")
+            if space["status"] == "unknown" and value:
+                unknown = [line for m in value.get("mods", []) if not m.get("type") for line in m["lines"]]
+                if unknown:
+                    note += (" Не распознано · " if ru else " Unmatched · ") + " / ".join(unknown)
+            yield {**token(note), "craft_result": card}
+            yield {"type": "done", "usage": {}}
+            return
         if limited:
             sale = await market_lookup(item, parsed, value, lambda _: None)
             odds = await asyncio.to_thread(craft_pool, item, parsed, value)
