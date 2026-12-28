@@ -508,6 +508,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         explicit = item.get("explicitMods")
         lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
         observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
+                             "item_level": item.get("ilvl"),
                              "explicit_lines": lines, "base": item.get("baseType") or item.get("typeLine")})
         comparable_items.setdefault(currency, []).append(rolls)
         if len(cheapest) < CHEAPEST_SHOWN:
@@ -722,8 +723,9 @@ def _before_sending(guard: RateGuard, keys: list[str], link: dict[str, Any] | No
     """A cached result or a refusal that needs no network; None = the check may go ahead."""
     for key in keys:
         hit = guard.cache.get(key)
-        if hit and guard.clock() - hit[0] < CACHE_TTL_SECONDS:
-            return {**hit[1], "cached": True}
+        if (hit and 0 <= guard.clock() - hit[0] < CACHE_TTL_SECONDS
+                and (not link or hit[1].get("league") == link["league"])):
+            return {**hit[1], "cached": True, "observed_at": hit[0]}
     if guard.state_error:
         return _state_unavailable(guard, link)
     fetches = math.ceil(LISTINGS_TO_READ / FETCH_BATCH)
@@ -868,9 +870,10 @@ async def _locked_price_check(
 
     def remember(result: dict[str, Any]) -> dict[str, Any]:
         now = guard.clock()
-        for key in keys:
-            guard.cache[key] = (now, result)
-        return {**result, "cached": False}
+        if not result.get("partial_limit"):
+            for key in keys:
+                guard.cache[key] = (now, result)
+        return {**result, "cached": False, "observed_at": now}
 
     own_client = client is None
     client = client or httpx.AsyncClient(headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
@@ -901,6 +904,7 @@ async def _locked_price_check(
             if wait > 0:
                 if items:
                     partial = True
+                    base.update(partial_limit=True, retry_after_seconds=math.ceil(wait))
                     break  # summarise what we already have rather than risk the limit
                 return {**base, **_limited(wait, link)}
             fetch_url = FETCH_URL.format(ids=",".join(ids[start:start + FETCH_BATCH]), query_id=quote(str(found.get("id", ""))))
@@ -908,6 +912,8 @@ async def _locked_price_check(
             if error:
                 if items:
                     partial = True
+                    if error.get("error") == "rate_limited":
+                        base.update(partial_limit=True, retry_after_seconds=error.get("retry_after_seconds", 0))
                     break
                 return {**base, **error}
             batch = got.get("result")

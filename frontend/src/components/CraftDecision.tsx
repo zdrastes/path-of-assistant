@@ -55,6 +55,11 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   const craft = !replace && !projected && result.action === "craft" && best;
   const list = result.action === "list";
   const vendor = result.action === "vendor";
+  const saved = result.saved_age != null;
+  const minutes = Math.floor((result.saved_age ?? 0) / 60);
+  const age = minutes < 1 ? tr("меньше минуты", "under a minute")
+    : minutes < 60 ? tr(`${minutes} мин`, `${minutes} min`)
+    : tr(`${Math.floor(minutes / 60)} ч ${minutes % 60} мин`, `${Math.floor(minutes / 60)}h ${minutes % 60}m`);
   const sim = result.simulator;
   const sample = sim?.example;
   const example = !vendor && !craft && !projected && !replace && (result.preview || (sim && sample && {
@@ -91,7 +96,8 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     </section>
   );
   const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
-  const title = vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
+  const title = saved && (replace || projected || craft) ? tr("По сохранённым ценам крафт выгоден", "Profitable at saved prices") :
+    vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
     replace ? tr("Рассмотрите замену", "Consider replacement") :
     projected ? tr("Крафт для продажи", "Craft for resale") :
     craft ? tr("Попробуйте одну сферу", "Try one orb") :
@@ -99,6 +105,8 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
     replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
     projected && suggested ? projected.goals[suggested.goal].label + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " + tr("по объявлениям", "from listings") :
+    craft && saved ? tr("Лучший из оценённых вариантов", "Best priced option") + " · " + orbs[best.unit][ru ? 0 : 1]
+      + (best.target ? " · " + best.target : "") + (best.count ? " · " + best.count + tr(" объявл.", " listings") : "") :
     craft ? tr("Лучший средний результат среди проверенных вариантов.", "Best average among checked routes.") :
     !list && result.demand === "low" ? tr("Низкий спрос за сутки. Проверьте цену и свойства перед продажей.", "Low 24h demand. Recheck price and rolls before selling.") :
     !list && example ? tr("Прибыль не подтверждена. Пока не тратьте валюту.", "Profit unverified. Hold off on spending.") :
@@ -128,6 +136,11 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : projected ? "craft" : result.action}>
       <section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
         <div className="p-3" aria-live="polite">
+          {saved && <div className="mb-2 border-b border-[#67472c] pb-2 text-[11px] leading-snug text-[#edc580]" data-saved-quotes>
+            <p>{tr("Лимит торговли · сохранённые цены", "Trade limit · saved prices")} · {age}</p>
+            {result.saved_rates && <p>{tr("Курсы валют тоже из кэша.", "Exchange rates are cached too.")}</p>}
+            <p>{tr("Прогноз предварительный. Перед тратой валюты обновите цены.", "Estimate only. Refresh prices before spending.")}</p>
+          </div>}
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <h3 className="flex items-center gap-2 font-serif text-[15px] font-semibold leading-tight text-[#ffe0a6]">
               <Icon size={16} className="text-[#e7b967]" />{title}
@@ -137,8 +150,15 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             </span>}
           </div>
           {target && <div className="mt-2">{list && <p className="mb-1 text-[11px] text-[#edc580]">{tr("Возможная альтернатива", "Alternative craft")}</p>}{target}</div>}
+          {saved && (replace || projected || craft) && <p className="mt-1 text-[11px] text-[#edc580]">
+            {tr("Средняя прибыль за попытку с учётом промахов", "Average profit per attempt including misses")}
+            {result.price && <> · {tr("без крафта", "as is")} {result.price}</>}
+          </p>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
           {result.demand && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Спрос за 24 часа", "24h demand")} · {ru ? ({ high: "высокий", medium: "средний", low: "низкий", unknown: "мало данных" })[result.demand] : result.demand}</p>}
+          {saved && (replace || projected || craft || list) && <p className="mt-2 text-[11px] text-[#edc580]">
+            {tr("Если цены подтвердятся", "If prices are confirmed")}
+          </p>}
           <ol className="mt-2 space-y-1.5 border-t border-[#67472c]/70 pt-2">
             {steps.map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
               <span className="shrink-0 rounded-sm border border-[#846133] px-1 font-mono text-[10px] text-[#ffce79]">{i + 1}</span>

@@ -4,7 +4,7 @@ import math
 import re
 import statistics
 
-from app import craft_replace, craft_simulator, craft_special
+from app import craft_cache, craft_replace, craft_simulator, craft_special
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -186,7 +186,7 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
             query = {**spec, "base_type": item["base_name"], "rarity": rarity,
                      "league": raw["league"], "stats": stats, "min_matches": 1}
             try:
-                data = await price_check(query)
+                data = await craft_cache.peer_price(query, sale, price_check)
             except (OSError, ValueError, TimeoutError, KeyError):
                 return
             focused = {key: [t for t in pool[key] if t[:2] in bounds] for key, bounds in goals.items()}
@@ -199,7 +199,7 @@ async def estimate_routes(item, parsed, space, sale, odds=None):
         extra = 1 if item.get("type") == "Jewel" else 2
         slots = {k: space[k] + extra for k in ("prefixes", "suffixes")}
         try:
-            rare = await price_check({**spec, "rarity": "rare", "league": raw["league"]})
+            rare = await craft_cache.peer_price({**spec, "rarity": "rare", "league": raw["league"]}, sale, price_check)
             add("regal", rare, slots)
         except (OSError, ValueError, TimeoutError, KeyError):
             pass
@@ -364,6 +364,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             materials = asyncio.create_task(craft_replace.materials(True) if magic else craft_replace.materials())
 
         async def enrich(card, sale):
+            craft_cache.annotate(card, sale)
             quotes = ("", {})
             if materials:
                 try:
@@ -435,7 +436,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             sale = await market_task
 
             async def check(spec):
-                result = await price_check(spec)
+                result = await craft_cache.peer_price(spec, sale, price_check)
                 sale.setdefault("_craft_peers", {})[spec["rarity"]] = result
                 return result
 

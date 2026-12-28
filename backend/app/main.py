@@ -51,6 +51,7 @@ from app.item_compare import (
     normalise_slot,
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
+from app import craft_cache
 from app.craft_plan import CraftSpec, craft_prompt, quick_plan
 from app.item_ratings import rate_equipped_items
 from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
@@ -1494,7 +1495,7 @@ async def _sale_rates() -> tuple[str, dict]:
     return league, await rates_for(league)
 
 
-async def _sale_market(item: dict | None, parsed: dict, value: dict | None, preview) -> dict:
+async def _sale_market(item: dict | None, parsed: dict, value: dict | None, preview, *, craft=False) -> dict:
     rates_task = None
     try:
         if not price_check_enabled():
@@ -1504,6 +1505,9 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
             return {"market": {"error": "nothing_to_search"}}
         rates_task = asyncio.create_task(_sale_rates())
         market = await price_check(spec)
+        if craft and craft_cache.limited(market):
+            league = market.get("league") or await asyncio.to_thread(cached_league)
+            market = await asyncio.to_thread(craft_cache.recover, spec, {**market, "league": league})
     except Exception:
         if rates_task:
             rates_task.cancel()
@@ -1512,10 +1516,16 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
         comparisons = compare_rolls(market, (item or {}).get("explicits") or [], parsed.get("dps") or {})
     except (TypeError, ValueError, AttributeError, KeyError):
         comparisons = []  # An unreadable stat must not hide a valid price.
+    saved_rates = market.pop("rates", {}) if "saved_age" in market else {}
+
     def summary(rates):
+        using_saved = bool(saved_rates and not rates)
+        rates = rates or saved_rates
         result = estimate(market, rates)
+        if using_saved:
+            result["saved_rates"] = True
         try:
-            signals = evidence(market, result, rates, item, parsed, spec)
+            signals = None if "saved_age" in market else evidence(market, result, rates, item, parsed, spec)
         except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
             signals = None  # Older cached responses must not suppress a valid price.
         return {"market": result, "comparisons": comparisons, "_signals": signals,
@@ -1524,14 +1534,21 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
     first = summary({})
     if not market.get("league") or market.get("error") or (not market.get("price") and spec.get("rarity") != "normal"):
         rates_task.cancel()
+        if market.get("observed_at") and market.get("total") == 0:
+            await asyncio.to_thread(craft_cache.remember, spec, market, {})
         return first
     try:
         if not rates_task.done():
             preview({**first, "rates_pending": True})
+            if saved_rates and not (await asyncio.wait({rates_task}, timeout=.15))[0]:
+                rates_task.cancel()
+                return {**first, "rates_pending": False}
         league, rates = await rates_task
         if league != market["league"]:
             preview({**first, "rates_pending": True})
             rates = await rates_for(market["league"])
+        if market.get("observed_at"):
+            await asyncio.to_thread(craft_cache.remember, spec, market, rates)
         return {**summary(rates), "rates_pending": False}
     except Exception:
         return {**first, "rates_pending": False}
@@ -1546,7 +1563,7 @@ async def _craft_market(item, parsed, value, preview):
             return []
 
     sale, history, receipts = await asyncio.gather(
-        _sale_market(item, parsed, value, preview), read(overlay_hub.sale_history.read), read(merchant.store.feedback))
+        _sale_market(item, parsed, value, preview, craft=True), read(overlay_hub.sale_history.read), read(merchant.store.feedback))
     result = sale_snapshot({**sale, "decision": local_decision(value), "_history": history, "_merchant": receipts},
                            pending=False)
     return {**sale, **result, "_merchant": receipts}

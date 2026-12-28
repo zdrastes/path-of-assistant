@@ -832,6 +832,7 @@ def test_a_fetch_refused_by_the_guard_gives_a_partial_result():
     out, calls = _run_with(handler, guard)
     assert [c.method for c in calls] == ["POST", "GET"]
     assert out["reliability"]["partial"] is True
+    assert out["partial_limit"] and out["retry_after_seconds"] > 0
 
 
 # --- state file ---------------------------------------------------------------------------

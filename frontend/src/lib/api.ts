@@ -308,6 +308,8 @@ export interface SpecialCrafts {
 }
 
 export interface CraftResult {
+  saved_age?: number;
+  saved_rates?: boolean;
   preview?: { label: string; tier: number; unit: string; probability: number | null; complete: boolean };
   special?: SpecialCrafts | null;
   simulator?: CraftSimulation;
