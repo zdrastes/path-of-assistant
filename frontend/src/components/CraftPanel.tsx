@@ -33,9 +33,17 @@ export function useCraftPlan(profile: string) {
     };
   }, [profile]);
 
-  const ready = Boolean(form.mode === "improve" ? form.item.trim() : form.goal.trim() || form.item.trim());
-  async function generate(session: string | null, build: Record<string, unknown> | null, full = false) {
-    if (!ready || active.current) return;
+  const ready = Boolean(form.item.trim() || (form.mode === "new" && form.goal.trim()));
+  function forSale(item: string) {
+    if (!item.trim() || item.length > 12000) return;
+    active.current?.abort();
+    active.current = null;
+    const next = { ...blank, mode: "profit" as const, item };
+    setForm(next);
+    void generate(null, null, false, next);
+  }
+  async function generate(session: string | null, build: Record<string, unknown> | null, full = false, input = form) {
+    if ((!ready && !input.item.trim()) || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setDetailed(full);
@@ -44,7 +52,8 @@ export function useCraftPlan(profile: string) {
     setAnswer("");
     setError("");
     setEditing(false);
-    const goal = form.goal.trim() || (form.mode === "new"
+    const profit = input.mode === "profit";
+    const goal = profit ? (ru ? "Крафт для продажи" : "Craft for resale") : input.goal.trim() || (input.mode === "new"
       ? (ru ? "Повторить ключевые свойства образца" : "Match the key properties of the example")
       : (ru ? "Выбрать полезное улучшение для моего билда" : "Find a useful upgrade for my build"));
     let text = "";
@@ -61,8 +70,8 @@ export function useCraftPlan(profile: string) {
           finished = true;
           setError(event.message);
         } else if (event.type === "done" && text.trim()) finished = true;
-      }, controller.signal, session, undefined, build, undefined, undefined,
-      { mode: form.mode, item: form.item.trim(), budget: form.budget.trim(), language: lang, detailed: full });
+      }, controller.signal, profit ? null : session, undefined, profit ? null : build, undefined, undefined,
+      { mode: input.mode, item: input.item.trim(), budget: profit ? "" : input.budget.trim(), language: lang, detailed: full });
       if (!finished && !controller.signal.aborted) {
         setError(ru ? "Ответ прервался. Запросите план ещё раз." : "Incomplete response. Try again.");
       }
@@ -83,7 +92,7 @@ export function useCraftPlan(profile: string) {
     setError(ru ? "Расчёт остановлен. План неполный." : "Stopped. This plan is incomplete.");
   }
 
-  return { form, setForm, ready, busy, answer, error, editing, setEditing, detailed, cached, generate, stop };
+  return { form, setForm, ready, busy, answer, error, editing, setEditing, detailed, cached, generate, stop, forSale };
 }
 
 function itemDescription(item: MobalyticsItem) {
@@ -106,7 +115,8 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
   const { lang, t } = useI18n();
   const ru = lang === "ru";
   const { form, setForm, busy, ready, editing, answer, error } = plan;
-  const improve = form.mode === "improve";
+  const profit = form.mode === "profit";
+  const improve = form.mode !== "new";
   const itemLabel = improve ? (ru ? "Ваш предмет" : "Your item") : (ru ? "Образец · необязательно" : "Reference item · optional");
   const change = (patch: Partial<typeof form>) => setForm(prev => ({ ...prev, ...patch }));
   const tooLong = form.item.length > 12000;
@@ -115,7 +125,7 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
       <div className="rounded-lg border border-[#604024] bg-gradient-to-br from-[#24170e] to-[#100a0b] p-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-[#edc580]">
-            <Hammer className="h-4 w-4" />{ru ? "План крафта" : "Crafting plan"}
+            <Hammer className="h-4 w-4" />{profit ? (ru ? "Крафт для продажи" : "Craft for resale") : (ru ? "План крафта" : "Crafting plan")}
           </h2>
           {busy ? (
             <button type="button" className={small} onClick={plan.stop}><Square size={11} />{ru ? "Стоп" : "Stop"}</button>
@@ -130,20 +140,20 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
             e.preventDefault();
             if (!tooLong) void plan.generate(session, build);
           }}>
-            <div className="grid grid-cols-2 rounded border border-[#624329] bg-[#100a0b]">
-              {(["new", "improve"] as const).map(mode => (
+            <div className="grid grid-cols-3 rounded border border-[#624329] bg-[#100a0b]">
+              {(["new", "improve", "profit"] as const).map(mode => (
                 <button key={mode} type="button" aria-pressed={mode === form.mode} onClick={() => change({ mode })}
                   className="rounded py-2 font-medium text-[#c9b2a1] aria-pressed:bg-[#432a13] aria-pressed:text-[#ffdb94]">
-                  {mode === "new" ? (ru ? "С нуля" : "From scratch") : (ru ? "Улучшить вещь" : "Improve item")}
+                  {mode === "profit" ? (ru ? "На продажу" : "Resale") : mode === "new" ? (ru ? "С нуля" : "From scratch") : (ru ? "Улучшить вещь" : "Improve item")}
                 </button>
               ))}
             </div>
-            <label className="block space-y-1.5">
+            {profit ? <p className="text-[#d6bb92]">{ru ? "В игре наведите курсор на предмет и нажмите Alt+Q. Или вставьте его описание ниже." : "Hover an item in game and press Alt+Q, or paste its text below."}</p> : <label className="block space-y-1.5">
               <span>{ru ? "Что хотите получить?" : "What do you want to craft?"}</span>
               <textarea rows={2} className={field} maxLength={1500} value={form.goal} onChange={e => change({ goal: e.target.value })}
                 placeholder={improve ? (ru ? "Сохранить здоровье и добавить защиту от огня" : "Keep life and add fire resistance")
                   : (ru ? "Например, сапоги с 30% скорости, здоровьем и двумя сопротивлениями" : "Boots with 30% movement speed, life and two resistances")} />
-            </label>
+            </label>}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <span>{itemLabel}</span>
@@ -151,7 +161,7 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {compared && <button type="button" className={small} onClick={() => change({ item: compared })}>{ru ? "Из сравнения" : "From comparison"}</button>}
-                {items.length > 0 && (
+              {!profit && items.length > 0 && (
                   <select className={small + " min-w-0 max-w-full flex-1 truncate"} aria-label={t("nav.equipment")} value=""
                     onChange={e => { if (e.target.value) change({ item: itemDescription(items[Number(e.target.value)]) }); }}>
                     <option value="" disabled>{ru ? "Из экипировки…" : "From equipment…"}</option>
@@ -164,32 +174,35 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
                 placeholder={ru ? "Ctrl+C на предмете в игре, затем Ctrl+V сюда" : "Ctrl+C on an item in game, then Ctrl+V here"} />
               {tooLong && <p role="alert">{ru ? "Вставьте один предмет до 12 000 символов." : "Paste one item up to 12,000 characters."}</p>}
             </div>
-            <label className="block space-y-1.5">
+            {!profit && <label className="block space-y-1.5">
               <span>{ru ? "Бюджет и материалы · необязательно" : "Budget and materials · optional"}</span>
               <input className={field} maxLength={120} value={form.budget} onChange={e => change({ budget: e.target.value })}
                 placeholder={ru ? "Например, до 20 ex, есть 3 эссенции" : "Up to 20 ex, 3 essences on hand"} />
-            </label>
+            </label>}
             <div className="flex flex-wrap gap-2">
               <button type="submit" disabled={!ready || tooLong} className="flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded border border-[#c89446] bg-[#472a11] px-3 py-2 font-semibold text-[#ffe0a2] hover:bg-[#573718] disabled:cursor-not-allowed disabled:opacity-50">
-                <Hammer size={14} />{ru ? "Быстрый план" : "Quick plan"}
+                <Hammer size={14} />{profit ? (ru ? "Проверить выгоду" : "Check profit") : (ru ? "Быстрый план" : "Quick plan")}
               </button>
-              <button type="button" className={small + " justify-center py-2 disabled:opacity-50"} disabled={!ready || tooLong}
+              {!profit && <button type="button" className={small + " justify-center py-2 disabled:opacity-50"} disabled={!ready || tooLong}
                 onClick={() => void plan.generate(session, build, true)}>
                 {ru ? "Подробная проверка" : "Detailed check"}
-              </button>
+              </button>}
             </div>
           </form>
+        ) : profit ? (
+          <details className="mt-2"><summary className="cursor-pointer break-words text-[#ffe0ac]">{form.item.split(/\r?\n--------/)[0].split(/\r?\n/).slice(-2).join(" · ")}</summary>
+            <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-[#cfb9a2]">{form.item}</pre></details>
         ) : (
           <p className="mt-2 line-clamp-3 break-words text-[#dbc2a6]">{[form.goal || (improve ? (ru ? "Улучшить вещь" : "Improve item") : (ru ? "По образцу" : "Match example")), form.budget].filter(Boolean).join(" · ")}</p>
         )}
       </div>
-      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{plan.detailed
+      {!editing && busy && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{profit ? (ru ? "Проверяю аналоги, курсы и доступные свойства…" : "Checking listings, rates and possible rolls…") : plan.detailed
         ? (ru ? "ИИ проверяет механику и источники…" : "Checking mechanics and sources…")
         : (ru ? "ИИ составляет быстрый план…" : "Preparing quick plan…")}</div>}
       {!editing && plan.cached && <p className="text-[11px] text-[#c5aa91]">{ru ? "План из памяти · не старше 10 минут" : "Cached plan · up to 10 minutes old"}</p>}
       {!editing && error && <p role="alert" className="break-words text-rose-300">{error}</p>}
       {!editing && answer && <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>}
-      {!editing && !busy && !plan.detailed && <button type="button" className={small + " py-2"} onClick={() => void plan.generate(session, build, true)}>
+      {!editing && !busy && !plan.detailed && !profit && <button type="button" className={small + " py-2"} onClick={() => void plan.generate(session, build, true)}>
         {ru ? "Подробная проверка" : "Detailed check"}
       </button>}
       <p className="text-[11px] leading-relaxed text-[#b49c90]">{ru ? "ИИ может ошибиться. Перед тратой валюты сверьте эффект с описанием в игре." : "AI can make mistakes. Check in-game effects before spending currency."}</p>

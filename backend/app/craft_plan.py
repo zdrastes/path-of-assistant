@@ -19,7 +19,7 @@ from app.pob_engine import pob_engine
 
 class CraftSpec(BaseModel):
     detailed: bool = False
-    mode: Literal["new", "improve"]
+    mode: Literal["new", "improve", "profit"]
     item: str = Field(default="", max_length=12000)
     budget: str = Field(default="", max_length=120)
     language: str = Field(default="en", pattern=r"^[a-z]{2}(-[A-Z]{2})?$")

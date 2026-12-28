@@ -31,6 +31,76 @@ function worker() {
   return {ctx,chrome,data,calls};
 }
 
+test("New trade site uses a verified profile before and after the receipts, without a local key",async()=>{
+  for (const mismatch of [0,1,2]) {
+    let checks=0, reads=0;
+    const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+      accountTag:async n=>n==="correct"?"a".repeat(64):"b".repeat(64),
+      readRows:rows=>({rows,skipped:0}),fetch:async(url,opts)=>{
+        assert.equal(opts.credentials,"include");
+        assert.equal(opts.redirect,"error");
+        assert(!opts.headers["X-Poa-Link"]);
+        assert(url.startsWith("https://pathofexile2.com/"));
+        if(url.endsWith("my-account"))return Response.json({name:++checks===mismatch?"other":"correct"});
+        if(url.includes("/history/")){reads++;return Response.json({result:[{sold:123}]});}
+        return Response.json({id:"test",result:[]});
+      }});
+    vm.runInContext(source("trade.js"),ctx);
+    const sync=ctx.sync({league:"Standard",account:"a".repeat(64),origin:"https://pathofexile2.com",history:true});
+    if(mismatch)await assert.rejects(sync,/account/);
+    else assert.equal((await sync).batch.sales.length,1);
+    assert.equal(reads,mismatch===1?0:1);
+  }
+});
+
+test("Only a successful migration persists the new site and keeps the original pairing",async()=>{
+  const {ctx,data,chrome}=worker();
+  const key=data.link.key;
+  const send=chrome.runtime.sendMessage;
+  chrome.runtime.sendMessage=async()=>({error:"account"});
+  assert.equal((await ctx.run(null,true)).status,"account");
+  assert(data.link.path.startsWith("https://ru.pathofexile.com/"));
+  assert.equal(data.historyAt,undefined);
+  assert.equal((await ctx.run(null,true)).status,"waiting");
+  data.next=data.modernAt=data.historyAt=0;
+  chrome.runtime.sendMessage=send;
+  assert.equal((await ctx.run(null,true)).status,"ok");
+  assert.equal(data.link.path,"https://pathofexile2.com/trade/history");
+  assert.equal(data.link.key,key);
+  assert(data.historyAt>Date.now()+19*60000);
+});
+
+test("Page fallback requires the same account and league and never sends the key to a tab",async()=>{
+  const {ctx,data,calls,chrome}=worker();
+  const {account,league,key}=data.link;
+  data.blocked=Date.now()+3600000;
+  let identity={account,league};
+  chrome.tabs={query:async()=>[{id:123,url:"https://pathofexile2.com/trade/history"}],
+    sendMessage:async(id,msg)=>{
+      assert(!JSON.stringify(msg).includes(key));
+      return {...identity,sales:[{visible:true}]};
+    }};
+  for (identity of [{account:"b".repeat(64),league},{account,league:"Other"}]) {
+    assert.equal((await ctx.run(null,"page")).status,"tab");
+  }
+  identity={account,league};
+  assert.equal((await ctx.run(null,"page")).status,"page");
+  assert.equal(calls.filter(Boolean).length,1);
+  assert(calls.at(-1).partial && data.blocked>Date.now() && !data.background);
+});
+
+test("Page parser only accepts explicit times and known currencies",()=>{
+  const ctx=vm.createContext({location:{origin:"chrome-extension://test",protocol:"chrome-extension:"}});
+  vm.runInContext(source("identify.js"),ctx);
+  const row=(title,unit)=>({children:[{textContent:"Ruby Ring"},
+    {textContent:unit,previousSibling:{textContent:" For: 6x "}}],querySelector:()=>({title})});
+  const title="December 28, 2022 at 5:30:38 PM";
+  const sales=ctx.pageSales({querySelectorAll:()=>[row(title,"Exalted Orb"),row("an hour ago","Regal Orb"),row(title,"Other")]});
+  assert.equal(sales.length,1);
+  assert.equal(sales[0].amount,6);
+  assert.equal(sales[0].currency,"exalted");
+});
+
 test("Legacy binding works without tabs and never sends the local key to the parser",async()=>{
   const {ctx,data,calls}=worker();
   assert.equal((await ctx.run()).status,"ok");

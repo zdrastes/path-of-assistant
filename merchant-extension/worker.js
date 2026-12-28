@@ -1,6 +1,8 @@
 const storage = chrome.storage.local;
 const code = /^(876[5-9]|877[0-5])\.[\w-]{32}$/;
 const trade = ["https://www.pathofexile.com/trade2/*", "https://ru.pathofexile.com/trade2/*"];
+const poe2 = "https://pathofexile2.com";
+const modernPages = [poe2 + "/trade/*", poe2 + "/ru/trade/*"];
 const minute = 60000;
 const schedule = () => chrome.alarms.create("merchant", {periodInMinutes: 5});
 storage.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
@@ -31,7 +33,7 @@ async function send({key, account}, signal, batch) {
 async function backgroundSync(link, history, signal) {
   // v1.0 stored a league URL. Only use its trusted origin, never an arbitrary path.
   const {origin} = new URL(link.path);
-  if (!trade.includes(origin + "/trade2/*")) throw new Error("account");
+  if (origin !== poe2 && !trade.includes(origin + "/trade2/*")) throw new Error("account");
   const contexts = await chrome.runtime.getContexts({contextTypes:["OFFSCREEN_DOCUMENT"]});
   if (contexts.length) await chrome.offscreen.closeDocument();
   signal.throwIfAborted();
@@ -52,7 +54,7 @@ async function backgroundSync(link, history, signal) {
 }
 
 async function pair(key) {
-  const tabs = await chrome.tabs.query({url:trade, active:true, lastFocusedWindow:true});
+  const tabs = await chrome.tabs.query({url:[...trade,...modernPages], active:true, lastFocusedWindow:true});
   const tab = tabs.find(t => !t.discarded);
   if (!tab) throw new Error("tab");
   const info = await chrome.tabs.sendMessage(tab.id, {type:"identify"}).catch(() => null);
@@ -62,16 +64,34 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
+async function visibleHistory(link, signal) {
+  const tabs = await chrome.tabs.query({url:modernPages});
+  let error = "tab";
+  for (const tab of tabs) {
+    if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
+    const {account,league} = link;
+    const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league}).catch(() => null);
+    if (info?.error) { error = info.error; continue; }
+    if (!info?.sales?.length || info.account !== account || info.league !== league) continue;
+    if ((await storage.get("link")).link?.key !== link.key) return;
+    const result = await send(link,signal,{account,league,history:true,partial:true,listings:[],sales:info.sales});
+    signal.throwIfAborted();
+    await storage.set({status:"page",lastHistory:Date.now(),added:result.added});
+    return {status:"page"};
+  }
+  return {status:error};
+}
+
 let active;
-async function run(key) {
+async function run(key, useModern = false) {
   if (active) return {status:"busy"};
   active = new AbortController();
   const {signal} = active;
   try {
-    const saved = await storage.get(["link", "next", "historyAt", "blocked"]);
+    const saved = await storage.get(["link", "next", "historyAt", "blocked", "modernAt"]);
     if (!saved.link && !key) return;
-    if (!key && (saved.next > Date.now() || saved.blocked > Date.now())) return;
-    const link = key ? await pair(key) : saved.link;
+    if (!key && !useModern && (saved.next > Date.now() || saved.blocked > Date.now())) return;
+    const link = key ? await pair(key) : {...saved.link};
     // The local server must accept the key before any website request.
     if (!(await send(link, signal)).ready) throw new Error("offline");
     signal.throwIfAborted();
@@ -82,10 +102,13 @@ async function run(key) {
       await schedule();
     }
     const now = Date.now();
-    if (saved.blocked > now || saved.next > now) return {status:"waiting"};
-    const history = !(saved.historyAt > now);
+    if (useModern === "page") return await visibleHistory(link,signal);
+    const switching = useModern && new URL(link.path).origin !== poe2;
+    if (saved.blocked > now || (saved.next > now && (!switching || saved.modernAt > now))) return {status:"waiting"};
+    if (switching) link.path = poe2 + "/trade/history";
+    const history = switching || !!key || !(saved.historyAt > now);
     // Reserve the slot before making requests, even across a browser restart.
-    await storage.set({next: now + 5*minute, ...(history ? {historyAt: now + 20*minute} : {})});
+    await storage.set({next: now + 5*minute, ...(switching ? {modernAt: now + 5*minute} : {})});
     const res = await backgroundSync(link, history, signal);
     if (res.wait) await storage.set({blocked: Date.now() + res.wait*1000});
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
@@ -93,11 +116,12 @@ async function run(key) {
     const result = await send(link, signal, res.batch);
     signal.throwIfAborted();
     const status = res.wait ? "limit" : res.batch.partial ? "partial" : "ok";
-    await storage.set({status, checked: now, background:true, ...(history ? {lastHistory: now, added: result.added} : {})});
+    await storage.set({status, checked: now, background:true, ...(switching ? {link} : {}),
+      ...(history ? {historyAt:now + 20*minute, lastHistory: now, added: result.added} : {})});
     return {status};
   } catch (e) {
     if (signal.aborted) return;
-    const status = ["format","key","account","login","tab","offline","limit"].includes(e.message) ? e.message : "website";
+    const status = ["format","key","account","login","profile","tab","offline","limit"].includes(e.message) ? e.message : "website";
     await storage.set({status});
     return {status};
   } finally { active = null; }
@@ -116,6 +140,8 @@ chrome.alarms.onAlarm.addListener(a => { if (a.name === "merchant") void run(); 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
   if (msg.type === "start" && code.test(msg.key)) run(msg.key).then(reply);
+  else if (msg.type === "modern") run(null,true).then(reply);
+  else if (msg.type === "page") run(null,"page").then(reply);
   else if (msg.type === "stop") stop().then(() => reply({}));
   else return;
   return true;

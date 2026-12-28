@@ -1,17 +1,65 @@
 // Isolated content script. Never reads cookies or sends credentials to the local app.
-const profile = root => root.querySelector("#statusBar .profile-link a")?.textContent.trim();
-const currentLeague = () => decodeURIComponent(location.pathname.match(/^\/trade2\/search\/poe2\/([^/]+)/)?.[1] || "");
+const modern = location.origin === "https://pathofexile2.com";
+const profile = root => modern
+  ? [...root.querySelectorAll("button [data-text], button span, button")]
+    .map(e => (e.dataset.text || e.textContent).trim()).find(t => /^[^#\n]{1,100}#\d+$/.test(t))
+  : root.querySelector("#statusBar .profile-link a")?.textContent.trim();
+const currentLeague = () => modern
+  ? (document.querySelector(".history option:checked") ??
+      document.querySelector(".history .filter-select:not(select)"))?.textContent.trim()
+  : decodeURIComponent(location.pathname.match(/^\/trade2\/search\/poe2\/([^/]+)/)?.[1] || "");
 async function accountTag(name) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("poa-merchant:" + name));
   return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
 }
 
+// Read only completed receipts on the merchant history page. Relative times are never guessed.
+function pageSales(root) {
+  const units = new Map([
+    ["regal orb","regal"], ["exalted orb","exalted"], ["divine orb","divine"],
+    ["chaos orb","chaos"], ["orb of augmentation","aug"], ["orb of alchemy","alch"],
+    ["сфера царей","regal"], ["сфера возвышения","exalted"], ["божественная сфера","divine"],
+    ["сфера хаоса","chaos"], ["сфера усиления","aug"], ["сфера алхимии","alch"]
+  ]);
+  const sales = [], counts = new Map();
+  for (const row of root.querySelectorAll(".history .filter-group-body .filter-title-clickable")) {
+    const [item, price] = row.children;
+    const name = item?.textContent.trim();
+    const currency = units.get(price?.textContent.trim().toLowerCase());
+    const amount = Number(price?.previousSibling?.textContent.match(/(\d+)\s*[xх×]\s*$/i)?.[1]);
+    const title = row.querySelector("[title]")?.title?.replace(/\s+/gu," ").replace(" at "," ");
+    if (!title || !/\d+:\d\d:\d\d/.test(title)) continue;
+    const sold = Math.floor(Date.parse(title)/1000);
+    if (!(sold > 1600000000 && sold <= Date.now()/1000+300) || !name || name.length>180 ||
+        /^(unknown|неизвестно)$/i.test(name) || !currency || !(amount>0 && amount<=1e9)) continue;
+    const stamp = JSON.stringify([sold,name,currency,amount]);
+    const index = counts.get(stamp) || 0;
+    counts.set(stamp,index+1);
+    sales.push({sold,name,base:"",amount,currency,index});
+    if (sales.length === 250) break;
+  }
+  return sales;
+}
+
 if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || !location.pathname.startsWith("/trade2/")) return;
+  if (sender.id !== chrome.runtime.id || !(modern || location.pathname.startsWith("/trade2/"))) return;
   if (msg.type === "identify") {
     const seller = profile(document);
     if (!seller) reply({error: "login"});
     else accountTag(seller).then(account => reply({account, league: currentLeague()}));
+  } else if (msg.type === "read-history" && modern && /^\/(ru\/)?trade\/history\/?$/.test(location.pathname)) {
+    const seller = profile(document), league = currentLeague();
+    if (!seller || !league) reply({error: !seller ? "profile" : "league"});
+    else accountTag(seller).then(async account => {
+      if (account !== msg.account || seller !== profile(document)) return reply({error:"account"});
+      if (league !== msg.league || league !== currentLeague()) return reply({error:"league"});
+      const sales = await Promise.all(pageSales(document).map(async row => {
+        const id = "page_" + await accountTag(JSON.stringify(row));
+        const {index, ...sale} = row;
+        return {...sale,id,visible:true};
+      }));
+      reply(sales.length ? {sales,account,league} : {error:"receipts"});
+    });
   } else return;
   return true;
 });

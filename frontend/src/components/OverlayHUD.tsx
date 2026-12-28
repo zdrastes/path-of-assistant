@@ -121,6 +121,8 @@ export default function OverlayHUD() {
   const [state, setState] = useState<OverlayStateResponse | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const craftPlan = useCraftPlan(selectedSessionId);
+  const profitRef = useRef(craftPlan.forSale);
+  profitRef.current = craftPlan.forSale;
   const [clientLog, setClientLog] = useState<ClientLogState | null>(null);
   const [prefs, setPrefs] = useState<OverlayPreferences>({
     show_mini_hud: false,
@@ -359,7 +361,24 @@ export default function OverlayHUD() {
 
   // Register direct 0ms JS command receiver for native pywebview hotkey calls
   useEffect(() => {
-    window.__poaOverlayCommand = applyOverlayCommand;
+    window.__poaOverlayCommand = (cmd, payload) => {
+      if (cmd === "craft_for_sale" && typeof payload?.item === "string") {
+        setDrawerTab("craft");
+        setModeState("drawer");
+        profitRef.current(payload.item);
+      } else if (cmd === "show_result" && typeof payload?.item === "string" && payload.comparison) {
+        setComparison(payload.comparison as OverlayComparisonResult);
+        setComparisonRaw(payload.item);
+        setCompareSeq(n => n + 1);
+        setCompareError("");
+        setEquipError("");
+        setAttachCompared(true);
+        setDrawerTab("compare");
+        setModeState(payload.mode === "drawer" ? "drawer" : "compare");
+        // The HTTP response may predate a fast appraisal that already arrived via SSE.
+        void resyncComparison();
+      } else applyOverlayCommand(cmd, payload);
+    };
     return () => {
       delete window.__poaOverlayCommand;
     };
@@ -404,7 +423,7 @@ export default function OverlayHUD() {
   // Recover a missed final appraisal event after a brief WebView disconnect.
   useEffect(() => {
     if (!comparison?.sale?.pending) return;
-    const timer = window.setInterval(resyncComparison, 10000);
+    const timer = window.setInterval(resyncComparison, 3000);
     return () => window.clearInterval(timer);
   }, [comparison?.sale?.pending, resyncComparison]);
 
@@ -1146,7 +1165,7 @@ export default function OverlayHUD() {
 
         <div className="flex items-center justify-between border-t border-[#241416] bg-[#0e0708] px-3 py-1.5 font-mono text-[10px] text-[#7f6d68]">
           <span>Esc: {escLabel} · {drawerKey}: {t("overlay.drawer")} · Ctrl+C: {t("overlay.auto_compare_short")}</span>
-          <span className="shrink-0 text-[#bba797]">Alt+E</span>
+          <span className="shrink-0 text-[#bba797]">Alt+E · Alt+Q</span>
         </div>
       </div>
     );
@@ -1757,7 +1776,7 @@ export default function OverlayHUD() {
       {/* Footer */}
       <div className="flex items-center justify-between gap-2 border-t border-[#2e1a1c] bg-[#100809] px-3 py-2">
         <span className="truncate font-mono text-[10px] text-[#8a7671]">
-          {drawerKey} {t("overlay.drawer")} · Ctrl+C {t("overlay.tab_compare")} · Esc {escLabel}
+          {drawerKey} {t("overlay.drawer")} · Alt+Q {t("craft.tab")} · Esc {escLabel}
         </span>
         <button
           type="button"

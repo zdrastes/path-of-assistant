@@ -42,6 +42,17 @@ def test_preflight_validates_account_before_collecting_history(pair):
     assert c.get(BASE).json()["paired"]
 
 
+@pytest.mark.parametrize("first_page", [True, False])
+def test_page_and_feed_reconcile_both_ways(pair, first_page):
+    c, h = pair
+    page = dict(ITEM, id="page_a", name="Test Blade Sword", base="", sold=NOW, visible=True)
+    feed = dict(ITEM, sold=NOW)
+    for row, expected in zip(([page, feed] if first_page else [feed, page]) + [page, feed], [1, 0, 0, 0]):
+        assert c.post(BASE + "/sync", headers=h, json={**BATCH, "sales":[row]}).json()["added"] == expected
+    sales = c.get(BASE).json()["sales"]
+    assert len(sales) == 1 and sales[0]["base"] == "Sword"
+
+
 def test_confirmed_price_duration_replay_and_unknown(pair):
     c, h = pair
 

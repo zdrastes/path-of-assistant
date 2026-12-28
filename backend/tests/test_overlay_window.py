@@ -137,6 +137,28 @@ def test_anchor_round_trip(tmp_path: Path):
     assert oa._load_anchor(path) is None
 
 
+def test_alt_q_only_uses_fresh_item_and_preserves_craft_action(monkeypatch):
+    import pytest
+    with pytest.raises(ValueError):
+        oa._validate_hotkey(oa.VK_Q, oa.MOD_ALT, "Alt+Q")
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: ("Game", "PathOfExileSteam.exe", 42))
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    monkeypatch.setattr(oa, "_send_item_copy", lambda pid: True)
+    raw = "Item Class: Rings\nRarity: Rare\nName\nRuby Ring\n--------\n+78 to maximum Life"
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: raw)
+    controller = oa.OverlayController(8765)
+    controller.set_auto_compare(False)
+    sent = []
+    monkeypatch.setattr(controller, "set_mode", lambda mode, activate: sent.append((mode, activate)))
+    monkeypatch.setattr(controller, "_deliver_item", lambda action, body: sent.append((action, body)))
+    controller._request_appraisal(42, 1, "profit")
+    controller._poll_item_copy(10, True, 1.05)
+    assert not sent
+    controller._poll_item_copy(11, False, 1.1)
+    assert sent == [("drawer", False), ("craft_for_sale", {"item": raw})]
+    assert controller._clip_compare_queue.empty()
+
+
 def test_alt_e_triggers_a_single_fresh_copy_only_in_poe(monkeypatch):
     import pytest
     with pytest.raises(ValueError):
@@ -222,6 +244,8 @@ def test_native_alt_e_registers_without_repeat_and_releases_on_exit(monkeypatch)
     controller._hotkey_loop()
     assert (oa.HOTKEY_APPRAISE, oa.MOD_NOREPEAT | oa.MOD_ALT, oa.VK_E) in registrations
     assert oa.HOTKEY_APPRAISE in released
+    assert (oa.HOTKEY_PROFIT, oa.MOD_NOREPEAT | oa.MOD_ALT, oa.VK_Q) in registrations
+    assert oa.HOTKEY_PROFIT in released
     assert controller._sale_requests.get_nowait()[0] == 42 and controller._sale_requests.empty()
     assert not oa._send_item_copy(77)  # process changed after the message arrived
     assert oa._send_item_copy(42)

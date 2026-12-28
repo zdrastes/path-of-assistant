@@ -46,6 +46,19 @@ class Listing(Item):
 
 class Sale(Item):
     sold: Stamp
+    visible: bool = False
+
+
+def receipt_match(row, sale, league):
+    """Only reconcile a provisional page receipt with an authoritative receipt."""
+    if row.visible == sale.get("visible", False) or league != sale["league"]:
+        return False
+    if (row.sold, row.amount, row.currency) != (sale["sold"], sale["amount"], sale["currency"]):
+        return False
+    full, name, base = ((row.name, sale["name"], sale["base"]) if row.visible
+                        else (sale["name"], row.name, row.base))
+    return full == f"{name} {base}".strip() or (not name and bool(base) and
+                                                 (full.startswith(base + " ") or f" {base} " in f" {full} "))
 
 
 class Batch(BaseModel):
@@ -106,6 +119,7 @@ class MerchantStore:
             for key, offer in offers.items():
                 by_item.setdefault(key.split(":")[0], []).append((key, offer))
             added = 0
+            matched = set()
             for row in sorted(batch.sales, key=lambda s: s.sold):
                 ref = digest(batch.league + "\n" + row.id)
                 receipt = ref + ":" + str(row.sold)
@@ -114,6 +128,13 @@ class MerchantStore:
                     if not old.get("profile") and row.details:
                         old["profile"] = item_profile(row)
                     continue
+                match = next((k for k, sale in sales.items() if k not in matched
+                              and receipt_match(row, sale, batch.league)), None)
+                if match is not None:
+                    matched.add(match)
+                    if row.visible:
+                        continue
+                    del sales[match]
                 previous = [(k, o) for k, o in by_item.get(ref, []) if o["indexed"] <= row.sold
                             and o["seen"] <= row.sold + 60 and k in offers]
                 offer = max((o for k, o in previous), key=lambda o: o["indexed"], default=None)
@@ -127,7 +148,7 @@ class MerchantStore:
                                   "changed": bool(offer and (offer.get("changed") or
                                                    (offer["amount"], offer["currency"]) != (row.amount, row.currency))),
                                   "elapsed": row.sold - start if start is not None else None}
-                added += 1
+                added += int(match is None)
             for row in batch.listings:
                 ref = digest(batch.league + "\n" + row.id)
                 period = ref + ":" + str(row.indexed)

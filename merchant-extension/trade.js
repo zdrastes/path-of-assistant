@@ -30,11 +30,19 @@ async function request(origin, path, body) {
 }
 
 async function sync({ origin, league, account, history }) {
-  if (!["https://www.pathofexile.com", "https://ru.pathofexile.com"].includes(origin)
+  if (!["https://www.pathofexile.com", "https://ru.pathofexile.com", "https://pathofexile2.com"].includes(origin)
       || typeof league !== "string" || !league || league.length > 180 || /^\.{1,2}$/.test(league)
       || !/^[a-f0-9]{64}$/.test(account)) throw new Error("account");
   const encoded = encodeURIComponent(league);
   async function checkSession() {
+    if (origin === "https://pathofexile2.com") {
+      const response = await request(origin, "/internal-api/my-account");
+      const data = await response.json().catch(() => null);
+      const name = data?.name ?? data?.data?.name;
+      if (typeof name !== "string" || !name.trim()) throw new Error("profile");
+      if (await accountTag(name.trim()) !== account) throw new Error("account");
+      return name.trim();
+    }
     const page = await request(origin, "/trade2/search/poe2/" + encoded);
     // Detached template: do not activate any scripts, images, forms or frames.
     const template = document.createElement("template");
@@ -71,7 +79,7 @@ async function sync({ origin, league, account, history }) {
       batch.partial ||= result.rows.length !== ids.length;
     }
   } catch (e) {
-    if (e.message === "login") throw e;
+    if (e.message === "login" && !history) throw e;
     batch.partial = true;
     return {batch, wait: remaining(e)};
   }

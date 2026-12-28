@@ -87,6 +87,7 @@ VK_OEM_3 = 0xC0  # " key on Turkish Q keyboard (` / ~ key on US keyboard, left o
 HOTKEY_TOGGLE_DRAWER = 1
 HOTKEY_APPRAISE = 2
 HOTKEY_DISMISS = 3
+HOTKEY_PROFIT = 4
 VK_ESCAPE = 0x1B
 
 MOD_ALT = 0x0001
@@ -103,6 +104,7 @@ _FORBIDDEN_HOTKEY_VKS = frozenset({0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x1
                                    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
 VK_C = 0x43
 VK_E = 0x45
+VK_Q = 0x51
 VK_CONTROL = 0x11
 
 CF_UNICODETEXT = 13
@@ -201,6 +203,8 @@ def _validate_hotkey(vk: Any, mods: Any, label: Any) -> Hotkey:
         raise ValueError("Ctrl+Alt+C is reserved for item appraisal. Pick another key.")
     if vk_i == VK_E and mods_i == MOD_ALT:
         raise ValueError("Alt+E is reserved for item appraisal. Pick another key.")
+    if vk_i == VK_Q and mods_i == MOD_ALT:
+        raise ValueError("Alt+Q is reserved for resale crafting. Pick another key.")
     text = str(label or "").strip()[:24] or f"Key {vk_i}"
     return (vk_i, mods_i, text)
 
@@ -694,7 +698,9 @@ class OverlayController:
         self._sale_chord_down = False
         self._sale_copy_until = 0.0
         self._sale_copy_pid = 0
-        self._sale_requests: queue.SimpleQueue[tuple[int, float]] = queue.SimpleQueue()
+        self._copy_source = "appraise"
+        self._delivery = 0
+        self._sale_requests: queue.SimpleQueue[tuple[int, float, str]] = queue.SimpleQueue()
         # Geometry changes come from the JS bridge, hotkey and clipboard threads: serialise them.
         self._geom_lock = threading.RLock()
         # One remembered anchor shared by mini, compare and drawer, persisted so a restart reopens in the same spot.
@@ -772,6 +778,34 @@ class OverlayController:
             x = right - w - margin
             y = top + margin
         return (x, y, w, h)
+
+    def _deliver_item(self, command: str, payload: dict[str, Any]) -> None:
+        """A hidden WebView may miss SSE. Deliver to this window only, once its page is ready."""
+        if self.window is None:
+            return
+        self._delivery += 1
+        ticket, dismissed = self._delivery, self._dismissals
+        js = ("typeof window.__poaOverlayCommand === 'function' && "
+              f"(window.__poaOverlayCommand({json.dumps(command)}, {json.dumps(payload)}), true)")
+
+        def deliver():
+            for attempt in range(32):
+                if self._stop_event.is_set() or ticket != self._delivery or dismissed != self._dismissals:
+                    return
+                try:
+                    if self.window.evaluate_js(js) is True:
+                        return
+                except Exception:
+                    logger.debug("Overlay page not ready for %s", command)
+                if attempt == 9 and ticket == self._delivery and dismissed == self._dismissals:
+                    try:
+                        self.window.load_url(self.base_url + "/overlay?native=1")
+                    except Exception:
+                        logger.debug("Overlay reload failed")
+                self._stop_event.wait(.15)
+            logger.warning("Overlay did not accept %s", command)
+
+        threading.Thread(target=deliver, daemon=True).start()
 
     def _dispatch_ui_command(self, command: str, payload: dict[str, Any] | None = None) -> None:
         """Push overlay mode/tab commands directly to WebView2 JS (0ms) + SSE fallback."""
@@ -959,6 +993,8 @@ class OverlayController:
             return {"ok": False, "reason": "Backend comparison request failed."}
         if self._mode == "mini":
             self.set_mode("compare", activate=False)
+        if resp.get("comparison"):
+            self._deliver_item("show_result", {"item": text, "comparison": resp["comparison"], "mode": self._mode})
         return {"ok": True, "result": resp}
 
     def toggle_visible(self) -> dict[str, Any]:
@@ -1086,6 +1122,8 @@ class OverlayController:
         warned: Hotkey | None = None
         sale_pid = 0
         sale_warned = False
+        craft_pid = 0
+        craft_warned = False
         esc_registered = False
 
         def _release() -> None:
@@ -1096,6 +1134,7 @@ class OverlayController:
 
         def _sync_registration() -> None:
             nonlocal registered, warned, sale_pid, sale_warned, esc_registered
+            nonlocal craft_pid, craft_warned
             hotkey = self._hotkey
             title, exe, pid = _foreground_window_info()
             want = not self._hotkey_paused and _hotkey_allowed(title, exe, pid)
@@ -1117,6 +1156,15 @@ class OverlayController:
                 elif not sale_warned:
                     logger.warning("Alt+E is already in use. Ctrl+Alt+C still appraises items.")
                     sale_warned = True
+            if craft_pid and craft_pid != game_pid:
+                _user32.UnregisterHotKey(None, HOTKEY_PROFIT)
+                craft_pid = 0
+            if game_pid and not craft_pid:
+                if _user32.RegisterHotKey(None, HOTKEY_PROFIT, MOD_ALT | MOD_NOREPEAT, VK_Q):
+                    craft_pid, craft_warned = game_pid, False
+                elif not craft_warned:
+                    logger.warning("Alt+Q is already in use. Use the Craft tab instead.")
+                    craft_warned = True
             if registered is not None and (not want or registered != hotkey):
                 _release()
             if want and registered is None:
@@ -1141,7 +1189,9 @@ class OverlayController:
                     hk_id = int(msg.wParam)
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
                     if hk_id == HOTKEY_APPRAISE and sale_pid and not self._hotkey_paused:
-                        self._sale_requests.put((sale_pid, time.monotonic()))
+                        self._sale_requests.put((sale_pid, time.monotonic(), "appraise"))
+                    elif hk_id == HOTKEY_PROFIT and craft_pid and not self._hotkey_paused:
+                        self._sale_requests.put((craft_pid, time.monotonic(), "profit"))
                     elif hk_id == HOTKEY_DISMISS and esc_registered:
                         if self._mode != "mini" and not self._hotkey_paused and _foreground_is_game_or_overlay():
                             self.set_mode("mini")
@@ -1159,6 +1209,8 @@ class OverlayController:
                 _user32.UnregisterHotKey(None, HOTKEY_DISMISS)
             if sale_pid:
                 _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
+            if craft_pid:
+                _user32.UnregisterHotKey(None, HOTKEY_PROFIT)
             _release()
 
     def _clipboard_compare_loop(self) -> None:
@@ -1174,25 +1226,31 @@ class OverlayController:
             except queue.Empty:
                 pass
             try:
-                dismissals = self._dismissals
+                dismissals, delivery = self._dismissals, self._delivery
                 resp = _http_post_json(
                     f"{self.base_url}/api/overlay/compare-item",
                     {"raw_text": text, "source": source},
                     timeout=15.0,
                 )
                 with self._geom_lock:
-                    if resp and self._mode == "mini" and dismissals == self._dismissals:
+                    if not resp or dismissals != self._dismissals or delivery != self._delivery:
+                        continue
+                    if self._mode == "mini":
                         self.set_mode("compare", activate=False)
+                    if resp.get("comparison"):
+                        self._deliver_item("show_result", {"item": text, "comparison": resp["comparison"],
+                                                          "mode": self._mode})
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
 
-    def _request_appraisal(self, pid: int, now: float) -> None:
+    def _request_appraisal(self, pid: int, now: float, source: str = "appraise") -> None:
         """Run on the clipboard thread so the baseline and the copy cannot race the watcher."""
         if self._hotkey_paused or not pid or _verified_game_pid() != pid:
             return
         self._last_clip_seq = _get_clipboard_seq()
         self._sale_copy_until = 0.0
         if _send_item_copy(pid):
+            self._copy_source = source
             self._sale_copy_pid = pid
             self._sale_copy_until = now + .35
 
@@ -1208,7 +1266,8 @@ class OverlayController:
         if not _clipboard_read_allowed(title, exe):
             self._sale_copy_until = 0.0
             return
-        if pressed:
+        if pressed and not (now < self._sale_copy_until and self._sale_copy_pid == pid):
+            self._copy_source = "appraise"
             self._sale_copy_pid = pid
             self._sale_copy_until = now + 0.35
         if not changed:
@@ -1227,6 +1286,10 @@ class OverlayController:
         if sale:
             text = "\n".join(strip_advanced_copy(line) for line in text.splitlines()
                              if not ADVANCED_HEADER_RE.match(line))
+        if sale and self._copy_source == "profit":
+            self.set_mode("drawer", activate=False)
+            self._deliver_item("craft_for_sale", {"item": text})
+            return
         self._clip_compare_queue.put((text, "appraise" if sale else "clipboard"))
 
     def _clipboard_and_focus_loop(self) -> None:
@@ -1237,9 +1300,9 @@ class OverlayController:
             try:
                 now = time.monotonic()
                 if not self._sale_requests.empty():
-                    pid, pressed_at = self._sale_requests.get_nowait()
+                    pid, pressed_at, source = self._sale_requests.get_nowait()
                     if now - pressed_at < .2:
-                        self._request_appraisal(pid, now)
+                        self._request_appraisal(pid, now, source)
                 chord = all(_user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_C, VK_CONTROL, 0x12))
                 self._poll_item_copy(_get_clipboard_seq(), chord, now)
                 if now < next_focus:

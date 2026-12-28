@@ -189,7 +189,7 @@ class ChatRequest(BaseModel):
     @model_validator(mode="after")
     def _latest_message_has_something_to_answer(self) -> "ChatRequest":
         if self.craft:
-            if self.craft.mode == "improve" and not self.craft.item.strip():
+            if self.craft.mode in ("improve", "profit") and not self.craft.item.strip():
                 raise ValueError("An existing item is required for improvement.")
             if len(self.messages) != 1 or self.messages[0].role != "user" or self.images or self.attached_elements:
                 raise ValueError("Craft plans take a single goal and an optional text item.")
@@ -1149,6 +1149,9 @@ async def _with_skill_details(build: dict | None) -> dict | None:
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest, request: Request):
     history = [m.model_dump() for m in req.messages]
+    if req.craft and req.craft.mode == "profit":
+        from app.craft_profit import profit_plan
+        return _chat_response(profit_plan(req.craft, _sale_market))
     # An unknown session would be answered without the reply ever being saved.
     session = (
         session_store.get_session(req.session_id, include_messages=False, include_build=True)
@@ -2619,7 +2622,7 @@ async def serve_overlay_page():
         FRONTEND_OUT_DIR / "overlay" / "index.html",
     ):
         if candidate.is_file():
-            return FileResponse(str(candidate))
+            return FileResponse(str(candidate), headers={"Cache-Control": "no-store"})
     raise HTTPException(status_code=404, detail="Overlay UI not built yet. Run npm run build in frontend/.")
 
 

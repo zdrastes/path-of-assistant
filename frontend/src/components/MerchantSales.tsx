@@ -16,6 +16,14 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
   const [failed, setFailed] = useState(false);
   const [limit, setLimit] = useState(20);
   const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, [open]);
+  const stale = state?.paired && state.synced && now / 1000 - state.synced > 1800;
   useEffect(() => {
     let ignore = false;
     if (open) merchantRequest("read").then(s => {
@@ -60,6 +68,9 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
             tr("Жду первую загрузку", "Waiting for first sync")}</span>
           <span>{tr("Продано", "Sold")} · {state.sales.length}</span>
         </div>
+        {!!stale && <div role="status" className="rounded border border-[#765128] bg-[#2c1c12] p-2 text-amber-300">{tr(
+          "История не обновлялась больше 30 минут. Проверьте вход на pathofexile2.com и статус в расширении «Продажи PoE 2».",
+          "No history update in 30 minutes. Check your pathofexile2.com session and the extension status.")}</div>}
         {state.partial && <div className="text-amber-300">{tr("Данные неполные. Проверяются до 20 новых объявлений за раз.", "Partial data. Up to 20 newest listings per check.")}</div>}
         {state.sales.length > 0 && <div className="max-h-60 overflow-y-auto">
           {state.sales.slice(0,limit).map((s,i) =>
@@ -74,7 +85,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
             </div>)}
           {state.sales.length > limit && <button className={button} onClick={() => setLimit(limit+20)}>{tr("Ещё", "More")}</button>}
         </div>}
-        {state.paired && <div className="text-[#d5b17d]">{tr("Подключено", "Paired")} · {state.league}</div>}
+        {state.paired && <div className="text-[#d5b17d]">{stale ? tr("Данные устарели", "Out of date") : tr("Подключено", "Paired")} · {state.league}</div>}
         {!state.paired && <p>
           {tr("Загрузите папку merchant-extension в Chrome или Edge. Войдите на сайт торговли PoE 2, откройте поиск своей лиги и вставьте код в расширение. Вкладку можно закрыть после подключения. Оставьте браузер и приложение запущенными.",
            "Load merchant-extension in Chrome or Edge. Sign in on PoE 2 trade, open league search and paste the code in the extension. You can close the tab after pairing. Keep the browser and app running.")}

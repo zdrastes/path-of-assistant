@@ -466,7 +466,7 @@ export async function stopChatTurn(turnId: string): Promise<void> {
 
 export interface CraftSpec {
   detailed: boolean;
-  mode: "new" | "improve";
+  mode: "new" | "improve" | "profit";
   item: string;
   budget: string;
   language: string;

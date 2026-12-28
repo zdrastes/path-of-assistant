@@ -4,7 +4,9 @@
 
 # Path of Assistant
 
-**Fork with Alt+E appraisals, 24-hour sale forecasts and optional [merchant sync](docs/merchant-sales-ru.md).**
+**Fork with Alt+E appraisals, Alt+Q resale crafting, 24-hour sale forecasts and optional [merchant sync](docs/merchant-sales-ru.md).**
+
+Hover an item in PoE 2 and press **Alt+Q** for a read-only comparison of selling as is versus adding one random modifier. The planner ranks supported outcomes by potential gain after material cost. Asking prices and break-even thresholds cannot predict the roll or guarantee a sale. No currency is spent.
 
 Use [releases from zdrastes](https://github.com/zdrastes/path-of-assistant/releases) for this edition. See [how upstream releases are integrated](docs/fork-updates-ru.md).
 

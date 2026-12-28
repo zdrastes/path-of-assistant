@@ -8,11 +8,13 @@ button{color:#ffdc95;cursor:pointer;background:#472b16;font-weight:bold}small{di
 <strong>Продажи у торговца · PoE 2</strong>
 <p id="info"></p>
 <form id="pair">
-Откройте поиск нужной лиги на сайте торговли PoE 2 и войдите в аккаунт. В оверлее откройте «История → Торговец» и скопируйте код.
+Войдите на pathofexile2.com/trade/history, выберите лигу. В оверлее откройте «История → Торговец» и скопируйте код.
 <input id="key" type="password" placeholder="Код Path of Assistant" required pattern="(876[5-9]|877[0-5])\.[a-zA-Z0-9_\-]{32}" autocomplete="off">
 <small>Неофициальный доступ к истории и объявлениям через сессию сайта. GGG ограничивает автоматический сбор данных. Есть риск для аккаунта. Данные сделок отправляются только на этот ПК.</small>
 <button>Подключить и включить синхронизацию</button>
 </form>
+<button id="modern" hidden>Синхронизировать с pathofexile2.com</button>
+<button id="page" hidden>Загрузить из открытой истории</button>
 <button id="stop" hidden>Остановить и забыть код</button>
 <small>После подключения вкладку можно закрыть. Оставьте браузер и Path of Assistant запущенными. Объявления проверяются раз в 5 минут, продажи — раз в 20 минут. При ограничении запросов будет пауза.</small>
 <script src="popup.js"></script></html>
