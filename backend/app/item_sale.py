@@ -110,6 +110,9 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         result["decision"] = "check"
         notice = (f"Большой разброс цен. Ориентир по группе из {count} недорогих аналогов."
                   if ui_language() == "ru" else f"Wide price spread. Estimate based on {count} lower-priced listings.")
+        if market.get("repeated_quotes"):
+            notice = (f"Ориентир по объявлениям. В {count} объявлениях одинаковая цена. Срок продажи неизвестен."
+                      if ui_language() == "ru" else f"Reference only. {count} listings share this price. Sale time unknown.")
         result["explanation"] = (notice + " " + (sale.get("explanation") or "")).strip()
     elif sale.get("_signals"):
         signals, outcomes, count = sale["_signals"], [], 0

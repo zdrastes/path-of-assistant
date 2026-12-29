@@ -138,7 +138,7 @@ _ROLLED_RANGE_RE = re.compile(r"(?<=\d)" + _RANGE)
 _BARE_RANGE_RE = re.compile(_RANGE)
 # Ctrl+C marks where a mod comes from: '+30 to maximum Life (implicit)'.
 _MOD_SUFFIX_RE = re.compile(
-    r"\s*\((implicit|rune|augment|enchant|fractured|desecrated|crafted)\)\s*$", re.IGNORECASE
+    r"\s*\((implicit|rune|augment|enchant|fractured|desecrated|crafted|skill)\)\s*$", re.IGNORECASE
 )
 _STAT_ID_RE = re.compile(r"^(?:%s)\.\S+" % "|".join(_STAT_ID_PREFIXES))
 # One match per '#' of a normalised mod line, or a '#' of a stat template.

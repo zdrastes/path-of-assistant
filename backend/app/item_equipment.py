@@ -18,6 +18,10 @@ _DEF = re.compile(r"^[+]?\d+%? (?:to|increased) (?:(?:maximum )?(?:Armour|Evasio
                   r"(?:,? and |, |$))+$", re.I)
 
 
+_GRANT = re.compile(r"^Grants Skill(?: if in off hand)?:\s*", re.I)
+_LEVELLED = re.compile(r"^Grants Skill: Level \d+ .+", re.I)
+
+
 def implicits(item, parsed):
     """Match actual rolls in the copy, never advertise a default implicit absent from the item."""
     found = list(parsed.get("implicits") or [])
@@ -26,7 +30,9 @@ def implicits(item, parsed):
     for line in parsed.get("mods") or []:
         if line == "Immune to Curses" or any(_fits(line, t) for t in templates):
             found.append(line)
-    return list(dict.fromkeys(found))[:6]
+    # PoB includes native actions in base.implicit. Trade has no implicit for
+    # these actions. Only a separate, levelled skill has a trade stat.
+    return [s for s in dict.fromkeys(found) if not _GRANT.match(s) or _LEVELLED.fullmatch(s)][:6]
 
 
 def measures(parsed):
@@ -70,7 +76,10 @@ def equipment_search(spec, item, parsed):
     for line in implicits(item, parsed):
         if _RES.fullmatch(line) or (totals and _DEF.fullmatch(line)) or line.startswith("Has ") and "Charm Slot" in line:
             continue
-        required.append(_loosened(line) + " (implicit)")
+        if _LEVELLED.fullmatch(line):
+            required.append(line + " (skill)")
+        else:
+            required.append(_loosened(line) + " (implicit)")
     res = [f"+{max(1, math.floor(own[k]*.9))}% {label}" for k,label in
            (("elemental_res", ELEMENTS), ("chaos_res", CHAOS)) if k in own]
     if not spec and len(totals) + len(required) + len(res) < 2:

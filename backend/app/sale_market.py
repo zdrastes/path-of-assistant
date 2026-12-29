@@ -6,6 +6,7 @@ import math
 import statistics
 import threading
 import time
+from collections import Counter
 
 import httpx
 
@@ -171,6 +172,34 @@ def _reference_band(sample: list[tuple], unit: str) -> tuple[dict, int] | None:
     return {"currency": unit, "quick": low, "market": _fmt_amount(center), "patient": high}, len(band)
 
 
+def _repeated_quotes(observations, rates):
+    """For cheap mixed markets, keep only repeated whole asks in the original currency."""
+    if len(observations) < 10:
+        return None
+    prices = [r["amount"] * rates[r["currency"]] for r in observations]
+    if min(prices) <= 0 or max(prices) > min(1, 4 * min(prices)):
+        return None
+    counts = Counter((int(r["amount"]), r["currency"]) for r in observations
+                     if r["amount"] >= 1 and int(r["amount"]) == r["amount"])
+    if not counts:
+        return None
+    market, count = counts.most_common(1)[0]
+    if count <= len(observations) / 2:
+        return None
+
+    def value(q):
+        return q[0] * rates[q[1]]
+
+    def quote(q):
+        return dict(amount=q[0], currency=q[1], equivalent=_fmt_amount(value(q)))
+
+    plans = {"market": quote(market)}
+    lower = [q for q, n in counts.items() if n >= 3 and value(q) <= .95 * value(market)]
+    if lower:
+        plans["quick"] = quote(min(lower, key=value))
+    return plans, count
+
+
 def estimate(raw: dict, rates: dict[str, float]) -> dict:
     """Never modify the guard's cache. Only combine currencies if every rate is known."""
     result = {k: v for k, v in raw.items() if k not in ("observations", "roll_medians")}
@@ -204,12 +233,16 @@ def estimate(raw: dict, rates: dict[str, float]) -> dict:
         result["converted"] = True
     result["liquidity"] = _liquidity(sample, raw.get("total", 0), targets)
     reliability = result.get("reliability") or {}
+    repeated_plans = None
     if (not targets and not raw.get("error") and (convert or len(units) == 1)
             and not any(reliability.get(k, True) for k in ("partial", "low_confidence", "mixed_currency"))):
         band = _reference_band(sample, unit)
         if band:
             targets, result["reference_count"] = band
-    result["plans"] = plans = _plans(targets, rates)
+        elif convert and (repeated := _repeated_quotes(observations, rates)):
+            repeated_plans, result["reference_count"] = repeated
+            result["repeated_quotes"] = True
+    result["plans"] = plans = repeated_plans or _plans(targets, rates)
     result["quick_sale"] = ({k: plans["quick"][k] for k in ("amount", "currency")} if "quick" in plans else None)
     if rates and unit in rates:
         quote_units = [plans.get(key, {}).get("currency") for key in ("market", "quick", "patient")]
