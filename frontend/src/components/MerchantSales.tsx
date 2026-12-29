@@ -25,12 +25,13 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
   }, [open]);
   const monitor=state?.monitor;
   const blocked=monitor?.blocked && monitor.blocked>now/1000;
-  const stale = !blocked && state?.paired && state.synced && now / 1000 - state.synced > 1800;
+  const stale = (stamp?:number|null) => !!stamp && now/1000 - stamp > 1800;
   const disconnected=!!monitor && now/1000-monitor.received>720;
   const reason=(code:string)=>({
     ok:tr("Синхронизация работает","Sync active"),page:tr("Получено со страницы","Synced from page"),
     partial:tr("Неполные данные","Partial results"),limit:tr("Ограничение сайта","Site rate limit"),
-    login:tr("Проверьте вход на сайт","Check website login"),account:tr("Аккаунт не совпадает","Account mismatch"),
+    login:tr("Снова войдите на сайт торговли","Sign in to the trade site again"),account:tr("Аккаунт не совпадает","Account mismatch"),
+    key:tr("Получите новый код подключения","Get a new pairing code"),league:tr("Выберите подключённую лигу","Select the paired league"),
     profile:tr("Не удалось проверить профиль","Profile unavailable"),website:tr("Сайт недоступен","Site unavailable"),
     tab:tr("Не удалось прочитать вкладку","Could not read tab"),offline:tr("Сервер был отключён","Server was offline"),
     unconfirmed:tr("Сервер не подтвердил запись","Write not confirmed"),waiting:tr("Ожидание","Waiting"),
@@ -59,7 +60,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
   function duration(seconds: number | null) {
     if (seconds === null) return tr("Срок неизвестен · нет времени индексации объявления", "Duration unknown · no listing timestamp");
     const mins = Math.floor(seconds/60);
-    return tr("От индексации до продажи · ", "Time from indexing to sale · ") +
+    return tr("От индексации до продажи · ≈ ", "Time from indexing to sale · ≈ ") +
       (mins < 1 ? tr("<1 мин","<1 min") :
        (mins >= 60 ? Math.floor(mins/60) + tr(" ч ", " h ") : "") + mins%60 + tr(" мин", " min"));
   }
@@ -77,8 +78,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
       {failed && <div role="alert">{tr("Нет связи с приложением", "App unavailable")}</div>}
       {state && <>
         <div className="flex flex-wrap justify-between gap-1">
-          <span>{state.synced ? tr("История на ", "History as of ") + stamp(state.synced) :
-            tr("Жду первую загрузку", "Waiting for first sync")}</span>
+          <span>{state.league}</span>
           <span>{tr("Продано", "Sold")} · {state.sales.length}</span>
         </div>
         {state.paired && <div role="status" className="rounded border border-[#50321d] bg-black/20 p-2 text-[#cbb49f]">
@@ -92,16 +92,18 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
               : monitor.target!==monitor.version ? " → v"+monitor.target : tr(" · сверка файлов"," · checking files")}
           </p>}
           {monitor?.reloaded && <p>{tr("Автообновление","Auto-reloaded")} · {stamp(monitor.reloaded)}</p>}
-          {monitor?.checked && <p>{tr("Последняя проверка","Last check")} · {stamp(monitor.checked)}</p>}
-          {state.listings_at && <p>{tr("Объявления","Listings")} · {stamp(state.listings_at)}</p>}
+          {monitor?.checked && <p>{tr("Последняя попытка","Last attempt")} · {stamp(monitor.checked)}</p>}
           {monitor && !disconnected && <p>{tr("Следующая проверка","Next check")} · {monitor.next>now/1000?stamp(monitor.next):tr("ожидание ответа","pending")}</p>}
-          {monitor?.history_error && <p>{tr("История","History")} · {reason(monitor.history_error)}</p>}
-          {monitor?.listing_error && <p>{tr("Объявления","Listings")} · {reason(monitor.listing_error)}</p>}
         </div>}
-        {!!stale && <div role="status" className="rounded border border-[#765128] bg-[#2c1c12] p-2 text-amber-300">{tr(
-          "История не обновлялась больше 30 минут. Проверьте вход на pathofexile2.com и статус в расширении «Продажи PoE 2».",
-          "No history update in 30 minutes. Check your pathofexile2.com session and the extension status.")}</div>}
-        {state.partial && <div className="text-amber-300">{tr("Получена часть данных. Следующая проверка пройдёт автоматически.", "Partial data. Another check is scheduled.")}</div>}
+        {([
+          [tr("Продажи","Sales"),state.synced,state.history_partial,monitor?.history_error],
+          [tr("Объявления","Listings"),state.listings_at,state.listings_partial,monitor?.listing_error],
+        ] as const).map(([label,at,partial,error]) => <div key={label} className="text-[#d5b17d]">
+          {label} · {at ? stamp(at) : tr("ещё не загружены","not loaded yet")}
+          {partial && tr(" · частично"," · partial")}
+          {state.paired && stale(at) && <span className="text-amber-300">{tr(" · старше 30 мин"," · over 30 min old")}</span>}
+          {error && <p className="text-amber-300">{tr("Последняя ошибка","Last error")} · {reason(error)}</p>}
+        </div>)}
         {!!state.sales.length && <div className="text-[#bca693]">{tr("Известен срок от индексации", "Known time since indexing")} · {state.sales.filter(s=>s.elapsed!=null).length}/{state.sales.length}</div>}
         {state.sales.length > 0 && <div className="max-h-60 overflow-y-auto">
           {state.sales.slice(0,limit).map((s,i) =>
@@ -138,7 +140,6 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
             </div>)}
           {state.sales.length > limit && <button className={button} onClick={() => setLimit(limit+20)}>{tr("Ещё", "More")}</button>}
         </div>}
-        {state.paired && <div className="text-[#d5b17d]">{stale ? tr("Данные устарели", "Out of date") : tr("Подключено", "Paired")} · {state.league}</div>}
         {!state.paired && <p>
           {tr("Загрузите папку merchant-extension в Chrome или Edge. Войдите на сайт торговли PoE 2, откройте поиск своей лиги и вставьте код в расширение. Вкладку можно закрыть после подключения. Оставьте браузер и приложение запущенными.",
            "Load merchant-extension in Chrome or Edge. Sign in on PoE 2 trade, open league search and paste the code in the extension. You can close the tab after pairing. Keep the browser and app running.")}

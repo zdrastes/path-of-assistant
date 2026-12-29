@@ -407,6 +407,120 @@ test("A missing local acknowledgement never advances timestamps or replays the w
   assert(!data.lastHistory && !data.lastListings && !data.checked);
 });
 
+test("A malformed 200 acknowledgement is not proof of a successful write",async()=>{
+  const {ctx,data}=worker();
+  ctx.fetch=async(url,opts)=>Response.json(opts.body==="null"?{ready:true}:{});
+  assert.equal((await ctx.run()).status,"unconfirmed");
+  assert.equal(data.historyError,"unconfirmed");
+  assert.equal(data.listingError,"unconfirmed");
+  assert(!data.lastHistory && !data.lastListings && !data.checked);
+});
+
+test("An earlier history alarm preserves the large stash deadline across a worker restart",async()=>{
+  const {data}=worker();
+  const now=Date.now();
+  Object.assign(data,{next:now+600000,listingAt:now+600000,historyAt:now-1,lastListings:now-600000,
+    listingError:"rows",lastHistory:now-1200000});
+  const reloaded=worker();
+  Object.assign(reloaded.data,data);
+  const {ctx,chrome,calls}=reloaded;
+  assert.equal(ctx.dueAt(data,now),data.historyAt);
+  chrome.runtime.sendMessage=async msg=>{
+    calls.push(msg);
+    return {batch:{history:true,sales:[],listings:[],history_partial:false}};
+  };
+  await ctx.run();
+  assert(calls[1].history && !calls[1].listings);
+  assert.equal(reloaded.data.lastListings,data.lastListings);
+  assert.equal(reloaded.data.listingError,"rows");
+  assert.equal(reloaded.data.next,data.next);
+  assert.equal(ctx.dueAt(reloaded.data,Date.now()),data.next);
+  await ctx.run();
+  assert.equal(calls.length,3);
+});
+
+test("Expired session never opens a fallback tab and recovery clears only the checked error",async()=>{
+  const {ctx,data,chrome}=worker();
+  const now=Date.now();
+  Object.assign(data,{lastHistory:now-1200000,lastListings:now-600000,autoPage:true});
+  let tabs=0;
+  chrome.tabs={create:async()=>{tabs++;}};
+  chrome.runtime.sendMessage=async()=>({error:"login"});
+  assert.equal((await ctx.run()).status,"login");
+  assert.equal(tabs,0);
+  assert.equal(data.historyError,"login");
+  assert.equal(data.listingError,"login");
+  assert.equal(data.lastHistory,now-1200000);
+  assert.equal(data.lastListings,now-600000);
+  Object.assign(data,{next:0,retryAt:0,listingAt:now+600000});
+  chrome.runtime.sendMessage=async()=>({batch:{history:true,sales:[],listings:[]}});
+  await ctx.run();
+  assert.equal(data.historyError,null);
+  assert.equal(data.listingError,"login");
+  assert.equal(data.lastListings,now-600000);
+});
+
+test("A verified, empty receipts read makes no search when listings are not due",async()=>{
+  const urls=[];
+  const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+    accountTag:async()=>"a".repeat(64),readRows:rows=>({rows,skipped:0}),fetch:async url=>{
+      urls.push(url);
+      return Response.json(url.endsWith("my-account")?{name:"seller"}:{result:[]});
+    }});
+  vm.runInContext(source("trade.js"),ctx);
+  const {batch}=await ctx.sync({league:"Standard",account:"a".repeat(64),
+    origin:"https://pathofexile2.com",history:true,listings:false});
+  assert.equal(urls.length,3);
+  assert.equal(urls.filter(url=>url.includes("/search/")).length,0);
+  assert(batch.history && !batch.history_partial && !batch.listings_checked);
+});
+
+test("A logged-out history tab cannot replay old DOM rows or continue to listings",async()=>{
+  let listener,searches=0;
+  const ctx=vm.createContext({location:new URL("https://pathofexile2.com/trade/history"),
+    chrome:{runtime:{id:"test",onMessage:{addListener(fn){listener=fn;}}}},
+    document:{querySelector:()=>({textContent:"Standard"}),
+      querySelectorAll:sel=>sel.startsWith("button")?[{dataset:{text:"test#1234"}}]:[]},
+    apiPath:()=>"/api/trade",remaining:()=>0,readRows(){},request:async()=>{throw Error("login");},
+    readListings:async()=>{searches++;}});
+  vm.runInContext(source("identify.js"),ctx);
+  ctx.accountTag=async()=>"a".repeat(64);
+  ctx.pageSales=()=>[{sold:1672500000,name:"Ring",amount:1,currency:"exalted",index:0}];
+  const result=await new Promise(resolve=>listener({
+    type:"read-history",account:"a".repeat(64),league:"Standard",includeDetails:true,includeListings:true
+  },{id:"test"},resolve));
+  assert.equal(result.error,"login");
+  assert.equal(result.sales,undefined);
+  assert.equal(searches,0);
+});
+
+test("A session error on a temporary page closes the tab and backs off before another probe",async()=>{
+  const {ctx,data,chrome,calls}=worker();
+  const tab={id:1,url:"https://pathofexile2.com/trade/history",active:false,status:"complete"};
+  let closed=0;
+  chrome.tabs={onActivated:{addListener(){},removeListener(){}},
+    create:async()=>tab,get:async()=>tab,remove:async()=>{closed++;},
+    sendMessage:async()=>({error:"login"})};
+  assert.equal((await ctx.run(null,"enable")).status,"login");
+  assert.equal(closed,1);
+  assert.equal(data.retryFeed,0);
+  assert.equal(data.historyError,"login");
+  assert.equal(data.listingError,"login");
+  assert(data.retryAt>Date.now());
+  await ctx.run();
+  assert.deepEqual(calls,[null]);
+});
+
+test("A longer Retry-After also locks subsequent requests in the same page",async()=>{
+  let requests=0;
+  const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+    fetch:async()=>{requests++;return new Response("",{status:429,headers:{"Retry-After":"7200"}});}});
+  vm.runInContext(source("trade.js"),ctx);
+  for(let i=0;i<2;i++) await assert.rejects(ctx.request("https://pathofexile2.com","/test"),/limit/);
+  assert.equal(requests,1);
+  assert(ctx.remaining()>=7199);
+});
+
 test("Stop during sync cancels delivery and does not restore a link or status",async()=>{
   const {ctx,chrome,data,calls}=worker();
   let resolve, ready;

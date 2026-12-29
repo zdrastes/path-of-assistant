@@ -24,14 +24,15 @@ async function request(origin, path, body) {
   }
   if (response.status === 429 || retry) {
     const wait = Number(retry) || (Date.parse(retry) - Date.now()) / 1000;
-    throw Object.assign(new Error("limit"), { wait: Math.max(3600, Math.ceil(wait || 0)) });
+    cooldown = Math.max(cooldown, Date.now() + 1000 * Math.max(3600, Math.ceil(wait || 0)));
+    throw Object.assign(new Error("limit"), { wait: remaining() });
   }
   if ([401,403].includes(response.status)) throw new Error("login");
   if (!response.ok) throw new Error("website");
   return response;
 }
 
-async function sync({ origin, league, account, history }) {
+async function sync({ origin, league, account, history, listings = true }) {
   if (!["https://www.pathofexile.com", "https://ru.pathofexile.com", "https://pathofexile2.com"].includes(origin)
       || typeof league !== "string" || !league || league.length > 180 || /^\.{1,2}$/.test(league)
       || !/^[a-f0-9]{64}$/.test(account)) throw new Error("account");
@@ -67,13 +68,14 @@ async function sync({ origin, league, account, history }) {
       if (result.skipped && !result.rows.length) throw new Error("format");
       batch.history = true;
       batch.sales = result.rows.slice(0, 250);
-      batch.partial = result.skipped > 0 || result.rows.length > 250;
+      batch.history_partial = batch.partial = result.skipped > 0 || result.rows.length > 250;
     } catch (e) {
       // A different account, expired session or rate limit stops all further requests.
       if (["account","login","profile"].includes(e.message) || remaining(e)) throw e;
       historyError = e.message === "website" ? "website" : "format";
     }
   }
+  if (!listings) return batch.history ? {batch,wait:remaining()} : {error:historyError || "format",wait:remaining()};
   const result = await readListings(origin, encoded, seller, batch);
   if (!batch.history && !batch.listings_checked && !batch.listings.length)
     return {error:result.listingError || historyError || "format", historyError, listingError:result.listingError, wait:result.wait};

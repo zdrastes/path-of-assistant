@@ -16,7 +16,8 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "reloaded","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
+    "reloaded","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal",
+    "listingError","historyError","historyPartial","listingsPartial","retryAt"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
   $("modern").hidden = !data.link;
@@ -32,14 +33,18 @@ async function render(status) {
     current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
     "Расширение v"+chrome.runtime.getManifest().version+(data.reloaded?" · автообновление "+stamp(data.reloaded):""),
     data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
-    data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added : "ещё не загружены")),
+    data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added +
+      (data.historyPartial ? " · частично" : "") : "ещё не загружены")),
     data.link && data.lastHistory && Number.isInteger(data.detailCount) &&
       (data.detailCount ? "С данными предмета за последнюю проверку · " + data.detailCount : "Получены только строки истории без характеристик."),
-    data.historyError && statuses[data.historyError],
+    data.historyError && ("Продажи · " + statuses[data.historyError]),
     data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
-      (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") : "ещё не загружены")),
-    data.listingError && data.listingError !== "limit" && statuses[data.listingError],
-    data.blocked > Date.now() && ("Пауза до " + stamp(data.blocked))].filter(Boolean).join("\n");
+      (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") +
+      (data.listingsPartial ? " · частично" : "") : "ещё не загружены")),
+    data.listingError && ("Объявления · " + statuses[data.listingError]),
+    paused && ("Пауза сайта до " + stamp(data.blocked)),
+    data.link && data.retryAt > Date.now() && data.retryAt > (data.blocked || 0) &&
+      ("Повторная попытка не раньше " + stamp(data.retryAt))].filter(Boolean).join("\n");
 }
 $("pair").onsubmit = async e => {
   e.preventDefault();

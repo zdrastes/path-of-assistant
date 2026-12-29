@@ -20,6 +20,18 @@ def _open():
 
 
 @lru_cache(maxsize=1)
+def item_classes():
+    """Local lookup for the economy report. Ambiguous names have no category."""
+    try:
+        with closing(_open()) as db:
+            rows = db.execute("SELECT name, min(item_class) FROM base_items WHERE is_live_poe2=1 "
+                              "GROUP BY name HAVING count(DISTINCT item_class)=1")
+            return {name.casefold(): category for name, category in rows if name and category}
+    except (OSError, sqlite3.Error):
+        return {}
+
+
+@lru_cache(maxsize=1)
 def bases():
     try:
         with closing(_open()) as db:

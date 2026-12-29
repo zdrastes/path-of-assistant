@@ -12,12 +12,13 @@ function listingRetryAt(saved) {
   return Math.max(saved.listingAt, saved.blocked || 0);
 }
 function dueAt(saved, now) {
-  const {next,autoPage,retryFeed,pageAt,blocked,retryAt} = saved;
-  const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed, listingRetryAt(saved)) : next;
+  const {next,autoPage,retryFeed,pageAt,blocked,retryAt,historyAt} = saved;
+  const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed, listingRetryAt(saved))
+    : Math.min(next || 0, historyAt || Infinity);
   return Math.max(blocked || 0, retryAt || 0, due || 0);
 }
 async function schedule() {
-  const saved = await storage.get(["next","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt","retryAt"]);
+  const saved = await storage.get(["next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt","retryAt"]);
   const now = Date.now();
   const when = dueAt(saved,now);
   await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
@@ -66,7 +67,7 @@ async function considerReload(link,target) {
 
 // A heartbeat goes only to the paired localhost server. It never advances either feed.
 async function report() {
-  const s = await storage.get(["link","next","autoPage","retryFeed","pageAt","blocked","listingAt",
+  const s = await storage.get(["link","next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt",
     "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError",
     "loadedPackage","reloadAttempt","reloaded"]);
   if (!s.link || !code.test(s.link.key)) return;
@@ -130,10 +131,12 @@ async function send({key, account}, signal, batch) {
   if (response.status === 403) throw new Error("key");
   if (response.status === 409) throw new Error("account");
   if (!response.ok) throw new Error("format");
-  return response.json();
+  const result = await response.json().catch(() => null);
+  if (batch && !Number.isSafeInteger(result?.added)) throw new Error("unconfirmed");
+  return result;
 }
 
-async function backgroundSync(link, history, signal) {
+async function backgroundSync(link, history, signal, listings) {
   // v1.0 stored a league URL. Only use its trusted origin, never an arbitrary path.
   const {origin} = new URL(link.path);
   if (origin !== poe2 && !trade.includes(origin + "/trade2/*")) throw new Error("account");
@@ -147,7 +150,7 @@ async function backgroundSync(link, history, signal) {
   try {
     signal.throwIfAborted();
     const response = await chrome.runtime.sendMessage({
-      type:"merchant-sync", origin, league:link.league, account:link.account, history
+      type:"merchant-sync", origin, league:link.league, account:link.account, history, listings
     });
     if (!response?.batch && !response?.error) throw new Error("format");
     return response;
@@ -168,7 +171,8 @@ async function pair(key) {
 }
 
 const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
-  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount"];
+  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
+  "historyPartial","listingsPartial"];
 
 // A successful read of one feed must never advance the other feed's clock.
 async function deliver(link, signal, res, source, extra = {}) {
@@ -182,11 +186,12 @@ async function deliver(link, signal, res, source, extra = {}) {
   const interval = Math.min(20,Math.max(5,Math.ceil((batch.listings?.length||0)/25)*5))*minute;
   await storage.set({status, checked:now, background:source !== "page", ...extra, failures:0,retryAt:0,
     ...(batch.listings_checked && interval>5*minute ? {next:now+interval,listingAt:now+interval} : {}),
-    ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:null,
+    ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:historyError || null,
+        historyPartial:!!(batch.history_partial ?? batch.partial),
         detailCount:(batch.sales || []).filter(s=>s.details).length}
       : historyError ? {historyError} : {}),
     ...(batch.listings_checked ? {lastListings:now, listingCount:batch.listings.length,
-        listingTotal:res.listingTotal ?? null, listingError:null}
+        listingTotal:res.listingTotal ?? null, listingError:null, listingsPartial:!!batch.listings_partial}
       : listingError ? {listingError} : {})});
   return {status};
 }
@@ -201,27 +206,38 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
     const includeDetails = !listingsOnly && !((await storage.get("blocked")).blocked > Date.now());
     const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
       includeListings, includeDetails, waitForRows, listingsOnly}).catch(() => null);
-    if (info?.error) { error = info.error; continue; }
+    if (info?.error) {
+      error = info.error;
+      if (info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
+      if (error === "login") throw new Error(error);
+      if (info.wait) break;
+      continue;
+    }
     if (!info || info.account !== account || info.league !== league) continue;
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
     if (info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
-    const history = !listingsOnly && !!info.sales?.length;
+    const history = !listingsOnly && (!!info.sales?.length || !!info.fullHistory);
     const listings = includeListings ? info.listings || [] : [];
     const listings_checked = !!(includeListings && info.listings_checked);
     if (includeListings) await storage.set({next:Date.now()+5*minute,listingAt:Date.now()+5*minute});
     if (!history && !listings_checked && !listings.length) {
-      const status = info.wait ? "limit" : info.listingError || "receipts";
-      await storage.set({status, ...(!listingsOnly ? {historyError:"receipts"} : {}), listingError:info.listingError || null});
+      const status = info.wait ? "limit" : info.listingError || info.historyError || "receipts";
+      await storage.set({status, ...(!listingsOnly ? {historyError:info.historyError || "receipts"} : {}),
+        ...(includeListings ? {listingError:info.listingError || status} : {})});
       return {status};
     }
     return deliver(link,signal,{
-      batch:{account,league,history,partial:(!listingsOnly && !info.fullHistory) || !!info.listingsPartial,listings,listings_checked,
+      batch:{account,league,history,history_partial:!info.fullHistory,
+        partial:(!listingsOnly && !info.fullHistory) || !!info.listingsPartial,listings,listings_checked,
         ...(listings_checked ? {listings_partial:!!info.listingsPartial, listing_total:info.listingTotal} : {}),
         sales:history ? info.sales : []},
-      historyError:history || listingsOnly ? null : "receipts", listingError:info.listingError,
+      historyError:info.historyError || (history || listingsOnly ? null : "receipts"),
+      listingError:info.listingError || (includeListings && !listings_checked && info.wait ? "limit" : null),
       listingTotal:info.listingTotal, wait:info.wait
     },listingsOnly ? "background" : "page",{...(temporary ? {lastTab:Date.now()} : {}),link:{...link,path:historyUrl}});
   }
+  if (!signal.aborted && !waitForRows) await storage.set({status:error,...(!listingsOnly ? {historyError:error} : {}),
+    ...(includeListings ? {listingError:error} : {})});
   return {status:error};
 }
 
@@ -247,7 +263,8 @@ async function temporaryHistory(link, signal, includeListings = true) {
       }
       await new Promise(resolve => setTimeout(resolve,500));
     }
-    if (result && !signal.aborted) await storage.set(result);
+    if (result && !signal.aborted && !["ok","partial","page","limit"].includes(result.status))
+      await storage.set({...result,historyError:result.status,...(includeListings ? {listingError:result.status} : {})});
     return result;
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
@@ -262,22 +279,25 @@ async function run(key, action = "") {
   if (active || reloading) return {status:"busy"};
   active = new AbortController();
   const {signal} = active;
+  let checkingHistory = false, checkingListings = false;
   try {
     const saved = await storage.get(["retryAt","link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt"]);
     if (!saved.link && !key) return;
     const scheduled = !key && !action;
     const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
     const retryListings = fallback && saved.pageAt > Date.now() && listingRetryAt(saved) <= Date.now();
-    if (scheduled && (saved.retryAt>Date.now() || saved.blocked > Date.now() || (!retryListings && (fallback ? saved.pageAt : saved.next) > Date.now()))) return;
+    if (scheduled && dueAt(saved,Date.now()) > Date.now()) return;
+    checkingHistory = !retryListings && (!!key || !!action || fallback || !!saved.retryFeed || !(saved.historyAt > Date.now()));
+    checkingListings = !(saved.blocked > Date.now() || saved.listingAt > Date.now());
     await storage.set({attempted:Date.now()});
     const link = key ? await pair(key) : {...saved.link};
     // The local server must accept the key before any website request.
-    if (!(await send(link, signal)).ready) throw new Error("offline");
+    if (!(await send(link, signal))?.ready) throw new Error("offline");
     signal.throwIfAborted();
     if (key) {
       await storage.remove(syncFields);
       signal.throwIfAborted();
-      await storage.set({link, status:"waiting"});
+      await storage.set({link, status:"waiting", attempted:Date.now()});
       await schedule();
     }
     const now = Date.now();
@@ -297,17 +317,27 @@ async function run(key, action = "") {
       return await temporaryHistory(link,signal,listingsDue);
     }
     const switching = !!action && new URL(link.path).origin !== poe2;
-    if (saved.blocked > now || (saved.next > now && (!switching || saved.modernAt > now))) return {status:"waiting"};
+    if (saved.blocked > now || (saved.next > now && !(saved.historyAt && saved.historyAt <= now)
+        && (!switching || saved.modernAt > now))) return {status:"waiting"};
     if (switching) link.path = poe2 + "/trade/history";
     const history = switching || !!key || !!saved.retryFeed || !(saved.historyAt > now);
+    checkingHistory = history;
+    checkingListings = listingsDue;
+    if (!history && !listingsDue) {
+      await storage.set({next:saved.listingAt});
+      return {status:"waiting"};
+    }
     // Reserve the slot before making requests, even across a browser restart.
-    await storage.set({next: now + 5*minute, ...(switching ? {modernAt: now + 5*minute} : {})});
-    const res = await backgroundSync(link, history, signal);
+    const slot = now + 5*minute;
+    await storage.set({next:listingsDue ? slot : saved.listingAt, ...(history && (saved.historyAt || !listingsDue) ? {historyAt:slot} : {}),
+      ...(switching ? {modernAt:slot} : {})});
+    const res = await backgroundSync(link, history, signal, listingsDue);
     if (res.wait) await storage.set({blocked: Date.now() + res.wait*1000});
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
     if (res.listingError || res.batch?.listings_checked) await storage.set({listingAt:now + 5*minute});
     const issue = res.error || res.historyError || res.listingError;
-    const retryPage = scheduled && !res.wait && ["login","website","profile","format","rows"].includes(issue);
+    const retryPage = scheduled && !res.wait && ![res.error,res.historyError,res.listingError].includes("login")
+      && ["website","profile","format","rows"].includes(issue);
     let result;
     if (res.batch) {
       result = await deliver(link,signal,res,"background",{
@@ -319,11 +349,7 @@ async function run(key, action = "") {
       if (!(saved.pageAt > now)) return await temporaryHistory(link,signal,listingsDue && !res.batch?.listings_checked);
     }
     if (res.error) {
-      if (res.listingError || res.historyError) await storage.set({
-        ...(res.listingError ? {listingError:res.listingError} : {}),
-        ...(res.historyError ? {historyError:res.historyError} : {})
-      });
-      throw new Error(res.error);
+      throw Object.assign(new Error(res.error),{listingError:res.listingError,historyError:res.historyError});
     }
     return result;
   } catch (e) {
@@ -331,7 +357,9 @@ async function run(key, action = "") {
     const status = ["format","key","account","login","profile","tab","offline","unconfirmed","limit","rows"].includes(e.message) ? e.message : "website";
     const failures=Math.min(4,((await storage.get("failures")).failures||0)+1);
     const retryAt=Date.now()+Math.min(30,5*2**(failures-1))*minute;
-    if (!signal.aborted) await storage.set({status,failures,retryAt});
+    if (!signal.aborted) await storage.set({status,failures,retryAt,...(status === "login" ? {retryFeed:0} : {}),
+      ...(checkingHistory ? {historyError:e.historyError || status} : {}),
+      ...(checkingListings ? {listingError:e.listingError || status} : {})});
     return {status};
   } finally {
     active = null;

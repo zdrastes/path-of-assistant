@@ -21,7 +21,7 @@ def status():
     now = int(time.time())
     cutoff = now - 30*86400
     sales = [s for s in snapshot.get("sales", {}).values() if s["league"] == league and s["sold"] >= cutoff]
-    history = merchant.overlay_hub.sale_history.read()
+    history = merchant.overlay_hub.sale_history.evidence()
     outcomes = [r for r in merchant.examples(snapshot, now) if r["league"] == league]
     with closing(market_sources.connect()) as db, db:
         market_sources.prepare(db)
@@ -45,8 +45,11 @@ def status():
     for h in ("24","48","72"):
         results = [r["horizons"][h] for r in outcomes if h in r["horizons"]]
         horizons[h] = dict(wins=sum(results), missed=len(results)-sum(results))
+    from app.forecast_journal import links
+    all_sales = list(snapshot.get("sales",{}).values())
+    matched = links(history, [*all_sales, *snapshot.get("offers",{}).values()])
     accuracy = market_journal.accuracy(history=history, league=league, since=cutoff,
-                                       rates={"exalted":1}, sales=sales)
+                                       rates={"exalted":1}, sales=all_sales, matched=matched)
     return dict(league=league, enabled=price_check_enabled(), running=price_training.running,
                 personal=receipt_model.report(league) if snapshot.get("paired") else None,
                 crafts=merchant.store.analysis.get("crafts",[])[:40] if snapshot.get("paired")

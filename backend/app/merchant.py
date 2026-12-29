@@ -77,11 +77,19 @@ class Details(BaseModel):
     rarity: Literal["normal", "magic", "rare", "unique"]
     corrupted: bool
     mods: list[Text] = Field(max_length=20)
+    implicit_mods: list[Text] | None = Field(default=None, max_length=20)
+    rune_mods: list[Text] | None = Field(default=None, max_length=20)
+    granted_skills: list[Text] | None = Field(default=None, max_length=20)
     level: int | None = Field(default=None, ge=1, le=100)
     sockets: int | None = Field(default=None, ge=0, le=12)
     rune_lines: int | None = Field(default=None, ge=0, le=20)
-    stats: dict[Literal["pdps", "edps", "dps", "ar", "ev", "es"],
+    stats: dict[Literal["pdps", "edps", "dps", "ar", "ev", "es", "aps", "block", "spirit", "ward"],
                 Annotated[float, Field(gt=0, lt=1e9)]]
+
+    def display_fields(self):
+        groups = {k: getattr(self, k) for k in ("implicit_mods", "rune_mods", "granted_skills")
+                  if getattr(self, k) is not None}
+        return {"mods": self.mods + [line for group in groups.values() for line in group], **groups}
 
 
 class Item(BaseModel):
@@ -92,6 +100,13 @@ class Item(BaseModel):
     amount: int = Field(gt=0, le=10**9)
     currency: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
     details: Details | None = None
+
+    def display_fields(self, previous=None):
+        if self.details:
+            return self.details.display_fields()
+        previous = previous or {}
+        return {"mods": previous.get("mods", []),
+                **{k: previous[k] for k in ("implicit_mods", "rune_mods", "granted_skills") if k in previous}}
 
 
 class Listing(Item):
@@ -146,6 +161,7 @@ class Batch(BaseModel):
     sales: list[Sale] = Field(max_length=250)
     partial: bool = False
     history: bool = True
+    history_partial: bool | None = None
 
 
 def digest(s: str) -> str:
@@ -232,12 +248,16 @@ class MerchantStore:
         if not data.get("paired"):
             return
         todo = {(group,key):r for group in ("offers","sales") for key,r in data.get(group,{}).items()
-                if r.get("indexed") and r.get("league")==league and not r.get("anchor")
+                 if r.get("indexed") and r.get("league")==league
                 and r.get("profile") and time.time()-r["indexed"] < 30*86400}
         try:
             from app import resale, price_training
             archive = price_training.collect(league,int(time.time()))
-            capture(list(todo.values()),overlay_hub.sale_history.read(),league,archive)
+            # Recheck prior links too. A later sync can reveal a second identical item.
+            for row in todo.values():
+                if (row.get("anchor") or {}).get("source")=="appraisal":
+                    row.pop("anchor")
+            capture(list(todo.values()),overlay_hub.sale_history.evidence(),league,archive)
             reviews,results = resale.build(data,league,archive)
         except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
             return
@@ -251,9 +271,13 @@ class MerchantStore:
             changed = False
             for (group,key),r in todo.items():
                 dest = latest.get(group,{}).get(key)
-                if (dest and not dest.get("anchor") and r.get("anchor") and dest["indexed"]==r["indexed"]
-                        and dest.get("profile")==r["profile"]):
-                    dest["anchor"] = r["anchor"]
+                if (dest and dest.get("anchor") != r.get("anchor") and dest["indexed"]==r["indexed"]
+                        and dest.get("profile")==r["profile"] and dest.get("changed")==r.get("changed")
+                        and (not dest.get("anchor") or dest["anchor"].get("source")=="appraisal")):
+                    if r.get("anchor"):
+                        dest["anchor"] = r["anchor"]
+                    else:
+                        dest.pop("anchor",None)
                     changed = True
             for key,review in reviews.items():
                 dest=latest.get("offers",{}).get(key)
@@ -305,12 +329,14 @@ class MerchantStore:
                 if receipt in sales:
                     old = sales[receipt]
                     if row.details:
-                        richer = len(row.details.mods) > len(old.get("mods") or [])
-                        if (not old.get("profile") or richer or
+                        fields = row.details.display_fields()
+                        grouped = len(fields) > 1 and not (old.get("profile") or {}).get("groups")
+                        richer = len(fields["mods"]) > len(old.get("mods") or [])
+                        if (not old.get("profile") or richer or grouped or
                                 row.details.rune_lines is not None and "runes" not in old["profile"]):
                             old["profile"] = item_profile(row, old.get("profile")) or old.get("profile")
-                        if richer or not old.get("mods"):
-                            old["mods"] = row.details.mods
+                        if richer or not old.get("mods") or grouped and len(fields["mods"]) >= len(old["mods"]):
+                            old.update(fields)
                         for field in ("level", "sockets"):
                             if old.get(field) is None:
                                 old[field] = getattr(row.details, field)
@@ -328,7 +354,7 @@ class MerchantStore:
                                   "indexed": start,
                                   **({"checks":offer["checks"]} if offer and offer.get("checks") else {}),
                                   **({"anchor":offer["anchor"]} if offer and offer.get("anchor") else {}),
-                                  "mods": row.details.mods if row.details else (offer or {}).get("mods", []),
+                                  **row.display_fields(offer),
                                   "level": row.details.level if row.details else (offer or {}).get("level"),
                                   "sockets": row.details.sockets if row.details else (offer or {}).get("sockets"),
                                   "changed": bool(offer and (offer.get("changed") or
@@ -338,8 +364,19 @@ class MerchantStore:
                                   "elapsed": row.sold - start if start is not None else None}
             reconcile_sales(sales)
             added = len(sales) - before
+            # A stale search window must not resurrect an already sold listing.
+            last_sale = {}
+            for receipt, sale in sales.items():
+                ref = receipt.partition(":")[0]
+                last_sale[ref] = max(last_sale.get(ref, 0), sale["sold"])
+            periods = {}
             for row in batch.listings:
                 ref = digest(batch.league + "\n" + row.id)
+                if last_sale.get(ref, 0) >= row.indexed:
+                    continue
+                if ref not in periods or periods[ref].indexed < row.indexed:
+                    periods[ref] = row
+            for ref, row in periods.items():
                 period = ref + ":" + str(row.indexed)
                 previous = offers.get(period)
                 earlier = max((o for _, o in by_item.get(ref, []) if o["indexed"] < row.indexed),
@@ -350,7 +387,8 @@ class MerchantStore:
                     **({"checks":previous["checks"]} if previous and previous.get("checks") else {}),
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
                     "prices": price_history(prior, row, now),
-                    "name": row.name, "base": row.base, "mods": row.details.mods if row.details else (previous or {}).get("mods", []),
+                    "name": row.name, "base": row.base,
+                    **row.display_fields(previous),
                     "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
                     "level": row.details.level if row.details else None,
                     "sockets": row.details.sockets if row.details else None,
@@ -358,17 +396,18 @@ class MerchantStore:
                     "changed": bool(previous and (previous.get("changed") or
                                     (previous["amount"], previous["currency"]) != (row.amount, row.currency))),
                     "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}
-            if batch.listings or batch.listings_checked or not batch.partial:
+            if batch.listings or batch.listings_checked:
                 # Only this batch was seen. Older offers may have expired or been removed.
                 partial = batch.partial if batch.listings_partial is None else batch.listings_partial
                 data["stash"] = {"league": batch.league, "at": now, "total": batch.listing_total,
-                                 "partial": partial or (batch.listing_total or 0) > len(batch.listings),
-                                 "periods": [digest(batch.league + "\n" + r.id) + ":" + str(r.indexed)
-                                             for r in batch.listings]}
+                                 "partial": partial or (batch.listing_total or 0) > len(periods)
+                                            or len(periods) < len(batch.listings),
+                                 "periods": [ref + ":" + str(r.indexed) for ref, r in periods.items()]}
             if batch.history:
-                data.update(synced=now, league=batch.league, history_partial=batch.partial)
+                partial = batch.partial if batch.history_partial is None else batch.history_partial
+                data.update(synced=now, league=batch.league, history_partial=partial)
             data["paired"] = True
-            data["partial"] = batch.partial or data.get("history_partial", False)
+            data["partial"] = bool(data.get("history_partial") or (data.get("stash") or {}).get("partial"))
             data["sales"] = dict(sorted(sales.items(), key=lambda p: -p[1]["sold"])[:2000])
             data["offers"] = dict(sorted(offers.items(), key=lambda p: -p[1]["seen"])[:2000])
             self.write(data)
@@ -391,6 +430,8 @@ def merchant_router(same_site):
             return {"linked": bool(data.get("link")), "paired": data.get("paired", False),
                     "synced": data.get("synced"), "listings_at": (data.get("stash") or {}).get("at"),
                     "monitor": store.monitor if data.get("paired") else None,
+                    "history_partial": bool(data.get("history_partial")),
+                    "listings_partial": bool((data.get("stash") or {}).get("partial")),
                     "league": data.get("league"), "partial": data.get("partial", False),
                     "sales": receipt_history(data)}
 

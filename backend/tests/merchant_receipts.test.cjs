@@ -13,19 +13,23 @@ test("Sale uses the receipt reference and includes crafting and desecration roll
 test("Sales retain rune stats and curse immunity without sending sockets or private data",()=>{
   const gear={...item,frameType:2,runeMods:["+12% to Fire Resistance"],implicitMods:["Immune to Curses","You can apply an additional Curse"],note:"private"};
   const sale=readRows([{...row,item:gear}],"Standard").rows[0];
-  assert.deepEqual(sale.details.mods,["+12% to Fire Resistance","Immune to Curses","You can apply an additional Curse"]);
+  assert.deepEqual(sale.details.mods,[]);
+  assert.deepEqual(sale.details.rune_mods,["+12% to Fire Resistance"]);
+  assert.deepEqual(sale.details.implicit_mods,["Immune to Curses","You can apply an additional Curse"]);
   assert.equal(sale.details.rune_lines,1);
   assert(!JSON.stringify(sale).includes("private"));
 });
 test("Only selected comparison fields leave the page for both sales and listings", () => {
   const gear = {...item, frameType:2, corrupted:true, ilvl:65, sockets:[{id:"not sent"},{}], explicitMods:[{description:"+90 to maximum Life"}],
     fracturedMods:["+30 to Strength"], implicitMods:["Has 2 Charm Slots", "+20 to Strength"],
-    extended:{dps:45.5, account:"private", ar:-1}, note:"not sent"};
+    grantedSkills:[{name:"Charge",id:"private"}, {description:"Strike",other:"private"}],
+    extended:{dps:45.5, aps:1.75, block:34, spirit:20, ward:30, account:"private", ar:-1}, note:"not sent"};
   const listing = {indexed:row.time, account:{name:"seller"}, price};
   for (const seller of [null, "seller"]) {
     const result = readRows([{...row, item:gear, listing}], "Standard", seller).rows[0];
     assert.deepEqual(result.details, {rarity:"rare", corrupted:true, level:65, sockets:2,
-      mods:["+90 to maximum Life", "+30 to Strength", "Has 2 Charm Slots"], stats:{dps:45.5}});
+      mods:["+90 to maximum Life", "+30 to Strength"], implicit_mods:["Has 2 Charm Slots", "+20 to Strength"],
+      rune_mods:[], granted_skills:["Charge","Strike"], stats:{dps:45.5, aps:1.75, block:34, spirit:20, ward:30}});
     assert.ok(!JSON.stringify(result).includes("private"));
   }
   assert.ok(!readRows([{...row, item:{...gear, identified:false}}], "Standard").rows[0].details);

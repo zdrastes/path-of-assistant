@@ -13,6 +13,9 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
+from app import appraisal_timings, forecast_journal
+from app.item_profile import overlay_profile
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -333,6 +336,7 @@ class GuideStageRequest(BaseModel):
 
 
 class OverlayCompareRequest(BaseModel):
+    timing: appraisal_timings.TimingStart | None = None
     raw_text: str = Field(..., min_length=1, max_length=20000)
     session_id: str | None = None
     slot_override: str | None = None
@@ -1039,7 +1043,8 @@ async def _sync_character(req: SyncLocalPoBRequest, expected=None):
         if refresh and req.session_id and not open_session:
             raise ValueError("Selected session no longer exists.")
         source = current.get("local_file") if refresh else None
-        if refresh and not source and str(current.get("url") or "").startswith("pob2-local://"):
+        if refresh and not source and (str(current.get("url") or "").startswith("pob2-local://")
+                or (req.session_id and req.session_id == overlay_hub.preferences.get("comparison_session_id"))):
             raise ValueError("У этого профиля нет привязанного XML PoB2." if ui_language() == "ru"
                              else "This profile has no linked PoB2 XML file.")
         build = await import_local_pob2_xml(file_path=req.file_path or source, prefer_skill=main_skill_of(current))
@@ -1051,10 +1056,15 @@ async def _sync_character(req: SyncLocalPoBRequest, expected=None):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to read PoB2 file: {exc}")
 
-    if expected is not None:
+    if source and req.session_id:
         latest = session_store.get_session(req.session_id, include_messages=False)
-        if (overlay_hub.preferences.get("comparison_session_id") != req.session_id or not latest
-                or latest.get("loaded_build") != current or current.get("local_changes")
+        if not latest or latest.get("loaded_build") != current:
+            if expected is not None:
+                return
+            raise HTTPException(status_code=409, detail="PoB2 profile changed during refresh.")
+    if expected is not None:
+        if (overlay_hub.preferences.get("comparison_session_id") != req.session_id
+                or current.get("local_changes")
                 or build.get("local_saved_at") != expected or not current.get("pob_character")
                 or build.get("url") != current.get("url")
                 or int(build.get("level") or 0) < int(current.get("level") or 0)):
@@ -1376,19 +1386,17 @@ async def _run_in_background(events, session_id: str, turn_id: str | None = None
 
 
 def _resolve_active_overlay_session(session_id: str | None = None) -> dict | None:
-    """Only unpinned overlays follow the most recently updated build."""
+    """Explicit selection, then pin, then a local save ahead of imported guides."""
     if session_id:
-        found = session_store.get_session(session_id, include_messages=False, include_build=True)
-        if found:
-            return found
+        return session_store.get_session(session_id, include_messages=False, include_build=True)
     pinned = overlay_hub.preferences.get("comparison_session_id")
     if pinned:
         # A deleted character must not silently redirect comparisons to an imported guide.
         return session_store.get_session(pinned, include_messages=False, include_build=True)
 
     sessions = session_store.list_sessions()
-    # Prefer the newest session that has a loaded PoB2/Mobalytics build
-    for s in sessions:
+    # Stable sorting preserves recency within each source.
+    for s in sorted(sessions, key=lambda row: not str(row.get("env_key")).startswith("pob2-local://")):
         if s.get("has_build"):
             detail = session_store.get_session(s["id"], include_messages=False, include_build=True)
             if detail:
@@ -1403,6 +1411,10 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
     """Return a lightweight HUD snapshot (active build stats, equipped gear, Client.txt status, last compare)."""
     client_log_state = overlay_hub.poll_client_log()
     active_session = _resolve_active_overlay_session(session_id)
+    if session_id and active_session is None:
+        # A stale UI query can be refreshed from the HUD selection. A missing
+        # pinned hero still resolves to None. Explicit comparisons stay strict.
+        active_session = _resolve_active_overlay_session()
 
     build_summary = None
     if active_session and active_session.get("loaded_build"):
@@ -1417,6 +1429,7 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
             "level": lb.get("level"),
             "synced_at": lb.get("synced_at"),
             "local_saved_at": lb.get("local_saved_at"),
+            "weapon_set": v0.get("weapon_set") or passives.get("active_weapon_set") or 1,
             "pob_stats": lb.get("pob_stats") or {},
             "pob_config": lb.get("pob_config") or {},
             "guide_notes": lb.get("guide_notes") or "",
@@ -1774,9 +1787,20 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                          value: dict | None, initial: dict, candidate: dict, started: float) -> None:
     """Run trade and CLI concurrently, publishing each result as soon as it arrives."""
     sale = {**initial, "decision": local_decision(value)}
+    run = initial.get("journal_id") or uuid.uuid4().hex
+    published = []
+
+    def publish_price(card, translated_value=None):
+        card["journal_id"] = run
+        if initial.get("timing"):
+            card["timing"] = initial["timing"]
+        if overlay_hub.update_sale(comparison_id, card, translated_value):
+            basis = sale.get("_basis")
+            published.append((time.time(), card, basis[1] if basis else {}))
+
     def preview(part: dict) -> None:
         sale.update(part)
-        overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
+        publish_price(sale_snapshot(sale, pending=True))
 
     try:
         if not parsed:
@@ -1791,7 +1815,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             parsed = parse_single_item(text)
             sale = _local_sale(item, parsed, value)
             translated_value = {**value, "price_check": price_check_enabled()} if value else None
-            overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True), translated_value)
+            publish_price(sale_snapshot(sale, pending=True), translated_value)
         if overlay_hub.latest_comparison_meta.get("comparison_id") != comparison_id:
             return
         async def feedback(read):
@@ -1861,7 +1885,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 if receipts.done():
                     sale["_merchant"] = receipts.result()
                 if index == 0 or part.get("market"):
-                    overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
+                    publish_price(sale_snapshot(sale, pending=True))
         sale["_history"] = history.result()
         sale["_merchant"] = receipts.result()
         if hint:
@@ -1870,16 +1894,18 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
         sale.setdefault("market", {"error": "nothing_to_search"})
         logger.warning("Item appraisal incomplete", exc_info=True)
     finally:
-        sale = sale_snapshot(sale, pending=False)
-        overlay_hub.update_sale(comparison_id, sale)
-        if "market" in sale or sale.get("ai"):
+        final = sale_snapshot(sale, pending=False)
+        publish_price(final)
+        if "market" in final or final.get("ai") or published:
             try:
-                from app.tools.trade_price import _offer_rolls, _DPS
-                key = _offer_rolls({"explicitMods": (item or {}).get("explicits") or [],
-                                    "extended": {label.lower(): ((parsed or {}).get("dps") or {}).get(stat)
-                                                 for stat, label in _DPS.items()}})
-                await asyncio.to_thread(overlay_hub.sale_history.append, started, candidate, value, sale,
-                                        roll_key=key, base=(item or {}).get("base_name"))
+                def persist():
+                    profile = overlay_profile(item, parsed)
+                    rows = [forecast_journal.snapshot(run, started, stamp, profile, card, rates)
+                            for stamp,card,rates in published]
+                    overlay_hub.sale_history.append(started, candidate, value, final,
+                        roll_key=profile["rolls"], base=profile["base"],
+                        forecasts=[row for row in rows if row])
+                await asyncio.to_thread(persist)
                 overlay_hub.publish("sale_history_changed", {})
             except (OSError, ValueError, TypeError):
                 logger.warning("Could not save sale history")
@@ -2009,7 +2035,8 @@ async def _overlay_translated_character_dps(
                 comparison[key] = previous[key]
     else:
         await _add_item_value(comparison, translated["text"] if translation else None)
-    if overlay_hub.latest_comparison_raw != raw_text:
+    if (overlay_hub.latest_comparison_raw != raw_text
+            or (stamp is not None and overlay_hub.latest_comparison_at != stamp)):
         return
     comparison["session_id"] = overlay_hub.latest_comparison_meta.get("session_id")
     if translation and not prepared and comparison["session_id"]:
@@ -2158,6 +2185,7 @@ async def _compare_item(
     if req.session_id and not session_store.get_session(req.session_id, include_messages=False, include_build=False):
         # Never compare against some other session's build without saying so
         raise HTTPException(status_code=404, detail="That session does not exist.")
+    initial_pin = overlay_hub.preferences.get("comparison_session_id")
     active_session = None if req.without_build else _resolve_active_overlay_session(req.session_id)
     loaded_build = active_session.get("loaded_build") if active_session else None
     # Exact character stats from the user's own PoB2 install; ``reason`` says why there are none
@@ -2242,11 +2270,21 @@ async def _compare_item(
         comparison["character_pending_timeout_s"] = int(TRANSLATION_PENDING_TIMEOUT_S)
 
     if publish:
+        # A profile switch or a new XML (including its weapon set) invalidates in-flight work.
+        if not req.without_build:
+            active_now = _resolve_active_overlay_session(req.session_id)
+            if (overlay_hub.preferences.get("comparison_session_id") != initial_pin
+                    or (active_now or {}).get("id") != comparison["session_id"]
+                    or (active_now or {}).get("loaded_build") != loaded_build):
+                raise HTTPException(status_code=409, detail="PoB2 profile changed during comparison.")
         if parallel:
             comparison["pob_pending"] = True
         if req.source == "appraise":
             parsed = parse_single_item(english_text) if english_text else None
             comparison["sale"] = sale_snapshot(_local_sale(item, parsed, comparison.get("item_value")), pending=True)
+            comparison["sale"]["journal_id"] = uuid.uuid4().hex
+            if req.timing:
+                comparison["sale"]["timing"] = req.timing.model_dump()
         overlay_hub.record_comparison(
             req.raw_text,
             comparison,
@@ -2254,7 +2292,7 @@ async def _compare_item(
             meta={
                 "session_id": active_session["id"] if active_session else None,
                 # The English text PoB2 read: an equip reuses it instead of translating again
-                "pob_text": pob_text if pob_calc else None,
+                "pob_text": pob_text if pob_calc or parallel else None,
                 "slot_fixed": bool(req.slot_override) and comparison.get("matched_slot") == req.slot_override,
             },
         )
@@ -2351,6 +2389,9 @@ async def _refresh_comparison_card(
             raw, loaded_build=build, slot_override=previous.get("matched_slot"), pob_calc=pob_calc
         )
     except ValueError:
+        return None
+    if (overlay_hub.latest_comparison_meta.get("comparison_id") != meta.get("comparison_id")
+            or (session_store.get_session(session_id, include_messages=False) or {}).get("loaded_build") != build):
         return None
     _annotate_comparison(comparison, reason, previous.get("translation"))
     comparison["session_id"] = session_id
@@ -2734,6 +2775,7 @@ def _same_site_request(request: Request) -> None:
 
 app.include_router(merchant_router(_same_site_request))
 app.include_router(training_router, dependencies=[Depends(_same_site_request)])
+app.include_router(appraisal_timings.router, dependencies=[Depends(_same_site_request)])
 
 
 def _loot_dashboard():
@@ -2860,15 +2902,26 @@ async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"
     def receipts():
         with merchant.store.lock:
             data = merchant.store.load()
-        return data.get("league"), list(data.get("sales", {}).values()), data.get("synced"), data.get("history_partial", data.get("partial"))
+        return data, merchant.examples(data, int(time.time()))
 
-    (league, sales, synced, partial), history = await asyncio.gather(
-        asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.read))
-    league = league or await asyncio.to_thread(cached_league) or ""
+    (data, examples), history = await asyncio.gather(
+        asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.evidence))
+    league = data.get("league") or await asyncio.to_thread(cached_league) or ""
+    sales = list(data.get("sales", {}).values())
+    offers = list(data.get("offers", {}).values())
     rates, costs = await asyncio.gather(rates_for(league) if league and price_check_enabled() else asyncio.sleep(0, result={}),
                                         asyncio.to_thread(market_journal.expenses, league))
-    return {**market_journal.summary(league, sales, history, rates, costs, int(days)),
-            "synced": synced, "partial": bool(partial), "watches": market_watch.status(league)}
+    report = await asyncio.to_thread(market_journal.summary, league, sales, history, rates, costs, int(days), offers=offers)
+    window = time.time() - int(days) * 86400
+    usable = [e for e in examples if e["league"] == league and e["at"] >= window]
+    stash = data.get("stash") or {}
+    report["quality"].update(price_samples=sum(e["sold"] for e in usable),
+                             demand_samples=sum(e["outcome"] is not None for e in usable),
+                             listings_at=stash.get("at") if stash.get("league") == league else None,
+                             listings_partial=bool(stash.get("partial")))
+    return {**report,
+            "synced": data.get("synced"), "partial": bool(data.get("history_partial", data.get("partial"))),
+            "watches": market_watch.status(league)}
 
 
 @app.get("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])

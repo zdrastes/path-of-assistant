@@ -76,7 +76,7 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
             const counts = new Map();
             const stamp = s => JSON.stringify([s.sold,s.currency,s.amount]);
             for (const s of detailed) counts.set(stamp(s),(counts.get(stamp(s)) || 0)+1);
-            result.fullHistory = !skipped && detailed.length > 0 && detailed.length <= 250 && sales.every(s=>{
+            result.fullHistory = !skipped && detailed.length <= 250 && sales.every(s=>{
               const n = counts.get(stamp(s)) || 0;
               counts.set(stamp(s),n-1);
               return n>0;
@@ -88,11 +88,14 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
               if (i !== -1) unmatched.splice(i,1);
             }
             if (detailed.length) result.sales = [...detailed, ...unmatched].slice(0,250);
-          }
+          } else result.historyError = "format";
         } catch (e) {
           result.wait = remaining(e);
+          result.historyError = ["limit","login","website"].includes(e.message) ? e.message : "format";
         }
-        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account"});
+        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account",wait:result.wait});
+        // A rendered page can be stale after logout. Don't ingest its rows or issue a second request.
+        if (result.historyError === "login") return reply({error:"login",wait:result.wait});
       }
       if (msg.includeListings && !result.wait && typeof readListings === "function") {
         try {
@@ -107,7 +110,7 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
             result.listings_checked = !!batch.listings_checked;
           }
         } catch { result.listingError = "website"; }
-        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account"});
+        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account",wait:result.wait});
       }
       reply(result);
     });

@@ -14,15 +14,19 @@ function comparable(item, clean) {
   const lines = field => Array.isArray(field)
     ? field.map(line => clean(line?.description ?? line)).filter(Boolean) : [];
   const mods = [...lines(item.explicitMods), ...lines(item.fracturedMods), ...lines(item.craftedMods),
-    ...lines(item.desecratedMods), ...lines(item.runeMods),
-    ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег|immune to curses|иммунитет к проклятиям|you can apply (?:an|1) additional curses?|дополнительн.*прокляти/i.test(line))].slice(0, 20);
+    ...lines(item.desecratedMods)].slice(0, 20);
+  const implicit_mods = lines(item.implicitMods).slice(0,20);
+  const rune_mods = lines(item.runeMods).slice(0,20);
+  const granted_skills = Array.isArray(item.grantedSkills)
+    ? item.grantedSkills.map(skill => clean(skill?.description ?? skill?.name ?? skill)).filter(Boolean).slice(0,20)
+    : [];
   const stats = {};
-  for (const key of ["pdps", "edps", "dps", "ar", "ev", "es"]) {
+  for (const key of ["pdps", "edps", "dps", "ar", "ev", "es", "aps", "block", "spirit", "ward"]) {
     const n = item.extended?.[key];
     if (Number.isFinite(n) && n > 0 && n < 1e9) stats[key] = n;
   }
-  return {details: {rarity, corrupted: item.corrupted === true, mods, stats,
-    ...(Array.isArray(item.runeMods) ? {rune_lines:Math.min(20,lines(item.runeMods).length)} : {}),
+  return {details: {rarity, corrupted: item.corrupted === true, mods, implicit_mods, rune_mods, granted_skills, stats,
+    ...(Array.isArray(item.runeMods) ? {rune_lines:rune_mods.length} : {}),
     ...(Number.isInteger(item.ilvl) && item.ilvl>0 && item.ilvl<=100 ? {level:item.ilvl} : {}),
     ...(Array.isArray(item.sockets) && item.sockets.length<=12 ? {sockets:item.sockets.length} : {})}};
 }

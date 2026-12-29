@@ -4,13 +4,12 @@ import re
 from typing import Any
 
 from app.item_parser import (
-    HIGHLIGHT_PATTERNS,
     NOT_AN_ITEM_MESSAGE,
-    UNCOUNTED_MOD_PREFIXES,
-    add_mod_resistances,
     looks_like_item_copy,
+    mod_highlights,
     parse_poe2_items,
     parse_single_item,
+    resistance_totals,
 )
 from app.item_text_table import available_languages, load_table
 from app.item_translate import english_text_for_metrics
@@ -335,30 +334,11 @@ def _extract_metrics_from_equipped(equipped: dict[str, Any]) -> dict[str, Any]:
                 dps = computed
                 break
 
-    res_totals = {"fire": 0, "cold": 0, "lightning": 0, "chaos": 0}
-    highlights: dict[str, int] = {}
-
-    for mod in mods:
-        if mod.startswith(UNCOUNTED_MOD_PREFIXES):
-            continue  # a rune's Bonded stat (only PoB2 knows whether it works) or a minion's stat
-        add_mod_resistances(mod, res_totals)
-
-        for stat_key, pat in HIGHLIGHT_PATTERNS.items():
-            m = pat.search(mod)
-            if m:
-                highlights[stat_key] = highlights.get(stat_key, 0) + int(m.group(1))
-
-    non_zero_res = {k: v for k, v in res_totals.items() if v}
-    if non_zero_res:
-        non_zero_res["total_elemental_res"] = (
-            res_totals["fire"] + res_totals["cold"] + res_totals["lightning"]
-        )
-
     return {
         "dps": dps,
         "defences": defences,
-        "resistances": non_zero_res,
-        "highlights": highlights,
+        "resistances": resistance_totals(mods),
+        "highlights": mod_highlights(mods, defences),
     }
 
 
@@ -667,10 +647,11 @@ def apply_english_metrics(item: dict[str, Any], english_text: str) -> None:
         val = english_item.get(key)
         if val is not None and (key != "quality" or val != 0):
             item[key] = val
-    for key in ("properties", "dps", "defences", "resistances", "highlights", "rune_mods"):
+    for key in ("properties", "dps", "defences", "resistances", "highlights", "rune_mods",
+                "implicits", "explicits", "granted_skills"):
         if english_item.get(key):
             item[key] = english_item[key]
-        elif key in ("resistances", "highlights"):
+        elif key in ("resistances", "highlights", "rune_mods", "implicits", "explicits", "granted_skills"):
             item.pop(key, None)
 
 
@@ -950,7 +931,11 @@ def compare_item_against_build(
     eq_hi = eq_metrics.get("highlights") or {}
     hi_deltas: dict[str, int] = {}
     for key in ("max_life", "max_es", "max_ward", "max_mana", "spirit", "movement_speed"):
-        diff = int(cand_hi.get(key, 0)) - int(eq_hi.get(key, 0))
+        if key == "max_ward":
+            diff = (0 if "runic_ward" in (candidate.get("defences") or {}) else int(cand_hi.get(key, 0))) - (
+                0 if "runic_ward" in (eq_metrics.get("defences") or {}) else int(eq_hi.get(key, 0)))
+        else:
+            diff = int(cand_hi.get(key, 0)) - int(eq_hi.get(key, 0))
         if diff != 0:
             hi_deltas[key] = diff
     if hi_deltas:

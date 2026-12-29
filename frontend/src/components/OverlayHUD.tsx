@@ -3,6 +3,7 @@
 import { Wallet, Boxes } from "lucide-react";
 import LootPanel from "./LootPanel";
 import { Economy, SyncStamp } from "./Economy";
+import { LocalProfilePicker, ProfileSummary } from "./ComparisonProfile";
 import TrainingPanel from "./TrainingPanel";
 import { BrainCircuit } from "lucide-react";
 
@@ -162,6 +163,8 @@ export default function OverlayHUD() {
   const [showLocalChanges, setShowLocalChanges] = useState<boolean>(false);
   const [confirmRefreshPoB, setConfirmRefreshPoB] = useState<boolean>(false);
   const selectedSessionIdRef = useRef<string>("");
+  const stateRequest = useRef(0);
+  const [switchingProfile, setSwitchingProfile] = useState(false);
 
   // Sync & settings state
   const [isRefreshingPoB, setIsRefreshingPoB] = useState(false);
@@ -198,26 +201,27 @@ export default function OverlayHUD() {
   }, []);
 
   const loadState = useCallback(async (sessionId?: string | null) => {
+    const request = ++stateRequest.current;
     try {
       const data = await getOverlayState(sessionId);
+      if (request !== stateRequest.current) return;
       setState(data);
       selectedSessionIdRef.current = data.active_session?.id || "";
       setSelectedSessionId(selectedSessionIdRef.current);
       setClientLog(data.client_log);
       setCustomLogPath((prev) => prev || data.client_log.log_path || "");
       setPrefs(data.preferences);
-      if (data.latest_comparison) {
+      if (data.latest_comparison && (data.latest_comparison.session_id || "") === selectedSessionIdRef.current) {
         setComparison(data.latest_comparison);
         setComparisonRaw(data.latest_comparison_raw || "");
+      } else {
+        setComparison(null);
+        setComparisonRaw("");
       }
     } catch {
       // Backend might still be warming up
     }
   }, []);
-
-  useEffect(() => {
-    selectedSessionIdRef.current = selectedSessionId;
-  }, [selectedSessionId]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -370,8 +374,11 @@ export default function OverlayHUD() {
       if (cmd === "craft_for_sale" && typeof payload?.item === "string") {
         setDrawerTab("craft");
         setModeState("drawer");
-        profitRef.current(payload.item);
+        profitRef.current(payload.item, payload.timing);
       } else if (cmd === "show_result" && typeof payload?.item === "string" && payload.comparison) {
+        const id = (payload.comparison as OverlayComparisonResult).session_id;
+        if (prefsRef.current.comparison_session_id && id && id !== selectedSessionIdRef.current) return;
+        if (id && id !== selectedSessionIdRef.current) void loadState();
         setComparison(payload.comparison as OverlayComparisonResult);
         setComparisonRaw(payload.item);
         setCompareSeq(n => n + 1);
@@ -387,17 +394,18 @@ export default function OverlayHUD() {
     return () => {
       delete window.__poaOverlayCommand;
     };
-  }, [applyOverlayCommand]);
+  }, [applyOverlayCommand, loadState]);
 
   // Fetch the server's current comparison for the item on the card. Used when the event stream
   // (re)connects and while a translation is pending, so a missed "update" event cannot leave the
   // card on "translating" forever. Never opens a card or switches to another item.
   const resyncComparison = useCallback(async () => {
+    const request = stateRequest.current;
     try {
       const data = await getOverlayState();
       const latest = data.latest_comparison;
       const raw = data.latest_comparison_raw || "";
-      if (!latest) return;
+      if (request !== stateRequest.current || !latest || (latest.session_id || "") !== selectedSessionIdRef.current) return;
       setComparisonRaw((prevRaw) => {
         if (prevRaw && prevRaw === raw) setComparison(latest);
         return prevRaw;
@@ -446,6 +454,12 @@ export default function OverlayHUD() {
           setClientLog(msg.payload as ClientLogState);
         } else if (msg.type === "preferences" && msg.payload) {
           const incoming = msg.payload as OverlayPreferences;
+          if (incoming.comparison_session_id !== prefsRef.current.comparison_session_id) {
+            setComparison(null);
+            setComparisonRaw("");
+            setConfirmRefreshPoB(false);
+            void loadState();
+          }
           applyPrefsToWindow(incoming);
           setPrefs((prev) =>
             isDraggingOpacityRef.current
@@ -462,7 +476,11 @@ export default function OverlayHUD() {
           setEquipError("");
         } else if (msg.type === "build_updated") {
           // An item was equipped (here or by the chat assistant), undone, or replaced by Refresh PoB2
-          loadState(selectedSessionIdRef.current || null);
+          if (msg.payload?.session_id === selectedSessionIdRef.current) void loadState(selectedSessionIdRef.current);
+        } else if (msg.type === "item_compared" && msg.payload?.comparison?.session_id &&
+                   msg.payload.comparison.session_id !== selectedSessionIdRef.current &&
+                   prefsRef.current.comparison_session_id) {
+          return;
         } else if (msg.type === "item_compared" && msg.payload?.comparison && msg.payload?.update) {
           // Background result (e.g. PoB2 character DPS of a translated item): refresh the card only
           // while it still shows the same item, without reopening a popup the player closed.
@@ -472,6 +490,7 @@ export default function OverlayHUD() {
             return prevRaw;
           });
         } else if (msg.type === "item_compared" && msg.payload?.comparison) {
+          if (msg.payload.comparison.session_id !== selectedSessionIdRef.current) void loadState();
           setComparison(msg.payload.comparison as OverlayComparisonResult);
           setComparisonRaw(msg.payload.raw_text || "");
           setCompareSeq((n) => n + 1);
@@ -508,6 +527,7 @@ export default function OverlayHUD() {
     async (raw: string, slotOverride?: string | null, appraise = false) => {
       const cleaned = raw.trim();
       if (!cleaned) return;
+      const request = stateRequest.current;
       setIsComparing(true);
       setCompareError("");
       setEquipError("");
@@ -518,6 +538,7 @@ export default function OverlayHUD() {
           slotOverride: slotOverride || null,
           source: appraise ? "appraise" : "manual",
         });
+        if (request !== stateRequest.current) return;
         if (appraise) {
           // The server may already have published a newer sale result than this initial response.
           await resyncComparison();
@@ -529,6 +550,7 @@ export default function OverlayHUD() {
         setManualPaste("");
         setAttachCompared(true);
       } catch (err) {
+        if (request !== stateRequest.current) return;
         setCompareError(errorText("err.parse", err));
         // The selected session was deleted meanwhile: pick up the session list again
         if (err instanceof Error && /session does not exist/i.test(err.message)) void loadState(null);
@@ -580,6 +602,7 @@ export default function OverlayHUD() {
     setIsRefreshingPoB(true);
     try {
       const res = await syncLocalPoB2Build(selectedSessionId || undefined);
+      if (selectedSessionId !== selectedSessionIdRef.current) return;
       await loadState(prefs.comparison_session_id || res.session?.id || selectedSessionId);
       flashNotice(
         res.replaced_local_changes
@@ -611,6 +634,7 @@ export default function OverlayHUD() {
     setEquipError("");
     try {
       const res = await equipOverlayItem(sessionId, comparisonRaw, slot);
+      if (sessionId !== selectedSessionIdRef.current) return;
       if (res.comparison) setComparison(res.comparison);
       await loadState(selectedSessionIdRef.current || sessionId);
     } catch (err) {
@@ -627,6 +651,7 @@ export default function OverlayHUD() {
     setLocalChangesError("");
     try {
       const res = await undoOverlayLocalChanges(sessionId);
+      if (sessionId !== selectedSessionIdRef.current) return;
       await loadState(sessionId);
       setShowLocalChanges(false);
       flashNotice(serverText(res.message));
@@ -639,17 +664,22 @@ export default function OverlayHUD() {
 
   const handleSessionChange = useCallback(
     async (newId: string) => {
+      setSwitchingProfile(true);
       try {
         await updateOverlayConfig({ comparison_session_id: newId });
+        selectedSessionIdRef.current = newId;
+        setSelectedSessionId(newId);
+        setConfirmRefreshPoB(false);
+        setComparison(null);
+        setComparisonRaw("");
+        await loadState(newId);
+        if (comparisonRaw && selectedSessionIdRef.current === newId) {
+          void handleManualCompare(comparisonRaw);
+        }
       } catch (err) {
         flashNotice(errorText("err.refresh", err));
-        return;
-      }
-      selectedSessionIdRef.current = newId;
-      setSelectedSessionId(newId);
-      await loadState(newId);
-      if (comparisonRaw) {
-        handleManualCompare(comparisonRaw);
+      } finally {
+        setSwitchingProfile(false);
       }
     },
     [comparisonRaw, flashNotice, handleManualCompare, loadState]
@@ -778,6 +808,7 @@ export default function OverlayHUD() {
           title: state.build.title,
           items: state.build.items,
           swap_items: state.build.swap_items,
+          weapon_set: state.build.weapon_set,
           skills: state.build.skills,
           passives: {
             total_selected: state.build.keystones.length + state.build.notables.length,
@@ -1101,19 +1132,22 @@ export default function OverlayHUD() {
     }
 
     return (
-      <ComparisonCard
-        comparison={comparison}
-        rawText={comparisonRaw}
-        pendingTimedOut={pendingTimedOut}
-        isEquipping={isEquipping}
-        equipError={equipError}
-        onSelectSlot={(slot) => handleManualCompare(comparisonRaw, slot)}
-        onClear={handleClearComparison}
-        onEquip={handleEquipped}
-        onAskAI={askAIAboutComparedItem}
-        onAppraise={() => handleManualCompare(comparisonRaw, comparison.matched_slot, true)}
-        appraising={isComparing}
-      />
+      <>
+        <ProfileSummary state={state} />
+        <ComparisonCard
+          comparison={comparison}
+          rawText={comparisonRaw}
+          pendingTimedOut={pendingTimedOut}
+          isEquipping={isEquipping}
+          equipError={equipError}
+          onSelectSlot={(slot) => handleManualCompare(comparisonRaw, slot)}
+          onClear={handleClearComparison}
+          onEquip={handleEquipped}
+          onAskAI={askAIAboutComparedItem}
+          onAppraise={() => handleManualCompare(comparisonRaw, comparison.matched_slot, true)}
+          appraising={isComparing}
+        />
+      </>
     );
   };
 
@@ -1527,6 +1561,7 @@ export default function OverlayHUD() {
       {/* TAB 3: BUILD, CLIENT.TXT LOG & OVERLAY HUD SETTINGS */}
       {drawerTab === "build" && (
         <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          <ProfileSummary state={state} />
           <SyncStamp build={state?.build} />
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -1535,7 +1570,7 @@ export default function OverlayHUD() {
               </span>
               <button
                 type="button"
-                disabled={isRefreshingPoB}
+                disabled={isRefreshingPoB || switchingProfile || !state?.build?.url?.startsWith("pob2-local://")}
                 onClick={handleRefreshPoB}
                 title={state?.build?.url?.startsWith("pob2-local://")
                   ? t("nav.sync_file", { file: state.build.url.slice("pob2-local://".length) + ".xml" })
@@ -1569,17 +1604,19 @@ export default function OverlayHUD() {
               </div>
             )}
 
-            {state?.sessions && state.sessions.length > 0 ? (
+            {state?.sessions.some(s => s.has_build) ? (
               <label className="block space-y-1 text-[11px] text-[#dfba78]">
               <span>{lang === "ru" ? "Персонаж для сравнения" : "Comparison character"} · Alt+E / Ctrl+C</span>
               <select
-                value={selectedSessionId}
+                value={prefs.comparison_session_id && selectedSessionId ? selectedSessionId : ""}
+                disabled={switchingProfile || isRefreshingPoB}
                 onChange={(e) => handleSessionChange(e.target.value)}
                 className="w-full rounded border border-[#362022] bg-[#090506] px-2 py-1.5 text-xs text-[#efe6da] focus:border-[#dfba78] focus:outline-none"
               >
-                {!selectedSessionId && <option value="" disabled>{lang === "ru" ? "Выберите персонажа" : "Choose character"}</option>}
-                {state.sessions.map((s) => (
+                <option value="" disabled>{lang === "ru" ? "Закрепить персонажа" : "Pin a character"}</option>
+                {state.sessions.filter(s => s.has_build).map((s) => (
                   <option key={s.id} value={s.id}>
+                    {s.env_key.startsWith("pob2-local://") ? "XML" : (lang === "ru" ? "Импорт" : "Import")} ·{" "}
                     {s.env_title && !s.title?.includes(s.env_title) ? s.env_title + " · " : ""}{s.title || t("nav.general")}
                   </option>
                 ))}
@@ -1587,10 +1624,11 @@ export default function OverlayHUD() {
               </label>
             ) : (
               <p className="text-[11px] text-[#9b8984]">
-                {t("overlay.no_sessions", { sync: t("nav.sync_pob") })}
+                {lang === "ru" ? "Создайте профиль из сохранения PoB2." : "Create a profile from a PoB2 save."}
               </p>
             )}
 
+            <LocalProfilePicker onSelect={handleSessionChange} />
             {state?.build?.keystones && state.build.keystones.length > 0 && (
               <div className="mt-2.5 flex flex-wrap gap-1">
                 {state.build.keystones.map((k) => (

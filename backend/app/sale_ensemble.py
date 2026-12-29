@@ -13,33 +13,26 @@ def segment(profile):
 
 
 def from_history(offer, history):
-    p = offer["profile"]
-    # A name alone (especially an unnamed normal base) is not an item fingerprint.
-    for row in history:
-        at = max(row["at"],row.get("observed_at",0))
-        if not 0 < offer["indexed"]-at <= DAY:
-            continue
-        if (row.get("roll_base") or row.get("base","")).casefold()!=p["base"]:
-            continue
-        rolls = row.get("roll_key") or {}
-        if len(rolls)<2 or not all(p["rolls"].get(k)==v for k,v in rolls.items()):
-            continue
-        sale = row["sale"]
-        group = (sale.get("outlook") or {}).get("group")
-        if group and (str(group[1]).lower()!=p["rarity"] or bool(group[3])!=p["corrupted"]):
-            continue
-        if p.get("unique") and (not group or str(group[2]).casefold()!=p["unique"]):
-            continue
-        market = sale.get("market") or {}
-        if market.get("league")!=offer["league"] or any(market.get(k) for k in
-                ("error","broad","similar","saved_age","reference_count")):
-            continue
-        price = market.get("price") or {}
-        quote = (market.get("plans") or {}).get((sale.get("outlook") or {}).get("pick") or "market")
-        rates = (sale.get("outlook") or {}).get("rates",{})
-        rate = 1 if price.get("currency")=="exalted" else rates.get(price.get("currency"))
-        if rate and price.get("median") and price.get("listings",0)>=5 and quote:
-            return dict(ex=price["median"]*rate, at=at, suggested=quote, source="appraisal")
+    from app.forecast_journal import links
+    row, _ = next(links(history, [offer]))
+    return appraisal_anchor(row)
+
+
+def appraisal_anchor(row):
+    """Only direct, sufficiently populated pre-listing searches can anchor a model."""
+    if not row or len(row.get("roll_key") or {}) < 2 or row.get("source","market") != "market":
+        return
+    sale = row["sale"]
+    market = sale.get("market") or {}
+    if any(market.get(k) for k in ("error","broad","similar","saved_age","reference_count")):
+        return
+    price = market.get("price") or {}
+    outlook = sale.get("outlook") or {}
+    quote = (market.get("plans") or {}).get(outlook.get("pick") or "market")
+    rate = 1 if price.get("currency")=="exalted" else (outlook.get("rates") or {}).get(price.get("currency"))
+    if rate and price.get("median") and price.get("listings",0)>=5 and quote:
+        return dict(ex=price["median"]*rate, at=max(row["at"],row.get("observed_at",0)),
+                    suggested=quote, source="appraisal")
 
 
 def normal_price(profile, rows):
@@ -131,8 +124,11 @@ def capture(offers, history, league, archive=None):
                and not row.get("anchor") and row.get("indexed")]
     if not pending:
         return
-    for offer in pending:
-        anchor = from_history(offer,history)
+    from app.forecast_journal import links
+    for offer,(entry,_) in zip(offers, links(history, offers)):
+        if offer.get("anchor") or offer.get("league") != league:
+            continue
+        anchor = appraisal_anchor(entry)
         if anchor:
             offer["anchor"] = anchor
     special_prices(pending,league)

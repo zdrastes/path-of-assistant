@@ -815,6 +815,7 @@ export type MerchantReceipt = {
   prices?: { at: number; amount: number; currency: string }[];
 };
 export type MerchantState = {
+  history_partial?: boolean; listings_partial?: boolean;
   listings_at?:number;
   monitor?:{status:string;checked?:number;received:number;blocked?:number;next:number;history_error?:string;listing_error?:string;
     version?:string;target?:string;current?:boolean;reload_failed?:boolean;reloaded?:number};
@@ -864,6 +865,8 @@ export interface PriceDeskData {
 }
 
 export interface ItemSale {
+  timing?: import("./appraisalTimings").TimingStart;
+  journal_id?: string;
   scout?: { ex: number; at: number; league: string };
   refining?: boolean;
   prediction?: {
@@ -1012,6 +1015,7 @@ export interface OverlayComparisonResult {
 }
 
 export interface OverlayBuildSummary {
+  weapon_set?: number;
   synced_at?: number;
   local_saved_at?: number;
   title: string;

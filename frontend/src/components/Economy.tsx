@@ -5,8 +5,11 @@ import { API_BASE, type MarketTrend, type OverlayComparisonResult } from "@/lib/
 import { useI18n } from "@/lib/i18n";
 
 import {MarketFollow,type Job} from "./MarketFollow";
+import { VisiblePrice } from "./ItemSaleSection";
+import { AppraisalQuality, TimingReport, type Quality } from "./AppraisalQuality";
 
 interface Summary {
+  quality?: Quality;
   daily:{date:string;income:number;spent:number;sold:number;unknown:number}[];
   materials:[string,number][];median:number|null;within_day:number;watches:Job[];
   league: string; count: number; totals: Record<string, number>; unknown: number;
@@ -66,6 +69,7 @@ export function QuickVerdict({ data, ru }: { data: OverlayComparisonResult; ru: 
   return <div className="rounded border border-[#483124] bg-[#180f0d] px-2.5 py-1.5 text-xs text-[#decebb]">
     <div className="flex flex-wrap justify-between gap-1"><strong className={color}>{label}</strong>
       {dps?.dps_before != null && dps.dps_after != null && <span>{dps.weapon && Object.keys(dps.weapon.short).length ? t("Потенциал","Potential") : "DPS"} {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</span>}</div>
+    {sale && <VisiblePrice sale={sale} ru={ru} />}
     {!!sale?.margin && <p className="text-purple-200">{t("Крафт по сохранённым ценам","Craft at saved prices")} ≈ +{Number(sale.margin.toPrecision(3))} ex</p>}
     {fit && <details><summary className="cursor-pointer">{t("Гайд","Guide")} · {fit.percent == null ? "—" : fit.percent + "%"} · {fit.name}</summary>
       <p>{t("Совпало","Matched")} {fit.matched}/{fit.total} · {t("частично","partial")} {fit.partial} · {t("без оценки","unknown")} {fit.ignored}</p>
@@ -106,6 +110,7 @@ export function Economy() {
         {(ru ? ["Сутки","Неделя","30 дней"] : ["Day","Week","30 days"])[i]}</button>)}
       <button className="ml-auto text-[#edc580]" onClick={() => refresh(n => n+1)}>{t("Обновить","Refresh")}</button>
     </div>
+    <TimingReport revision={revision} ru={ru}/>
     {!data || !a ? <p role="status">{error ? t("Не удалось прочитать журнал.","Journal unavailable.") : t("Считаю…","Loading…")}</p> : <>
       <div className={box}>
         <p>{data.league} · {t("Продано","Sold")} {data.count}</p>
@@ -117,6 +122,7 @@ export function Economy() {
         <p className="text-[11px] text-[#c1a58d]">{t("По текущим курсам. Вычтены только подтверждённые расходы Alt+Q.","Current rates. Only confirmed Alt+Q costs deducted.")}</p>
         {(data.partial || data.unknown > 0 || !data.synced) && <p className="text-amber-300">{t("Данные неполные. Без курса","Partial data. Unpriced sales")} · {data.unknown}</p>}
       </div>
+      {data.quality && <AppraisalQuality data={data.quality} ru={ru}/>}
       <div className={box}>
         <h4 className="font-semibold text-[#edc580]">{t("Динамика объявлений","Listing changes")}</h4>
         {!data.watches?.length&&<p>{t("Откройте Alt+E → Поиск и аналоги → Следить за спросом.","Open Alt+E → Search and peers → Track demand.")}</p>}

@@ -1251,6 +1251,12 @@ async def import_local_pob2_xml(file_path: str | None = None, prefer_skill: str 
     # Snapshot the XML so PoB2 calcs match this import even after the file is re-saved
     parsed["pob_xml_path"] = cache_build_xml(xml_text)
     await _enrich_pob_icons(parsed)
+    # Enrichment can take seconds. Never commit an older XML after another Ctrl+S.
+    try:
+        if path.stat().st_mtime != stamp:
+            raise ValueError("PoB2 save changed during import. Refresh again.")
+    except OSError as exc:
+        raise ValueError("Selected PoB2 build file is no longer available.") from exc
     return parsed
 
 

@@ -76,6 +76,8 @@ def target(item, parsed, spec):
     lines = (item or {}).get("explicits") or []
     rolls = _rolls(lines, {})
     totals = measures(parsed)
+    from app.item_profile import local_defence
+    rolls = {k: pair for k, pair in rolls.items() if not local_defence(pair[0], totals)}
     if "total_dps" in totals and any(spec.get("min_" + label.lower()) for label in _DPS.values()):
         # Local physical modifiers already feed weapon DPS. Give the final value priority.
         rolls = {k: v for k, v in rolls.items() if k != "#% increased physical damage"}

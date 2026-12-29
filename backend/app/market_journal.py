@@ -182,52 +182,56 @@ def craft_steps(league,now):
         return []
 
 
-def accuracy(history, league, since, rates, sales):
-    errors, predictions, used = [], [], set()
-    for entry in sorted(history, key=lambda x: -x["at"]):
+def accuracy(history, league, since, rates, sales, *, matched=None):
+    from app.forecast_journal import links
+    errors, predictions = [], []
+    if matched is None:
+        matched = links(history, sales)
+    pairs = []
+    for row,(entry,_) in zip(sales,matched):
+        if entry and row.get("league",league)==league and row.get("sold",0)>=since:
+            elapsed = row.get("elapsed")
+            pairs.append((entry,dict(status="sold", hours=elapsed/3600 if elapsed is not None else None,
+                                     amount=row["amount"], currency=row["currency"])))
+    automatic = {entry.get("journal_id") for entry,_ in pairs if entry.get("journal_id")}
+    for entry in history:
+        if (entry["at"]>=since and entry.get("outcome") and entry.get("journal_id") not in automatic
+                and (entry["sale"].get("market") or {}).get("league")==league):
+            pairs.append((entry,entry["outcome"]))
+    for entry,outcome in pairs:
         sale = entry["sale"]
-        market = sale.get("market") or {}
-        if entry["at"] < since or market.get("league") != league:
-            continue
         outlook = sale.get("outlook") or {}
         choice = outlook.get("pick") or "market"
-        price = (market.get("plans") or {}).get(choice) or {}
-        expected = price.get("amount", 0)*rates.get(price.get("currency"), 0)
-        outcome = entry.get("outcome") or {}
-        if not outcome:
-            # Only unique, matching snapshots with a known start after this prediction.
-            key = entry.get("roll_key")
-            hits = [(i, s) for i, s in enumerate(sales) if key and i not in used
-                    and s.get("elapsed") is not None and not s.get("changed")
-                    and 0 <= s["sold"]-s["elapsed"]-entry["at"] <= DAY
-                    and (s.get("profile") or {}).get("base") == (entry.get("roll_base") or entry.get("base", "")).casefold()
-                    and (s.get("profile") or {}).get("rolls") == key]
-            if len(hits) == 1:
-                i, row = hits[0]
-                used.add(i)
-                outcome = dict(status="sold", hours=row["elapsed"]/3600, amount=row["amount"], currency=row["currency"])
-        status = outcome.get("status")
-        if status not in ("sold", "unsold") or not expected:
+        price = ((sale.get("market") or {}).get("plans") or {}).get(choice) or {}
+        # Without a historical exchange rate only a same-currency comparison is possible.
+        frozen = {**(outlook.get("rates") or {}),"exalted":1}
+        if price.get("currency") and price.get("currency")==outcome.get("currency"):
+            frozen[price["currency"]] = 1
+        expected = price.get("amount",0)*frozen.get(price.get("currency"),0)
+        actual = (outcome.get("amount") or 0)*frozen.get(outcome.get("currency"),0)
+        if not expected or not actual:
             continue
-        actual = (outcome.get("amount") or 0)*rates.get(outcome.get("currency"), 0)
-        if status == "sold" and actual:
+        status = outcome.get("status")
+        if status=="sold":
             errors.append(abs(expected-actual)/actual)
         hours = outcome.get("hours")
         chance = ((outlook.get("tiers") or {}).get(choice) or {}).get("chance")
-        if (chance in ("high", "low") and hours is not None and (status == "sold" or hours >= 24)
-                and abs(actual-expected) < .1*expected):
-            predictions.append((chance == "high") == (status == "sold" and hours <= 24))
+        if (chance in ("high","low") and hours is not None and (status=="sold" or hours>=24)
+                and abs(actual-expected)<.1*expected):
+            predictions.append((chance=="high") == (status=="sold" and hours<=24))
     return dict(price_n=len(errors), error=statistics.mean(errors)*100 if errors else None,
                 demand_n=len(predictions), correct=sum(predictions))
 
 
-def summary(league, receipts, history, rates, costs, days, now=None):
+def summary(league, receipts, history, rates, costs, days, now=None, *, offers=()):
+    from app.forecast_journal import links, quality
     now = now or time.time()
     since = now-days*DAY
     rates = {**rates, "exalted": 1}
     totals, categories = Counter(), Counter()
     elapsed, unknown = [], 0
     sales = [s for s in receipts if s.get("league") == league and since <= s["sold"] <= now]
+    matches = list(links(history, [*receipts, *offers]))[:len(receipts)]
     for s in sales:
         currency = s["currency"]
         totals[currency] += s["amount"]
@@ -264,4 +268,5 @@ def summary(league, receipts, history, rates, costs, days, now=None):
                 median=statistics.median(elapsed) if elapsed else None, within_day=sum(t<=DAY for t in elapsed),
                 income=income, spent=spent, net=income-spent, timed=len(elapsed),
                 average=statistics.mean(elapsed) if elapsed else None, top=categories.most_common(6),
-                accuracy=accuracy(history, league, since, rates, sales))
+                quality=quality(league, since, receipts, history, matches, now),
+                accuracy=accuracy(history, league, since, rates, receipts, matched=matches))

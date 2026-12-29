@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { recordTiming, timingStart, usePaintTiming, type TimingStart } from "@/lib/appraisalTimings";
 import { Hammer, Loader2, Pencil, Square, X } from "lucide-react";
 import { API_BASE, streamChat, type CraftResult, type CraftSpec, type MobalyticsItem } from "@/lib/api";
 import CraftDecision from "./CraftDecision";
@@ -76,6 +77,8 @@ export function useCraftPlan(profile: string) {
   const [editing, setEditing] = useState(true);
   const [detailed, setDetailed] = useState(false);
   const [cached, setCached] = useState(false);
+  const [timing, setTiming] = useState<TimingStart>();
+  const [status, setStatus] = useState<"translation_failed" | "suggestion">();
   const active = useRef<AbortController | null>(null);
   const previousProfile = useRef(profile);
   const previous = useRef<CraftResult | null>(null);
@@ -105,18 +108,25 @@ export function useCraftPlan(profile: string) {
   }, [profile, form.mode]);
 
   const ready = Boolean(form.item.trim() || (form.mode === "new" && form.goal.trim()));
-  function forSale(item: string) {
-    if (!item.trim() || item.length > 12000) return;
+  function forSale(item: string, rawTiming?: unknown) {
+    const start = timingStart(rawTiming);
+    if (!item.trim() || item.length > 12000) {
+      recordTiming(start, "no_result");
+      return;
+    }
+    if (active.current) recordTiming(timing, "cancelled");
     active.current?.abort();
     active.current = null;
     const next = { ...blank, mode: "profit" as const, item };
     setForm(next);
-    void generate(null, null, false, next);
+    void generate(null, null, false, next, start);
   }
-  async function generate(session: string | null, build: Record<string, unknown> | null, full = false, input = form) {
+  async function generate(session: string | null, build: Record<string, unknown> | null, full = false, input = form, start?: TimingStart) {
     if ((!ready && !input.item.trim()) || active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    setTiming(start);
+    setStatus(undefined);
     setDetailed(full);
     setCached(false);
     setBusy(true);
@@ -136,6 +146,10 @@ export function useCraftPlan(profile: string) {
         if (event.type === "meta" && event.route_reason === "craft_cache") {
           setCached(true);
         } else if (event.type === "token") {
+          if (profit && "craft_status" in event &&
+              (event.craft_status === "translation_failed" || event.craft_status === "suggestion")) {
+            setStatus(event.craft_status);
+          }
           if (profit && event.craft_result) {
             const card = event.craft_result;
             if (!card.preview) {
@@ -175,6 +189,7 @@ export function useCraftPlan(profile: string) {
   }
 
   function stop() {
+    recordTiming(timing, "cancelled");
     active.current?.abort();
     active.current = null;
     setBusy(false);
@@ -184,7 +199,7 @@ export function useCraftPlan(profile: string) {
   function recorded(id: string) {
     setAttempt(a => a && a.id === id ? { ...a, saved: true } : a);
   }
-  return { attempt, recorded, form, setForm, ready, busy, answer, result, error, editing, setEditing, detailed, cached, generate, stop, forSale };
+  return { timing, status, attempt, recorded, form, setForm, ready, busy, answer, result, error, editing, setEditing, detailed, cached, generate, stop, forSale };
 }
 
 function itemDescription(item: MobalyticsItem) {
@@ -212,8 +227,18 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
   const itemLabel = improve ? (ru ? "Ваш предмет" : "Your item") : (ru ? "Образец · необязательно" : "Reference item · optional");
   const change = (patch: Partial<typeof form>) => setForm(prev => ({ ...prev, ...patch }));
   const tooLong = form.item.length > 12000;
+  const card = plan.result;
+  const limited = card && (card.retry > 0 || card.saved_age != null || card.focus?.error === "rate_limited" ||
+    ("market_limit" in card && card.market_limit === true));
+  const visible = usePaintTiming<HTMLElement>(
+    profit && !editing ? plan.timing : undefined, !!card || plan.status === "suggestion", false,
+    busy ? undefined : card && !card.preview && !error ? "final" : "no_result",
+    plan.status === "translation_failed" ? "translation_failed" : limited ? "market_limit" : undefined,
+    error ? '[role="alert"]' : card?.preview ? "[data-craft-example]" : card
+      ? "[data-decision] > section > strong, [data-decision] h3" : "[data-craft-answer]",
+  );
   return (
-    <section className="mx-auto w-full max-w-2xl space-y-3 pb-3 text-xs text-[#e2d4c9]">
+    <section ref={visible} className="mx-auto w-full max-w-2xl space-y-3 pb-3 text-xs text-[#e2d4c9]">
       <div className="rounded-lg border border-[#604024] bg-gradient-to-br from-[#24170e] to-[#100a0b] p-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-[#edc580]">
@@ -299,7 +324,7 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
         <CraftDecision result={plan.result} ru={ru} busy={busy} onRetry={() => plan.forSale(form.item)}>
           <MarkdownRenderer content={answer} />
         </CraftDecision>
-      ) : <div className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>)}
+      ) : <div data-craft-answer className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>)}
       {!editing && !busy && !plan.detailed && !profit && <button type="button" className={small + " py-2"} onClick={() => void plan.generate(session, build, true)}>
         {ru ? "Подробная проверка" : "Detailed check"}
       </button>}

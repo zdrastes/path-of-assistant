@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from app import forecast_journal
 import threading
 import time
 
@@ -16,6 +17,7 @@ _MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted",
 class SaleHistory:
     def __init__(self, path: Path):
         self.path = path
+        self.journal = path.with_suffix(".forecasts.sqlite3")
         self._lock = threading.Lock()
         self._cleared_at = 0.0
 
@@ -54,8 +56,14 @@ class SaleHistory:
                     market["plans"] = {}
         return rows
 
+    def evidence(self) -> list:
+        """Historical predictions for the report and training, never the hot path."""
+        with self._lock:
+            return forecast_journal.read(self.journal, self._read())
+
     def clear(self) -> None:
         with self._lock:
+            self.journal.unlink(missing_ok=True)
             self.path.unlink(missing_ok=True)
             self._cleared_at = time.time()
 
@@ -78,7 +86,8 @@ class SaleHistory:
             self._write(rows)
             return True
 
-    def append(self, started: float, candidate: dict, value: dict | None, sale: dict, *, roll_key=None, base=None) -> None:
+    def append(self, started: float, candidate: dict, value: dict | None, sale: dict, *, roll_key=None, base=None,
+               forecasts=()) -> None:
         snapshot = {k: sale[k] for k in ("ai", "decision", "craft", "comparisons", "explanation",
                                          "buyer_fit", "outlook", "trend", "margin", "prediction", "scout") if k in sale}
         snapshot["pending"] = False
@@ -93,5 +102,9 @@ class SaleHistory:
         with self._lock:
             if started <= self._cleared_at:
                 return
+            if sale.get("journal_id"):
+                entry["journal_id"] = sale["journal_id"]
+            if forecasts:
+                forecast_journal.store(self.journal, forecasts)
             rows = sorted([entry, *self._read()], key=lambda r: r["at"], reverse=True)[:_LIMIT]
             self._write(rows)

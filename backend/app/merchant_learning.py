@@ -1,67 +1,58 @@
 """Private, local calibration of trade estimates. No merchant data goes to the CLI."""
 from __future__ import annotations
 
-from functools import lru_cache
 import time
 
 from app import receipt_model as rm
-from app.item_equipment import offer_measures
+from app.item_equipment import MINIMUM
+from app.item_profile import (DEFENCES, item_identity, market_text, normalized_profile, offer_measures,
+                              overlay_groups, overlay_profile)
 from app.sale_demand import evidence
 from app.sale_market import _listing_options
-from app.tools.trade import translate_game_mod, translate_game_name
-from app.tools.trade_price import _DPS, _TRADE_TAG, _offer_rolls
+from app.tools.trade_price import _DPS
 
 DAY = 86400
-_DEFENCES = {"ar": "armour", "ev": "evasion_rating", "es": "energy_shield"}
-
-
-@lru_cache(maxsize=2048)
-def market_text(text, mod=False):
-    if mod and text:
-        text = _TRADE_TAG.sub(r"\1", text)
-    if not text or text.isascii():
-        return text
-    if any("А" <= c <= "я" or c in "Ёё" for c in text):
-        from app.item_text_table import load_table
-        table = load_table("russian")
-        if table:
-            return (table.mod_line(text) if mod else table.base_types.get(text.lower())) or text
-    return (translate_game_mod(text) if mod else translate_game_name(text, "item")) or text
-
-
-def _name(text):
-    return market_text(text).strip().casefold()
 
 
 def item_profile(row, previous=None):
-    """Reuse the trade parser; keep normalized numeric rolls only."""
+    """Keep the same normalized game facts as a clipboard copy, without listing identifiers."""
     data = row.details
     if not data or not row.base:
         return previous
-    lines = [market_text(s, True) for s in data.mods]
-    rolls = _offer_rolls({"explicitMods": lines, "extended": data.stats})
-    rolls.update(offer_measures({"explicitMods": lines, "extended": data.stats}))
+    identity = item_identity(row.base, data.rarity, data.corrupted, row.name)
+    if not previous or not all(previous.get(k) == v for k, v in identity.items()):
+        previous = {}
+    separated = any(getattr(data, field, None) is not None
+                    for field in ("implicit_mods", "rune_mods", "granted_skills"))
+
+    def lines(field):
+        return [market_text(s, True) for s in getattr(data, field, None) or []]
+
+    groups = overlay_groups({}, dict(explicits=lines("mods"), implicits=lines("implicit_mods"),
+                                     rune_mods=lines("rune_mods"), granted_skills=lines("granted_skills")))
+    if not separated and previous.get("groups"):
+        # A pre-upgrade extension flattens runes into explicit mods and omits most implicits.
+        groups = previous["groups"]
+    totals = offer_measures(dict(explicitMods=groups["explicit"], implicitMods=groups["implicit"],
+                                 runeMods=groups["rune"], extended=data.stats))
     if data.sockets:
-        rolls["sockets"] = data.sockets
-    if "Immune to Curses" in lines:
-        rolls["Immune to Curses (implicit)"] = 1
-    if any(line.lower() in ("you can apply an additional curse", "you can apply 1 additional curses") for line in lines):
-        rolls["You can apply 1 additional Curses (implicit)"] = 1
-    profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
-                   unique=_name(row.name) if data.rarity == "unique" else "")
-    if previous and all(previous.get(k) == v for k, v in profile.items()):
+        totals["sockets"] = data.sockets
+    profile = normalized_profile(identity, groups, totals, data.level, data.rune_lines)
+    rolls = profile["rolls"]
+    if not separated and not previous.get("groups"):
+        # No evidence of which legacy lines came from sockets. Do not mark the record enriched.
+        profile.pop("groups")
+    if previous and not separated:
         # Old bilingual snapshots can contain both translations of the same roll.
         # Keep a localized key only if we cannot reproduce its translated value.
         prior = dict(previous["rolls"])
         for key,v in previous["rolls"].items():
             if not key.isascii() and rolls.get(market_text(key,True).lower())==v:
                 prior.pop(key)
-        rolls = {**prior, **rolls}
-    if not rolls and not profile["unique"] and data.rarity != "normal":
+        profile["rolls"] = rolls = {**prior, **rolls}
+    if not rolls and not profile["unique"] and data.rarity != "normal" and not (separated and any(groups.values())):
         return None
-    return {**(previous if previous and all(previous.get(k)==v for k,v in profile.items()) else {}),
-            **profile, "rolls": rolls, **({"level":data.level} if data.level else {}),
-            **({"runes":data.rune_lines} if data.rune_lines is not None else {})}
+    return {**previous, **profile}
 
 
 def examples(data, now):
@@ -145,19 +136,19 @@ def calibrate(market, signals, records, basis):
     base = spec.get("base_type") or ((item or {}).get("base_name") or (item or {}).get("name") if rarity == "magic" else parsed.get("base_type"))
     if not base or not market.get("league") or not market.get("targets") or market.get("reference_count"):
         return market, signals, [], 0
-    identity = dict(base=base.strip().casefold(), rarity=rarity, corrupted=bool(spec.get("corrupted")),
-                    unique=(spec.get("item_name") or "").strip().casefold())
+    identity = item_identity(base, rarity, spec.get("corrupted"), spec.get("item_name"))
+    profile = overlay_profile(item, parsed)
     wanted = {k: v for k, v in signals["profile"].items() if not k.startswith("min_")}
     if spec.get("min_total_augment_sockets"):
         wanted["sockets"] = spec["min_total_augment_sockets"]
-    for key in _DEFENCES.values():
-        if spec.get("min_" + key.removesuffix("_rating")):
-            wanted[key] = parsed["defences"][key]
+    for key in DEFENCES:
+        if spec.get(MINIMUM[key]) and key in profile["rolls"]:
+            wanted[key] = profile["rolls"][key]
     amounts, outcomes, receipts, matched = [], [], [], []
     unit = signals["unit"]
     rate = 1 if unit == "exalted" else rates.get(unit)
     center = signals["tiers"]["market"]["price"]
-    own = {**identity, "rolls": wanted, "level":parsed.get("item_level"), "runes":len(parsed.get("rune_mods") or [])}
+    own = {**profile, **identity, "rolls": {**profile["rolls"], **wanted}}
     now = time.time()
     for row in records:
         if row["league"] != market["league"]:

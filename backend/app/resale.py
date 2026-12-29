@@ -5,7 +5,8 @@ import math
 import time
 
 from app import market_journal, market_sources, receipt_model as rm, sale_ensemble as se
-from app.merchant_learning import market_text, _offer_rolls
+from app.item_profile import market_text
+from app.tools.trade_price import _offer_rolls
 from app.market_sources import DAY
 
 
@@ -25,7 +26,7 @@ def matches(row, item):
     # A previous craft idea is useful only for the same starting modifiers.
     mods = sorted(market_text(s,True).casefold() for s in item.get("mods",[]))
     return (mods or p["rarity"]=="normal") and mods==sorted(
-        market_text(s,True).casefold() for s in row.get("mods",[]))
+        market_text(s,True).casefold() for s in (p.get("groups") or {}).get("explicit",row.get("mods",[])))
 
 
 def crafted(attempts, receipts):

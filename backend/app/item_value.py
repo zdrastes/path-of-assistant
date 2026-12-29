@@ -221,7 +221,6 @@ def _loosened(line: str) -> str:
 
 
 _DEFENCES = {"armour": "min_armour", "evasion_rating": "min_evasion", "energy_shield": "min_energy_shield"}
-_LOCAL_DEFENCE = re.compile(r"^\+?\d+%? (?:to|increased) (?:armour|evasion rating|(?:maximum )?energy shield)$", re.I)
 _ROLL_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -239,9 +238,11 @@ def _distinct_stats(lines: list[str]) -> list[str]:
 
 def _ordinary_gear_filters(kind: str, parsed: dict, mods: list[dict]) -> dict:
     """If there are too few top rolls, compare actual useful properties regardless of tier."""
+    from app.item_profile import local_defence
+
     defence = {}
+    values = parsed.get("defences") or {}
     if kind in ("gear", "boots"):
-        values = parsed.get("defences") or {}
         stat = max(_DEFENCES, key=lambda key: values.get(key) or 0)
         minimum = math.floor((values.get(stat) or 0) * _PRICE_SHARE)
         if minimum > 0:
@@ -251,7 +252,7 @@ def _ordinary_gear_filters(kind: str, parsed: dict, mods: list[dict]) -> dict:
         if not mod["tier"]:
             continue
         for line in mod["lines"]:
-            if not _ROLL_NUMBER.search(line) or (defence and _LOCAL_DEFENCE.fullmatch(line)):
+            if not _ROLL_NUMBER.search(line) or local_defence(line, values):
                 continue
             use, _ = _line_use(line, kind)
             weight = use.get("spell", 0) if kind == "caster" else max(use.values(), default=0)

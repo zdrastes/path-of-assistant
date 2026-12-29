@@ -4,6 +4,8 @@ import re
 from functools import lru_cache
 from typing import Any
 
+from app.item_text_table import split_trailing_tags
+
 SECTION_SEP = "--------"
 
 RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)")
@@ -56,6 +58,40 @@ def add_mod_resistances(mod: str, totals: dict[str, int]) -> None:
         if m:
             for elem in ("fire", "cold", "lightning") if key == "all_elemental" else (key,):
                 totals[elem] += int(m.group(m.lastindex))
+
+
+GRANT = re.compile(r"^Grants Skill(?: if in off hand)?:\s*", re.I)
+
+
+def mod_groups(lines: list[str]) -> dict[str, list[str]]:
+    """Keep actual rolls (including duplicate runes) separate from built-in actions."""
+    groups = {"explicit": [], "implicit": [], "rune": [], "skill": []}
+    for line in lines:
+        body, tags = split_trailing_tags(re.sub(r"\s*\(r[uü]n\)$", " (rune)", line, flags=re.I))
+        if GRANT.match(body):
+            source = "skill"
+        elif "(rune)" in tags.lower():
+            source = "rune"
+        elif "(implicit)" in tags.lower():
+            source = "implicit"
+        elif body.startswith(("Place into an allocated Jewel Socket", "Right click to remove from the Socket.")):
+            continue
+        else:
+            source = "explicit"
+        groups[source].append(body.strip())
+    return groups
+
+
+def resistance_totals(lines: list[str]) -> dict[str, int]:
+    totals = dict.fromkeys(("fire", "cold", "lightning", "chaos"), 0)
+    for line in lines:
+        if not line.startswith(UNCOUNTED_MOD_PREFIXES):
+            add_mod_resistances(line, totals)
+    found = {key: value for key, value in totals.items() if value}
+    if found:
+        found["total_elemental_res"] = totals["fire"] + totals["cold"] + totals["lightning"]
+    return found
+
 
 ITEM_CLASS_PREFIXES = (
     "Item Class:",
@@ -158,6 +194,22 @@ HIGHLIGHT_PATTERNS = {
     "spirit": re.compile(r"\+(\d+) to Spirit", re.IGNORECASE),
     "movement_speed": re.compile(r"(\d+)% increased Movement Speed", re.IGNORECASE),
 }
+
+
+def mod_highlights(mods: list[str], defences: dict) -> dict[str, int]:
+    """A local roll contributing to a displayed total is not an additional bonus."""
+    # Keep the raw Ward highlight for item details. Comparison accounts for the total.
+    displayed = {"max_es": "energy_shield", "spirit": "spirit"}
+    highlights = {}
+    for mod in mods:
+        if mod.startswith(UNCOUNTED_MOD_PREFIXES):
+            continue
+        for key, pattern in HIGHLIGHT_PATTERNS.items():
+            if displayed.get(key) in defences:
+                continue
+            if match := pattern.search(mod):
+                highlights[key] = highlights.get(key, 0) + int(match[1])
+    return highlights
 
 
 def _avg_ranges(text: str) -> float:
@@ -432,9 +484,8 @@ def parse_single_item(raw_text: str) -> dict[str, Any]:
             else:
                 section_mods.append(line)
 
-        if not is_meta_section and section_mods:
-            # Skip pure flavor text sections on Unique items (usually quoted or no numbers & after mods)
-            result["mods"].extend(section_mods)
+        # A granted skill can share a section with weapon or shield properties.
+        result["mods"].extend(line for line in section_mods if not is_meta_section or GRANT.match(line))
 
     # Exact deterministic weapon DPS calculations (including per-element breakdown)
     ele_avg = fire_avg + cold_avg + lightning_avg + untyped_ele_avg
@@ -460,41 +511,15 @@ def parse_single_item(raw_text: str) -> dict[str, Any]:
         result["dps"] = dps_block
 
     # Aggregate resistances & key highlights from mods, and separate rune mods for UI display
-    res_totals = {"fire": 0, "cold": 0, "lightning": 0, "chaos": 0}
-    highlights: dict[str, int] = {}
-    rune_mods: list[str] = []
-
-    for mod in result["mods"]:
-        if mod.lower().endswith(" (implicit)"):
-            result.setdefault("implicits", []).append(mod[:-11].strip())
-        if re.search(r"\((?:rune|r[uü]n)\)\s*$", mod, re.IGNORECASE):
-            cleaned_rune = re.sub(r"\s*\((?:rune|r[uü]n)\)\s*$", "", mod, flags=re.IGNORECASE).strip()
-            if cleaned_rune:
-                rune_mods.append(cleaned_rune)
-        if mod.startswith(UNCOUNTED_MOD_PREFIXES):
-            # 'Bonded: +40 to maximum Life (rune)': a rune's Bonded stat only works with the passive
-            # that grants Bonded modifiers, so it is listed but not counted. PoB2 knows the character.
-            continue
-        add_mod_resistances(mod, res_totals)
-
-        for stat_key, pattern in HIGHLIGHT_PATTERNS.items():
-            m = pattern.search(mod)
-            if m:
-                highlights[stat_key] = highlights.get(stat_key, 0) + int(m.group(1))
-
-    non_zero_res = {k: v for k, v in res_totals.items() if v}
-    if non_zero_res:
-        non_zero_res["total_elemental_res"] = (
-            res_totals["fire"] + res_totals["cold"] + res_totals["lightning"]
-        )
-        result["resistances"] = non_zero_res
-
-    if highlights:
-        result["highlights"] = highlights
-    if rune_mods:
-        result["rune_mods"] = rune_mods
+    groups = mod_groups(result["mods"])
+    for source, field in (("explicit", "explicits"), ("implicit", "implicits"),
+                          ("rune", "rune_mods"), ("skill", "granted_skills")):
+        if groups[source]:
+            result[field] = groups[source]
+    result["resistances"] = resistance_totals(result["mods"])
+    result["highlights"] = mod_highlights(result["mods"], result["defences"])
     if result.get("sockets"):
-        result["empty_sockets"] = max(0, int(result["sockets"]) - len(rune_mods))
+        result["empty_sockets"] = max(0, int(result["sockets"]) - len(groups["rune"]))
 
     # Clean empty dicts so tool output stays compact for Claude
     for key in ("properties", "dps", "defences", "resistances", "highlights"):

@@ -365,7 +365,8 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         raw = spec.item.strip()
         facts = await asyncio.to_thread(inspect_item, raw)
         missing = []
-        if not facts and looks_like_item_copy(raw) and not is_english_item(raw):
+        translating = not facts and looks_like_item_copy(raw) and not is_english_item(raw)
+        if translating:
             source = _charm_copy(raw)
             offline = translate_item_offline(source)
             missing = offline.get("unknown", [])
@@ -376,10 +377,11 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                     facts = await asyncio.to_thread(inspect_item, result["text"])
         if not facts:
             if missing:
-                yield token(("Не распознано · " if ru else "Unrecognized · ") + " / ".join(missing[:3])
-                            + ("\n\nСкопируйте подробное описание." if ru else "\n\nCopy the advanced description."))
+                message = (("Не распознано · " if ru else "Unrecognized · ") + " / ".join(missing[:3])
+                           + ("\n\nСкопируйте подробное описание." if ru else "\n\nCopy the advanced description."))
             else:
-                yield token("Не удалось прочитать предмет. Скопируйте его целиком." if ru else "Copy the complete item.")
+                message = "Не удалось прочитать предмет. Скопируйте его целиком." if ru else "Copy the complete item."
+            yield {**token(message), **({"craft_status": "translation_failed"} if translating else {})}
             yield {"type": "done", "usage": {}}
             return
         item, parsed, value, space = facts
@@ -431,6 +433,8 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
 
         async def enrich(card, sale, odds=None):
             craft_cache.annotate(card, sale)
+            if craft_cache.limited(sale.get("market") or {}):
+                card["market_limit"] = True
             if sale.get("equipment"):
                 card["equipment"] = sale["equipment"]
             card["trend"] = sale.get("_trend")
@@ -525,7 +529,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             goals = base_goals(pool, odds)
             preview = preview_odds(goals, odds, ru)
             if preview:
-                yield token(preview)
+                yield {**token(preview), "craft_status": "suggestion"}
             card = {}
             sale = await market_task
 

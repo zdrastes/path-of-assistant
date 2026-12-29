@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -359,6 +360,8 @@ if IS_WINDOWS:
 
     _kernel32.CloseHandle.argtypes = [wt.HANDLE]
     _kernel32.CloseHandle.restype = wt.BOOL
+    _kernel32.GetTickCount.argtypes = []
+    _kernel32.GetTickCount.restype = wt.DWORD
 
     _user32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
     _user32.SystemParametersInfoW.restype = wt.BOOL
@@ -738,7 +741,12 @@ class OverlayController:
         self._last_clip_at = 0.0
         # Items waiting for the compare request, sent by their own thread so a slow backend never
         # stalls the clipboard / focus / topmost poll loop.
-        self._clip_compare_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._clip_compare_queue: queue.Queue[tuple[str, str] | tuple[str, str, dict]] = queue.Queue()
+        self._timing_events: queue.Queue[dict] = queue.Queue(maxsize=64)
+        self._timing_lock = threading.RLock()
+        self._timing_seen: set[str] = set()
+        self._timing_active: dict | None = None
+        self._copy_timing: dict | None = None
         self._filter_events: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._reload_pending: tuple[int, float] | None = None
         self._compare_down = False
@@ -885,6 +893,9 @@ class OverlayController:
                         logger.debug("Overlay reload failed")
                 self._stop_event.wait(.15)
             logger.warning("Overlay did not accept %s", command)
+            timing = payload.get("timing") or ((payload.get("comparison") or {}).get("sale") or {}).get("timing")
+            if timing:
+                self._timing_event(timing, "no_result")
 
         threading.Thread(target=deliver, daemon=True).start()
 
@@ -976,6 +987,7 @@ class OverlayController:
         with self._geom_lock:
             if mode == "mini":
                 self._dismissals += 1
+                self._end_timing("cancelled")
             return self._switch_mode(mode, activate=activate)
 
     def _hide_window(self) -> None:
@@ -1196,6 +1208,7 @@ class OverlayController:
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
             threading.Thread(target=self._clipboard_and_focus_loop, daemon=True).start()
             threading.Thread(target=self._clipboard_compare_loop, daemon=True).start()
+            threading.Thread(target=self._timing_loop, daemon=True).start()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -1318,11 +1331,15 @@ class OverlayController:
                 self._poll_filter_hotkey(time.monotonic())
                 if _user32.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
                     hk_id = int(msg.wParam)
+                    pressed_at = time.monotonic()
+                    # MSG.time includes time spent in the Win32 queue. Both counters wrap at 32 bits.
+                    if getattr(msg, "time", 0):
+                        pressed_at -= ((_kernel32.GetTickCount() - msg.time) & 0xFFFFFFFF) / 1000
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
                     if hk_id == HOTKEY_APPRAISE and sale_pid and not self._hotkey_paused:
-                        self._sale_requests.put((sale_pid, time.monotonic(), "appraise"))
+                        self._sale_requests.put((sale_pid, pressed_at, "appraise"))
                     elif hk_id == HOTKEY_PROFIT and craft_pid and not self._hotkey_paused:
-                        self._sale_requests.put((craft_pid, time.monotonic(), "profit"))
+                        self._sale_requests.put((craft_pid, pressed_at, "profit"))
                     elif hk_id == HOTKEY_FILTER and filter_pid and not self._hotkey_paused:
                         if self._reload_pending is None and _filter_foreground() == filter_pid:
                             self._reload_pending = (filter_pid, time.monotonic())
@@ -1349,26 +1366,66 @@ class OverlayController:
                 _user32.UnregisterHotKey(None, HOTKEY_FILTER)
             _release()
 
+    def _timing_loop(self) -> None:
+        """A stalled local metrics write must never delay the next item copy."""
+        while not self._stop_event.is_set():
+            try:
+                event = self._timing_events.get(timeout=.5)
+            except queue.Empty:
+                continue
+            _http_post_json(f"{self.base_url}/api/overlay/timings", event, timeout=1)
+
+    def _timing_event(self, timing: dict, stage: str) -> None:
+        elapsed = time.time_ns() // 1_000_000 - timing["started_ms"]
+        if 0 <= elapsed <= 300_000:
+            try:
+                self._timing_events.put_nowait({**timing, "stage": stage, "ms": elapsed})
+            except queue.Full:
+                pass
+
+    def _end_timing(self, stage: str) -> None:
+        with self._timing_lock:
+            if self._timing_active:
+                self._timing_event(self._timing_active, stage)
+                self._timing_active = None
+
+    def _start_timing(self, source: str, pressed_at: float) -> dict:
+        # Timestamp back to WM_HOTKEY, including the hand-off to the clipboard thread.
+        started = time.time_ns() // 1_000_000 - round((time.monotonic() - pressed_at) * 1000)
+        timing = {"started_ms": started, "id": uuid.uuid4().hex,
+                  "key": "alt_q" if source == "profit" else "alt_e",
+                  "cache": "warm" if source in self._timing_seen else "cold"}
+        self._timing_seen.add(source)
+        with self._timing_lock:
+            self._end_timing("cancelled")
+            self._timing_active = timing
+            self._timing_event(timing, "start")
+        return timing
+
     def _clipboard_compare_loop(self) -> None:
         """Send queued Ctrl+C items to the backend, newest only, off the poll thread."""
         while not self._stop_event.is_set():
             try:
-                text, source = self._clip_compare_queue.get(timeout=0.5)
+                request = self._clip_compare_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
                 while True:  # several copies while a request was running: only the last one matters
-                    text, source = self._clip_compare_queue.get_nowait()
+                    request = self._clip_compare_queue.get_nowait()
             except queue.Empty:
                 pass
+            text, source, *metadata = request
+            timing = metadata[0] if metadata else None
             try:
                 dismissals, delivery = self._dismissals, self._delivery
                 resp = _http_post_json(
                     f"{self.base_url}/api/overlay/compare-item",
-                    {"raw_text": text, "source": source},
+                    {"raw_text": text, "source": source, **({"timing": timing} if timing else {})},
                     timeout=15.0,
                 )
                 with self._geom_lock:
+                    if timing and not resp:
+                        self._timing_event(timing, "no_result")
                     if not resp or dismissals != self._dismissals or delivery != self._delivery:
                         continue
                     if self._mode == "mini":
@@ -1379,19 +1436,27 @@ class OverlayController:
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
 
-    def _request_appraisal(self, pid: int, now: float, source: str = "appraise") -> None:
+    def _request_appraisal(self, pid: int, now: float, source: str = "appraise", timing: dict | None = None) -> None:
         """Run on the clipboard thread so the baseline and the copy cannot race the watcher."""
         if self._hotkey_paused or not pid or _verified_game_pid() != pid:
+            if timing:
+                self._timing_event(timing, "cancelled")
             return
         self._last_clip_seq = _get_clipboard_seq()
         self._sale_copy_until = 0.0
         if _send_item_copy(pid):
+            self._copy_timing = timing
             self._copy_source = source
             self._sale_copy_pid = pid
             self._sale_copy_until = now + .35
+        elif timing:
+            self._timing_event(timing, "no_result")
 
     def _poll_item_copy(self, seq: int, chord: bool, now: float, *, compare=False, cancel=False) -> None:
         """Observe Ctrl+Alt+C without swallowing it: PoE itself must still make the copy."""
+        if self._copy_timing and now >= self._sale_copy_until:
+            self._timing_event(self._copy_timing, "no_result")
+            self._copy_timing = None
         if cancel:
             self._compare_until = 0.0
         copying = compare and not self._compare_down and not self._hotkey_paused and not cancel
@@ -1409,6 +1474,7 @@ class OverlayController:
         if copying and self._auto_compare_clipboard and now >= self._sale_copy_until:
             self._compare_until, self._compare_pid = now + .35, pid
         if pressed and not (now < self._sale_copy_until and self._sale_copy_pid == pid):
+            self._copy_timing = None
             self._copy_source = "appraise"
             self._sale_copy_pid = pid
             self._sale_copy_until = now + 0.35
@@ -1427,14 +1493,19 @@ class OverlayController:
         if not sale and not _is_new_clip(text, now, self._last_clip_text, self._last_clip_at):
             return
         self._last_clip_text, self._last_clip_at = text, now
+        timing = self._copy_timing if sale else None
+        self._copy_timing = None
+        if not timing:
+            self._end_timing("cancelled")
         if sale:
             text = "\n".join(strip_advanced_copy(line) for line in text.splitlines()
                              if not ADVANCED_HEADER_RE.match(line))
         if sale and self._copy_source == "profit":
             self.set_mode("drawer", activate=False)
-            self._deliver_item("craft_for_sale", {"item": text})
+            self._deliver_item("craft_for_sale", {"item": text, **({"timing": timing} if timing else {})})
             return
-        self._clip_compare_queue.put((text, "appraise" if sale else "clipboard"))
+        self._clip_compare_queue.put((text, "appraise", timing) if timing else
+                                     (text, "appraise" if sale else "clipboard"))
 
     def _clipboard_and_focus_loop(self) -> None:
         """Sample the copy chord promptly, keeping window and focus maintenance on the slower timer."""
@@ -1445,8 +1516,11 @@ class OverlayController:
                 now = time.monotonic()
                 if not self._sale_requests.empty():
                     pid, pressed_at, source = self._sale_requests.get_nowait()
+                    timing = self._start_timing(source, pressed_at)
                     if now - pressed_at < .2:
-                        self._request_appraisal(pid, now, source)
+                        self._request_appraisal(pid, now, source, timing)
+                    else:
+                        self._timing_event(timing, "cancelled")
                 # PoE also writes an item for Ctrl+E. A clipboard change alone is not a request.
                 ctrl = bool(_user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
                 c = ctrl and bool(_user32.GetAsyncKeyState(VK_C) & 0x8000)

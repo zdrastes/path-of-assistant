@@ -7,6 +7,14 @@ from app import merchant
 
 BASE = "/api/overlay/merchant"
 NOW = int(time.time()) - 10
+
+
+@pytest.fixture(autouse=True)
+def refresh_receipt_time(monkeypatch):
+    # A full suite may run longer than the 60-second allowance for clock skew.
+    monkeypatch.setitem(globals(), "NOW", int(time.time()) - 10)
+
+
 ACCOUNT = "a" * 64
 ITEM = dict(id="item_one", name="Test Blade", base="Sword", amount=3, currency="exalted")
 BATCH = dict(account=ACCOUNT, league="Standard", listings=[], sales=[])
@@ -49,6 +57,63 @@ def test_complete_listings_independent_of_partial_receipts(pair, monkeypatch):
     assert c.post(BASE+"/sync", headers=h, json=dict(body, listings=rows)).status_code == 422
     view = c.get("/api/loot").json()
     assert len(view["items"]) == view["total"] == 51 and not view["partial"]
+
+
+def test_independent_feed_success_and_partial_status_survive_restart(pair, monkeypatch):
+    c, h = pair
+    initial = dict(BATCH, listings_checked=True, listings=[dict(ITEM, indexed=NOW)],
+                   listings_partial=True, history=False, partial=True)
+    assert c.post(BASE+"/sync", headers=h, json=initial).is_success
+    data = merchant.store.load()
+    data["stash"]["at"] = NOW-7200
+    merchant.store.write(data)
+    monkeypatch.setattr(merchant, "store", merchant.MerchantStore(merchant.store.path))
+    assert c.get(BASE).json()["synced"] is None
+    assert c.post(BASE+"/sync", headers=h, json=dict(BATCH, history_partial=False)).is_success
+    state = c.get(BASE).json()
+    assert state["synced"] >= NOW and state["listings_at"] == NOW-7200
+    assert state["listings_partial"] and not state["history_partial"]
+    assert len(merchant.store.load()["stash"]["periods"]) == 1
+    assert c.post(BASE+"/sync", headers=h, json=dict(BATCH, history=False, listings_checked=True)).is_success
+    assert c.get(BASE).json()["partial"] is False
+    assert merchant.store.load()["stash"]["periods"] == []
+
+
+def test_duplicate_listings_and_stale_replays_do_not_resurrect_a_sale(pair):
+    c, h = pair
+    offer = dict(ITEM, indexed=NOW-7200)
+    sale = dict(ITEM, sold=NOW)
+    def submit(**extra):
+        response = c.post(BASE+"/sync", headers=h, json={**BATCH, **extra})
+        assert response.is_success
+        return response.json()["added"]
+    assert submit(listings=[offer, offer]) == 0
+    assert len(merchant.store.load()["stash"]["periods"]) == 1
+    assert submit(listings=[offer], sales=[sale, sale]) == 1
+    assert submit(listings=[offer], sales=[sale]) == 0
+    assert not merchant.store.load()["offers"]
+    assert not merchant.store.load()["stash"]["periods"]
+    assert submit(listings=[dict(offer, indexed=NOW+1)]) == 0
+    assert len(merchant.store.load()["offers"]) == 1
+    assert c.get(BASE).json()["sales"][0]["elapsed"] == 7200
+
+
+def test_extended_details_upgrade_existing_receipt_without_changing_time(pair):
+    c, h = pair
+    details = dict(rarity="rare", corrupted=False, mods=["+50 to maximum Life"], stats={})
+    row = dict(ITEM, sold=NOW, details=details)
+    def submit():
+        return c.post(BASE+"/sync", headers=h, json=dict(BATCH, sales=[row]))
+    assert submit().json()["added"] == 1
+    details.update(implicit_mods=["+20 to Strength"], rune_mods=["+5 to Dexterity"],
+                   granted_skills=["Charge"], stats=dict(aps=1.5, block=30, spirit=25, ward=20))
+    assert submit().json()["added"] == 0
+    result = c.get(BASE).json()["sales"][0]
+    assert result["elapsed"] is None and result["mods"] == [
+        "+50 to maximum Life", "+20 to Strength", "+5 to Dexterity", "Charge"]
+    assert result["rune_mods"] == details["rune_mods"]
+    details["implicit_mods"] *= 21
+    assert submit().status_code == 422
 
 
 def test_link_access_and_revoke(pair):

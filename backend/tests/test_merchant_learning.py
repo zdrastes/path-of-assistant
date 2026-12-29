@@ -13,6 +13,14 @@ from app.sale_demand import evidence
 from app.sale_market import estimate
 
 NOW = int(time.time()) - 10
+
+
+@pytest.fixture(autouse=True)
+def refresh_receipt_time(monkeypatch):
+    # A full suite may run longer than the 60-second allowance for clock skew.
+    monkeypatch.setitem(globals(), "NOW", int(time.time()) - 10)
+
+
 MODS = ["+100 to maximum Life", "+30% to Fire Resistance"]
 DETAILS = dict(rarity="rare", corrupted=False, mods=MODS, stats={})
 ITEM = dict(name="Test Item", base="Iron Ring", amount=10, currency="exalted", details=DETAILS)
