@@ -6,10 +6,16 @@ const modernPages = [poe2 + "/trade/*", poe2 + "/ru/trade/*"];
 const minute = 60000;
 // Align the next alarm with the reserved slot. A fixed five-minute tick can fall
 // just before the deadline and turn every five-minute check into ten minutes.
+function listingRetryAt(saved) {
+  // At most one extra check per temporary tab cycle. Never shorten a site pause.
+  if (saved.listingError !== "limit" || !saved.listingAt || saved.retriedPageAt === saved.pageAt) return Infinity;
+  return Math.max(saved.listingAt, saved.blocked || 0);
+}
 async function schedule() {
-  const {next,autoPage,retryFeed,pageAt,blocked} = await storage.get(["next","autoPage","retryFeed","pageAt","blocked"]);
+  const saved = await storage.get(["next","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt"]);
+  const {next,autoPage,retryFeed,pageAt,blocked} = saved;
   const now = Date.now();
-  const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed) : next;
+  const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed, listingRetryAt(saved)) : next;
   const when = Math.max(blocked || 0, due || 0);
   await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
 }
@@ -77,7 +83,7 @@ async function pair(key) {
 }
 
 const syncFields = ["checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
-  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt"];
+  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt"];
 
 // A successful read of one feed must never advance the other feed's clock.
 async function deliver(link, signal, res, source, extra = {}) {
@@ -96,7 +102,7 @@ async function deliver(link, signal, res, source, extra = {}) {
   return {status};
 }
 
-async function visibleHistory(link, signal, temporary = null, includeListings = true, waitForRows = false) {
+async function visibleHistory(link, signal, temporary = null, includeListings = true, waitForRows = false, listingsOnly = false) {
   const tabs = temporary ? [temporary] : await chrome.tabs.query({url:modernPages});
   let error = "tab";
   for (const tab of tabs) {
@@ -104,24 +110,26 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
     const {account,league} = link;
     signal.throwIfAborted();
     const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
-      includeListings, waitForRows}).catch(() => null);
+      includeListings, waitForRows, listingsOnly}).catch(() => null);
     if (info?.error) { error = info.error; continue; }
     if (!info || info.account !== account || info.league !== league) continue;
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
     if (info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
-    const history = !!info.sales?.length;
+    const history = !listingsOnly && !!info.sales?.length;
     const listings = includeListings ? info.listings || [] : [];
     const listings_checked = !!(includeListings && info.listings_checked);
     if (includeListings) await storage.set({next:Date.now()+5*minute,listingAt:Date.now()+5*minute});
     if (!history && !listings_checked && !listings.length) {
       const status = info.wait ? "limit" : info.listingError || "receipts";
-      await storage.set({status, historyError:"receipts", listingError:info.listingError || null});
+      await storage.set({status, ...(!listingsOnly ? {historyError:"receipts"} : {}), listingError:info.listingError || null});
       return {status};
     }
     return deliver(link,signal,{
-      batch:{account,league,history,partial:true,listings,listings_checked,sales:info.sales || []},
-      historyError:history ? null : "receipts", listingError:info.listingError, listingTotal:info.listingTotal, wait:info.wait
-    },"page",{...(temporary ? {lastTab:Date.now()} : {}),link:{...link,path:historyUrl}});
+      batch:{account,league,history,partial:!listingsOnly || !!info.listingsPartial,listings,listings_checked,
+        sales:history ? info.sales : []},
+      historyError:history || listingsOnly ? null : "receipts", listingError:info.listingError,
+      listingTotal:info.listingTotal, wait:info.wait
+    },listingsOnly ? "background" : "page",{...(temporary ? {lastTab:Date.now()} : {}),link:{...link,path:historyUrl}});
   }
   return {status:error};
 }
@@ -164,11 +172,12 @@ async function run(key, action = "") {
   active = new AbortController();
   const {signal} = active;
   try {
-    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt"]);
+    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt"]);
     if (!saved.link && !key) return;
     const scheduled = !key && !action;
     const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
-    if (scheduled && (saved.blocked > Date.now() || (fallback ? saved.pageAt : saved.next) > Date.now())) return;
+    const retryListings = fallback && saved.pageAt > Date.now() && listingRetryAt(saved) <= Date.now();
+    if (scheduled && (saved.blocked > Date.now() || (!retryListings && (fallback ? saved.pageAt : saved.next) > Date.now()))) return;
     const link = key ? await pair(key) : {...saved.link};
     // The local server must accept the key before any website request.
     if (!(await send(link, signal)).ready) throw new Error("offline");
@@ -181,6 +190,11 @@ async function run(key, action = "") {
     }
     const now = Date.now();
     const listingsDue = !(saved.blocked > now || saved.listingAt > now);
+    if (retryListings) {
+      // Only reuse an already open, verified history page. No new tab and no stale receipts.
+      await storage.set({retriedPageAt:saved.pageAt});
+      return await visibleHistory(link,signal,null,true,false,true);
+    }
     if (action === "page") return await visibleHistory(link,signal,null,listingsDue);
     if (action === "enable" || fallback) {
       if (action === "enable") {

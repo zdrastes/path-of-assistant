@@ -53,7 +53,7 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
     else accountTag(seller).then(async account => {
       if (account !== msg.account || seller !== profile(document)) return reply({error:"account"});
       if (league !== msg.league || league !== currentLeague()) return reply({error:"league"});
-      const sales = await Promise.all(pageSales(document).map(async row => {
+      const sales = msg.listingsOnly ? [] : await Promise.all(pageSales(document).map(async row => {
         const id = "page_" + await accountTag(JSON.stringify(row));
         const {index, ...sale} = row;
         return {...sale,id,visible:true};
@@ -68,6 +68,7 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
           result.wait = wait;
           result.listingError = listingError;
           result.listingTotal = listingTotal;
+          result.listingsPartial = batch.partial;
           if (batch.listings_checked || batch.listings.length) {
             result.listings = batch.listings;
             result.listings_checked = !!batch.listings_checked;

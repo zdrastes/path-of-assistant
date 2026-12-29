@@ -107,6 +107,51 @@ test("Alarms follow the next available slot across restart, fallback, and rate l
   assert.equal(alarm.when,data.next);
 });
 
+test("After a pause retry listings once on an existing tab, without advancing receipts or opening a tab",async()=>{
+  for (const mode of ["success","absent","pausedAgain"]) {
+    const {ctx,data,chrome,calls}=worker();
+    const now=Date.now();
+    Object.assign(data,{autoPage:true,pageAt:now+900000,retryFeed:now+1800000,lastHistory:now-300000,
+      listingError:"limit",listingAt:now+20000,blocked:now+60000,lastListings:now-1200000});
+    let alarm,queries=0;
+    chrome.alarms.create=(name,opts)=>{alarm=opts;};
+    chrome.tabs={
+      query:async()=>{queries++;return mode==="absent"?[]:[{id:1,url:"https://pathofexile2.com/trade/history"}];},
+      sendMessage:async(id,msg)=>{
+        assert(msg.listingsOnly && msg.includeListings && !msg.key);
+        const info={account:msg.account,league:msg.league,sales:[{visible:true}]};
+        return mode==="pausedAgain"?{...info,listingError:"limit",wait:90}:
+          {...info,listings_checked:true,listings:[{name:"A"}],listingTotal:1};
+      }
+    };
+    await ctx.startSchedule();
+    assert.equal(alarm.when,data.blocked);
+    assert.equal(calls.length,0);
+    data.blocked=0;
+    await ctx.run();
+    assert.equal(alarm.when,data.listingAt);
+    assert.equal(queries,0);
+    data.listingAt=now-1;
+    await ctx.run();
+    assert.equal(queries,1);
+    assert.equal(data.lastHistory,now-300000);
+    assert.equal(alarm.when,data.pageAt);
+    if(mode==="success"){
+      assert.equal(calls.at(-1).history,false);
+      assert.equal(calls.at(-1).sales.length,0);
+      assert.equal(calls.at(-1).listings.length,1);
+      assert(data.lastListings>=now && !data.listingError);
+    }else{
+      assert.deepEqual(calls,[null]);
+      assert.equal(data.lastListings,now-1200000);
+    }
+    data.blocked=0;
+    data.listingAt=now-1;
+    await ctx.run();
+    assert.equal(queries,1);
+  }
+});
+
 test("Only a successful migration persists the new site and keeps the original pairing",async()=>{
   const {ctx,data,chrome}=worker();
   const key=data.link.key;

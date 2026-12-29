@@ -26,14 +26,16 @@ async function render(status) {
   $("auto").dataset.action = data.autoPage ? "disable" : "enable";
   const usingTab = data.autoPage && data.retryFeed > Date.now();
   const stamp = time => new Date(time).toLocaleString("ru");
+  const paused = data.blocked > Date.now();
+  const current = status || data.status;
   $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname),
-    statuses[status || data.status],
+    current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
     data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
     data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added : "ещё не загружены")),
     data.historyError && statuses[data.historyError],
     data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
       (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") : "ещё не загружены")),
-    data.listingError && statuses[data.listingError],
+    data.listingError && data.listingError !== "limit" && statuses[data.listingError],
     data.blocked > Date.now() && ("Пауза до " + stamp(data.blocked))].filter(Boolean).join("\n");
 }
 $("pair").onsubmit = async e => {
