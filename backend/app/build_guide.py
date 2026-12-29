@@ -415,6 +415,27 @@ def _check_skills(skills: list[dict[str, Any]], used: list[dict[str, Any]], leve
     return out
 
 
+def candidate_fit(guide, build, slot, candidate):
+    """Compare only the selected slot. Unknown prose is not a failed roll."""
+    if not guide or not slot or not candidate:
+        return None
+    stage = guide["stages"][min(guide.get("stage") or 0, len(guide["stages"])-1)]
+    entries = stage["slots"].get(slot)
+    if not entries:
+        return None
+    entry = _entry_for_level(entries, build_level(build or {}))
+    lines = candidate.get("mods") or []
+    checked = [(w, check_want(w, lines)) for w in entry["wants"]]
+    if entry.get("unique"):
+        checked.append((entry["unique"], "yes" if _same(entry["unique"], candidate.get("name") or "") else "no"))
+    known = [(want, result) for want, result in checked if result != "unknown"]
+    score = sum(1 if r == "yes" else .5 if r == "partly" else 0 for _, r in known)
+    return dict(name=guide["name"], total=len(known), matched=sum(r == "yes" for _, r in known),
+                partial=sum(r == "partly" for _, r in known), ignored=len(checked)-len(known),
+                percent=round(100*score/len(known)) if known else None,
+                missing=[w for w, r in known if r != "yes"][:4])
+
+
 def guide_view(guide: dict[str, Any], build: dict[str, Any] | None, variant: int = 0) -> dict[str, Any]:
     """The chosen stage of a guide, each wanted stat checked against the equipped item."""
     build = build or {}

@@ -327,6 +327,10 @@ def translate_item_offline(item_text: str, language: str | None = None) -> dict[
     if table is None:
         return {"ok": False, "unknown": [], "error": "No game text table knows this item.", "cli_can_help": True}
     translated, unknown = table.translate(source)
+    if "Дарует умение: Ловушка со шрапнелью" in unknown and translated.startswith("Item Class: Traps\n"):
+        grant = "Дарует умение: Ловушка со шрапнелью"
+        translated = translated.replace(grant, "Grants Skill: Shrapnel Trap")
+        unknown = [line for line in unknown if line != grant]
     if (unknown and unknown[0] == "Класс предмета: Щиты" and translated.startswith("Item Class: Щиты\n")
             and any(line.endswith(" Targe") and line in table.base_types.values()
                     for line in translated.split(SECTION_SEP, 1)[0].splitlines()[2:])):

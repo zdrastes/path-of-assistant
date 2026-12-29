@@ -1240,9 +1240,14 @@ async def import_local_pob2_xml(file_path: str | None = None, prefer_skill: str 
             raise ValueError("Selected PoB2 build file could not be found.")
         chosen = match
 
-    xml_text = Path(chosen["path"]).read_text(encoding="utf-8", errors="replace")
+    path = Path(chosen["path"])
+    stamp = path.stat().st_mtime
+    xml_text = path.read_text(encoding="utf-8", errors="replace")
+    if path.stat().st_mtime != stamp:
+        raise ValueError("PoB2 is still writing the file.")
     xml_text, parsed = await asyncio.to_thread(_parse_import, xml_text, f"pob2-local://{chosen['name']}", prefer_skill)
     parsed["local_file"] = chosen["path"]
+    parsed["local_saved_at"] = stamp
     # Snapshot the XML so PoB2 calcs match this import even after the file is re-saved
     parsed["pob_xml_path"] = cache_build_xml(xml_text)
     await _enrich_pob_icons(parsed)
@@ -1252,7 +1257,8 @@ async def import_local_pob2_xml(file_path: str | None = None, prefer_skill: str 
 # Longest a local equip waits for the wiki icon of the new item before going on without it
 LOCAL_CHANGE_ICON_TIMEOUT_S = 4.0
 # Session-build keys that are not derived from the XML and survive a local change
-_CARRIED_BUILD_KEYS = ("url", "title", "author", "local_file", "pob_character", "auto_main_skill")
+_CARRIED_BUILD_KEYS = ("url", "title", "author", "local_file", "pob_character", "auto_main_skill",
+                       "local_saved_at", "synced_at")
 
 
 def reuse_icons(build: dict[str, Any], previous: dict[str, Any] | None) -> list[dict[str, Any]]:

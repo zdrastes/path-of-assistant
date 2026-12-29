@@ -9,6 +9,7 @@ from app.craft_odds import craft_pool, expected_return
 from app.item_ratings import RANGE, _family, match_mods
 from app.item_text_table import load_reverse_table
 from app.tools.trade_price import _rolls
+from app.craft_market import market_routes, retained, live_samples
 
 
 def _grades(unit):
@@ -253,15 +254,13 @@ def _outcomes(item, sale, rates):
 
 
 def _comparables(item, sale, rates):
-    """Reuse searches already made for this exact input. Exclude more heavily crafted offers."""
     league = (sale.get("market") or {}).get("league")
-    keep = _rolls(item.get("explicits") or [], {})
-    if not league or not item.get("base_name") or len(keep) != len(item.get("explicits") or []):
+    if not league or not item.get("base_name"):
         return []
     batches = []
     searches = [(rarity, data, sale.get("_peer_filters", {}).get(rarity))
                 for rarity, data in sale.get("_craft_peers", {}).items()]
-    if sale.get("_focus"):
+    if sale.get("_focus") and not sale.get("_pair_filter"):
         key = sale.get("_focus_key")
         searches.append((*sale["_focus"], [{"text": key}] if key else None))
     for rarity, data, filters in searches:
@@ -272,19 +271,16 @@ def _comparables(item, sale, rates):
             rate = rates.get(offer["currency"])
             if not rate or offer.get("base") != item["base_name"] or offer.get("corrupted"):
                 continue
-            rolls = {k: v for k, v in (offer.get("rolls") or {}).items() if "#" in k}
-            slots = rolls.pop("has # charm slot", None)
-            if item.get("belt_slots") and slots != int(item["belt_slots"].split()[1]):
+            rolls = retained(item, offer)
+            if not rolls:
                 continue
-            if len(rolls) != offer.get("explicit_lines") or not all(
-                    k in rolls and v * .9 <= rolls[k] <= v * 1.1 for k, (_, v) in keep.items()):
-                continue
-            added = rolls.keys() - keep.keys()
+            added = rolls.keys()
             for key in added:
                 # Incidental rolls in a targeted sample do not explain its price.
                 if filters and not any(f["text"] == key and rolls[key] >= f.get("min", 0) for f in filters):
                     continue
-                batch.append((rarity, len(added), key, rolls[key], offer["amount"] * rate))
+                count = offer["explicit_lines"] - len(item.get("explicits") or [])
+                batch.append((rarity, count, key, rolls[key], offer["amount"] * rate))
         if batch:
             batches.append(batch)
     return batches
@@ -320,7 +316,10 @@ def finish(sim, card, item, sale, quotes, odds=None):
         data = sale["_focus"][1]
         card["focus"] = dict(error=data.get("error"), count=len(data.get("observations") or []))
     best = None
-    ranked = {}
+    batches = live_samples(item, sale, rates)
+    ranked = {r["method"]: r for r in market_routes(sim, item, odds, batches, rates, base)
+              if not ("alch" in sim["methods"][r["method"]]["units"] and
+                      any(row.get("unit") == "alch" and "ev" in row for row in card.get("routes", [])))}
     for i, goal in enumerate(sim["goals"]):
         line = _line(goal.pop("mod"))
         if not line or not base or not (samples or peers):
@@ -359,7 +358,8 @@ def finish(sim, card, item, sale, quotes, odds=None):
                 result.update(goal=i, method=index, probability=probability, estimated=not method["complete"])
                 if "wins" in result and result["ev"] > 0 and (not best or result["ev"] > best["ev"]):
                     best = result
-                if index not in ranked or result["ev"] > ranked[index]["ev"]:
+                if index not in ranked or result["ev"] > ranked[index]["ev"] or (
+                        ranked[index]["goal"] == i and ranked[index].get("other") is None):
                     ranked[index] = result
     if best:
         sim["opportunity"] = best
@@ -367,6 +367,8 @@ def finish(sim, card, item, sale, quotes, odds=None):
     standard = max([0] + [r.get("ev", 0) for r in card.get("routes", [])]) if estimated or card.get("complete") else 0
     if sim["ranked"] and sim["ranked"][0]["ev"] > standard:
         sim["preferred"] = sim["ranked"][0]
+        if sim["preferred"].get("age", 0) > 300:
+            card["archive_age"] = sim["preferred"]["age"]
         card["action"] = "craft"
     elif standard > 0 and base:
         card["action"] = "craft"

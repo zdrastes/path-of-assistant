@@ -360,6 +360,30 @@ def _sync(env, sid: str | None) -> dict:
     return r.json()
 
 
+def test_auto_refresh_pinned_save_only(env, monkeypatch):
+    import asyncio
+    import os
+    import time
+    _save_in_pob2(env, monkeypatch, "Hero", "Old Bow", character="hero")
+    path = env.tmp / "Hero.xml"
+    now = time.time()
+    os.utime(path, (now-90, now-90))
+    sid = _sync(env, None)["session"]["id"]
+    monkeypatch.setitem(main_mod.overlay_hub.preferences, "comparison_session_id", sid)
+    _save_in_pob2(env, monkeypatch, "Hero", "New Bow", character="hero")
+    os.utime(path, (now-30, now-30))
+    monkeypatch.setattr(main_mod, "find_local_pob2_builds", pp.find_local_pob2_builds)
+    asyncio.run(main_mod._sync_pinned_save())
+    assert _items(_build_of(env, sid))["mainHand"] == "New Bow"
+    build = _build_of(env, sid)
+    build["local_changes"] = [{"slot": "mainHand"}]
+    env.store.update_session(sid, loaded_build=build)
+    _save_in_pob2(env, monkeypatch, "Hero", "Later Bow", character="hero")
+    os.utime(path, (now-10, now-10))
+    asyncio.run(main_mod._sync_pinned_save())
+    assert _items(_build_of(env, sid))["mainHand"] == "New Bow"
+
+
 def test_refresh_current_ignores_newer_guide_and_updates_hud(env, monkeypatch):
     _save_in_pob2(env, monkeypatch, "Hero", "Old Bow", character="hero")
     session = _sync(env, None)["session"]

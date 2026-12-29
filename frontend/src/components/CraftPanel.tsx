@@ -2,10 +2,58 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Hammer, Loader2, Pencil, Square, X } from "lucide-react";
-import { streamChat, type CraftResult, type CraftSpec, type MobalyticsItem } from "@/lib/api";
+import { API_BASE, streamChat, type CraftResult, type CraftSpec, type MobalyticsItem } from "@/lib/api";
 import CraftDecision from "./CraftDecision";
+import { material } from "./CraftCalculator";
 import { useI18n } from "@/lib/i18n";
 import MarkdownRenderer from "./MarkdownRenderer";
+
+type Attempt = { id: string; before: CraftResult; added: string[]; lost: string[]; saved?: boolean };
+
+function StepReview({ attempt, card, ru, done }: { attempt: Attempt; card: CraftResult; ru: boolean; done: () => void }) {
+  const { before, added, lost } = attempt;
+  const t = (a: string,b: string) => ru ? a : b;
+  const sim = before.simulator;
+  const steps = new Map<string, number>();
+  for (const route of before.routes) if (route.cost) steps.set(route.unit, route.cost);
+  for (const method of sim?.methods ?? []) {
+    if (method.cost && method.units.filter(u => !u.startsWith("omen-")).length === 1)
+      steps.set(method.units.join("+"), method.cost);
+  }
+  const route = sim?.preferred && sim.methods[sim.preferred.method].units;
+  const first = route?.slice(0,route.findIndex(u => !u.startsWith("omen-"))+1).join("+");
+  const unit = first && steps.has(first) ? first : [...steps.keys()][0] || "";
+  const [chosen,select] = useState(unit);
+  const [cost,setCost] = useState(String(steps.get(unit) ?? ""));
+  const [status,setStatus] = useState("");
+  const ex = Number(cost.replace(",","."));
+  async function save() {
+    setStatus("busy");
+    try {
+      const r = await fetch(API_BASE + "/api/economy/cost", { method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ id: attempt.id, league: before.league, base: before.source?.base, material: chosen || "manual", ex }) });
+      if (!r.ok) throw Error();
+      done();
+    } catch { setStatus("error"); }
+  }
+  return <section className="space-y-1 rounded border border-[#634423] bg-[#19100b] p-2 text-xs">
+    <strong className="text-[#edc580]">{t("База совпадает. Это та же вещь?", "Same base. Is this your previous item?")}</strong>
+    {added.map((s,i) => <p key={"a"+i} className="text-emerald-300">+ {s}</p>)}
+    {lost.map((s,i) => <p key={"l"+i} className="text-rose-300">− {s}</p>)}
+    <p>{card.action === "craft" ? t("Есть следующий шаг. Проверьте расчёт ниже.","Next step available. Check the estimate below.") : t("Остановитесь. Продолжение пока не окупается или не оценено.","Stop. Further profit is negative or unknown.")}</p>
+    {attempt.saved ? <p className="text-emerald-300">{t("Расход учтён","Expense saved")}</p> :
+      <div className="flex flex-wrap items-center gap-1">
+        <select className="max-w-full rounded bg-[#342117] p-1" aria-label={t("Материал","Material")} value={chosen}
+          onChange={e => {select(e.target.value); setCost(String(steps.get(e.target.value) ?? ""));}}>
+          {[...steps.keys()].map(k => <option key={k} value={k}>{k.split("+").map(u => material(u,ru)).join(" + ")}</option>)}
+          <option value="">{t("Другие материалы","Other materials")}</option>
+        </select>
+        <input aria-label={t("Затраты в ex","Cost in ex")} className="w-16 rounded bg-[#342117] p-1" value={cost} onChange={e => setCost(e.target.value)} inputMode="decimal" /> ex
+        <button className="rounded border border-[#805321] px-2 py-1 text-[#edc580] disabled:opacity-50" onClick={save} disabled={status === "busy" || !(ex > 0 && ex < 1e10)}>{t("Учесть расход","Record cost")}</button>
+        {status === "error" && <span>{t("Не удалось сохранить","Save failed")}</span>}
+      </div>}
+  </section>;
+}
 
 const blank = { mode: "new" as CraftSpec["mode"], goal: "", item: "", budget: "" };
 
@@ -22,6 +70,8 @@ export function useCraftPlan(profile: string) {
   const [cached, setCached] = useState(false);
   const active = useRef<AbortController | null>(null);
   const previousProfile = useRef(profile);
+  const previous = useRef<CraftResult | null>(null);
+  const [attempt,setAttempt] = useState<Attempt | null>(null);
   const ru = lang === "ru";
 
   useEffect(() => () => {
@@ -32,6 +82,8 @@ export function useCraftPlan(profile: string) {
   useEffect(() => {
     if (previousProfile.current === profile) return;
     previousProfile.current = profile;
+    previous.current = null;
+    setAttempt(null);
     // Resale requests send no build or session. A late HUD load must not cancel Alt+Q.
     if (form.mode === "profit") return;
     active.current?.abort();
@@ -77,6 +129,19 @@ export function useCraftPlan(profile: string) {
           setCached(true);
         } else if (event.type === "token") {
           if (profit && event.craft_result) {
+            const card = event.craft_result;
+            if (!card.preview) {
+              const before = previous.current;
+              const a = before?.source, b = card.source;
+              if (before && a?.base && b && a.base === b.base && a.level && a.level === b.level &&
+                  before.league && before.league === card.league) {
+                const added = b.mods.filter(s => !a.mods.includes(s));
+                const lost = a.mods.filter(s => !b.mods.includes(s));
+                if (added.length || lost.length || a.rarity !== b.rarity)
+                  setAttempt({ id: crypto.randomUUID(), before, added, lost });
+              } else setAttempt(null);
+              previous.current = card;
+            }
             setResult({ ...event.craft_result, retryAt: Date.now() + event.craft_result.retry * 1000 });
           }
           text += event.text;
@@ -107,7 +172,10 @@ export function useCraftPlan(profile: string) {
     setError(ru ? "Расчёт остановлен. План неполный." : "Stopped. This plan is incomplete.");
   }
 
-  return { form, setForm, ready, busy, answer, result, error, editing, setEditing, detailed, cached, generate, stop, forSale };
+  function recorded(id: string) {
+    setAttempt(a => a && a.id === id ? { ...a, saved: true } : a);
+  }
+  return { attempt, recorded, form, setForm, ready, busy, answer, result, error, editing, setEditing, detailed, cached, generate, stop, forSale };
 }
 
 function itemDescription(item: MobalyticsItem) {
@@ -211,6 +279,8 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
           <p className="mt-2 line-clamp-3 break-words text-[#dbc2a6]">{[form.goal || (improve ? (ru ? "Улучшить вещь" : "Improve item") : (ru ? "По образцу" : "Match example")), form.budget].filter(Boolean).join(" · ")}</p>
         )}
       </div>
+      {!editing && profit && plan.attempt && plan.result?.source && !busy &&
+        <StepReview key={plan.attempt.id} attempt={plan.attempt} card={plan.result} ru={ru} done={() => plan.recorded(plan.attempt!.id)} />}
       {!editing && busy && !plan.result && <div role="status" className="flex items-center gap-2 text-[#edc580]"><Loader2 size={14} className="animate-spin" />{profit ? (ru ? "Проверяю аналоги, курсы и доступные свойства…" : "Checking listings, rates and possible rolls…") : plan.detailed
         ? (ru ? "ИИ проверяет механику и источники…" : "Checking mechanics and sources…")
         : (ru ? "ИИ составляет быстрый план…" : "Preparing quick plan…")}</div>}

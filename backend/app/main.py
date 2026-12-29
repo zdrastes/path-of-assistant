@@ -33,6 +33,7 @@ from app.build_guide import (
     build_level,
     format_guide_context,
     guide_view,
+    candidate_fit,
     parse_guide,
     parse_pob_guide,
     suggest_stage,
@@ -52,6 +53,7 @@ from app.item_compare import (
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
 from app import craft_cache
+from app import market_journal, craft_market
 from app.craft_plan import CraftSpec, craft_prompt, quick_plan
 from app.item_ratings import rate_equipped_items
 from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
@@ -117,6 +119,16 @@ async def _client_log_poll_loop() -> None:
         await asyncio.sleep(1.5)
 
 
+async def _watch_character():
+    # A stable write to the pinned file is the only automatic trigger. Never switch profiles.
+    while True:
+        try:
+            await _sync_pinned_save()
+        except Exception:
+            logger.debug("Local PoB2 refresh postponed", exc_info=True)
+        await asyncio.sleep(10)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     apply_saved_cli_choices()
@@ -124,6 +136,7 @@ async def lifespan(_app: FastAPI):
     overlay_hub.poll_client_log()
     forget_old_links()
     poll_task = asyncio.create_task(_client_log_poll_loop())
+    sync_task = asyncio.create_task(_watch_character())
     server_guard = game_watcher.register_server()
     try:
         yield
@@ -131,6 +144,8 @@ async def lifespan(_app: FastAPI):
         if server_guard:
             game_watcher.kernel.CloseHandle(server_guard)
         poll_task.cancel()
+        sync_task.cancel()
+        await asyncio.gather(sync_task, return_exceptions=True)
         try:
             await poll_task
         except asyncio.CancelledError:
@@ -972,6 +987,30 @@ def _synced_title(title: str, old_env_title: str, env_title: str) -> str:
 
 @app.post("/api/pob/sync-local")
 async def sync_local_pob_endpoint(req: SyncLocalPoBRequest):
+    return await _sync_character(req)
+
+
+async def _sync_pinned_save():
+    sid = overlay_hub.preferences.get("comparison_session_id")
+    if not sid:
+        return
+    session = await asyncio.to_thread(session_store.get_session, sid, include_messages=False)
+    build = (session or {}).get("loaded_build") or {}
+    source = build.get("local_file")
+    if not (source and build.get("pob_character") and str(build.get("url")).startswith("pob2-local://")):
+        return
+    if build.get("local_changes"):
+        return
+    allowed = await asyncio.to_thread(find_local_pob2_builds)
+    if not any(row["path"] == source for row in allowed):
+        return
+    stamp = (await asyncio.to_thread(Path(source).stat)).st_mtime
+    if stamp <= (build.get("local_saved_at") or 0) or stamp > time.time()-2:
+        return
+    await _sync_character(SyncLocalPoBRequest(session_id=sid, refresh_current=True), expected=stamp)
+
+
+async def _sync_character(req: SyncLocalPoBRequest, expected=None):
     try:
         open_session = (
             session_store.get_session(req.session_id, include_messages=False, include_build=True)
@@ -997,6 +1036,15 @@ async def sync_local_pob_endpoint(req: SyncLocalPoBRequest):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to read PoB2 file: {exc}")
 
+    if expected is not None:
+        latest = session_store.get_session(req.session_id, include_messages=False)
+        if (overlay_hub.preferences.get("comparison_session_id") != req.session_id or not latest
+                or latest.get("loaded_build") != current or current.get("local_changes")
+                or build.get("local_saved_at") != expected or not current.get("pob_character")
+                or build.get("url") != current.get("url")
+                or int(build.get("level") or 0) < int(current.get("level") or 0)):
+            return
+    build["synced_at"] = time.time()
     _keep_known_icons(build, req.session_id)
     mem = _character_memory_from_build(build)
 
@@ -1352,6 +1400,8 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
             "class_name": lb.get("class_name") or active_session.get("character_memory", {}).get("class_name") or "",
             "ascendancy": lb.get("ascendancy") or active_session.get("character_memory", {}).get("ascendancy") or "",
             "level": lb.get("level"),
+            "synced_at": lb.get("synced_at"),
+            "local_saved_at": lb.get("local_saved_at"),
             "pob_stats": lb.get("pob_stats") or {},
             "pob_config": lb.get("pob_config") or {},
             "guide_notes": lb.get("guide_notes") or "",
@@ -1631,13 +1681,24 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 return []
 
+        async def local_hint(snapshot):
+            try:
+                return await asyncio.to_thread(craft_market.hint, item, parsed, value, snapshot)
+            except Exception:
+                logger.debug("Local craft hint unavailable", exc_info=True)
+                return {}
+
+        hint = None
         async with asyncio.TaskGroup() as group:
             market = group.create_task(_sale_market(item, parsed, value, preview))
             advice = group.create_task(_sale_advice(item, parsed, value, sale["craft"]))
             history = group.create_task(feedback(overlay_hub.sale_history.read))
             receipts = group.create_task(feedback(merchant.store.feedback))
             for index, result in enumerate(asyncio.as_completed((market, advice))):
-                sale.update(await result)
+                part = await result
+                sale.update(part)
+                if part.get("_basis"):
+                    hint = group.create_task(local_hint(part))
                 if history.done():
                     sale["_history"] = history.result()
                 if receipts.done():
@@ -1646,6 +1707,8 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                     overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
         sale["_history"] = history.result()
         sale["_merchant"] = receipts.result()
+        if hint:
+            sale.update(hint.result())
     except Exception:
         sale.setdefault("market", {"error": "nothing_to_search"})
         logger.warning("Item appraisal incomplete", exc_info=True)
@@ -1654,7 +1717,12 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
         overlay_hub.update_sale(comparison_id, sale)
         if "market" in sale or sale.get("ai"):
             try:
-                await asyncio.to_thread(overlay_hub.sale_history.append, started, candidate, value, sale)
+                from app.tools.trade_price import _offer_rolls, _DPS
+                key = _offer_rolls({"explicitMods": (item or {}).get("explicits") or [],
+                                    "extended": {label.lower(): ((parsed or {}).get("dps") or {}).get(stat)
+                                                 for stat, label in _DPS.items()}})
+                await asyncio.to_thread(overlay_hub.sale_history.append, started, candidate, value, sale,
+                                        roll_key=key, base=(item or {}).get("base_name"))
                 overlay_hub.publish("sale_history_changed", {})
             except (OSError, ValueError, TypeError):
                 logger.warning("Could not save sale history")
@@ -1666,6 +1734,18 @@ def _english_item_text(raw_text: str) -> str | None:
         return raw_text
     offline = translate_item_offline(raw_text)
     return str(offline["text"]) if offline.get("ok") else None
+
+
+def _guide_match(comparison, active, text):
+    if not active or not text or not comparison.get("matched_slot"):
+        return
+    try:
+        match = candidate_fit(session_store.get_guide(active), active.get("loaded_build"),
+                              comparison["matched_slot"], parse_single_item(text))
+        if match:
+            comparison["goal_fit"] = match
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        logger.debug("Guide unavailable for this slot")
 
 
 async def _overlay_translated_character_dps(
@@ -1710,6 +1790,9 @@ async def _overlay_translated_character_dps(
     if overlay_hub.latest_comparison_raw != raw_text:
         return
     comparison["session_id"] = overlay_hub.latest_comparison_meta.get("session_id")
+    if translation and comparison["session_id"]:
+        _guide_match(comparison, session_store.get_session(comparison["session_id"], include_messages=False),
+                     translated["text"])
     overlay_hub.record_comparison(
         raw_text,
         comparison,
@@ -1906,6 +1989,7 @@ async def _compare_item(
     known_english = translated["text"] if (translated or {}).get("ok") else None
     english_text = pob_text or known_english or _english_item_text(req.raw_text)
     item = await _add_item_value(comparison, english_text)
+    _guide_match(comparison, active_session, english_text)
     # Which session's build this was compared against: "Equipped" goes into that same build
     comparison["session_id"] = active_session["id"] if active_session else None
     if pending and not publish:
@@ -2026,6 +2110,8 @@ async def _refresh_comparison_card(
         return None
     _annotate_comparison(comparison, reason, previous.get("translation"))
     comparison["session_id"] = session_id
+    if previous.get("goal_fit"):
+        comparison["goal_fit"] = previous["goal_fit"]
     if previous.get("item_value"):
         comparison["item_value"] = previous["item_value"]  # the same item: only the build changed
     if applied:
@@ -2397,6 +2483,38 @@ def _same_site_request(request: Request) -> None:
 
 
 app.include_router(merchant_router(_same_site_request))
+
+
+class CraftExpense(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9-]{10,64}$")
+    league: str = Field(min_length=1, max_length=128)
+    base: str = Field(min_length=1, max_length=180)
+    material: str = Field(min_length=1, max_length=200)
+    ex: float = Field(gt=0, lt=1e10, allow_inf_nan=False)
+
+
+@app.post("/api/economy/cost", dependencies=[Depends(_same_site_request)])
+async def add_expense(req: CraftExpense, request: Request):
+    merchant.guard_local(request)
+    await asyncio.to_thread(market_journal.expenses, req.league, req)
+    return {"ok": True}
+
+
+@app.get("/api/economy", dependencies=[Depends(_same_site_request)])
+async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"):
+    merchant.guard_local(request)
+    def receipts():
+        with merchant.store.lock:
+            data = merchant.store.load()
+        return data.get("league"), list(data.get("sales", {}).values()), data.get("synced"), data.get("partial")
+
+    (league, sales, synced, partial), history = await asyncio.gather(
+        asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.read))
+    league = league or await asyncio.to_thread(cached_league) or ""
+    rates, costs = await asyncio.gather(rates_for(league) if league and price_check_enabled() else asyncio.sleep(0, result={}),
+                                        asyncio.to_thread(market_journal.expenses, league))
+    return {**market_journal.summary(league, sales, history, rates, costs, int(days)),
+            "synced": synced, "partial": bool(partial)}
 
 
 @app.get("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])

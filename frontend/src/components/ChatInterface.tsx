@@ -1,5 +1,8 @@
 "use client";
 
+import { Wallet } from "lucide-react";
+import { Economy, SyncStamp } from "./Economy";
+
 import {
   useCallback,
   useEffect,
@@ -142,7 +145,7 @@ function isBuildSource(text: string): boolean {
   );
 }
 
-type WorkspaceTab = "equipment" | "skills" | "tree" | "history" | "craft";
+type WorkspaceTab = "equipment" | "skills" | "tree" | "history" | "craft" | "economy";
 
 const EMPTY_MEMORY: CharacterMemory = {
   class_name: "",
@@ -674,6 +677,8 @@ export default function ChatInterface() {
           .then((detail) => {
             if (activeSessionIdRef.current !== sid) return;
             setLoadedBuild(detail.loaded_build || null);
+            setActiveTitle(detail.title);
+            setSessions(prev => prev.map(s => s.id === sid ? detail : s));
             setActiveMemory(detail.character_memory || EMPTY_MEMORY);
           })
           .catch(() => {});
@@ -1347,6 +1352,7 @@ export default function ChatInterface() {
       {([
         ["history", History, t("sale.workspace_history")],
         ["craft", Hammer, t("craft.tab")],
+        ["economy", Wallet, lang === "ru" ? "Экономика" : "Economy"],
       ] as const).map(([id, Icon, label]) => (
         <button key={id} type="button"
           onClick={() => { setWorkspaceTab(id); setBuildStageOpen(true); }}
@@ -1822,6 +1828,7 @@ export default function ChatInterface() {
               </button>
             </div>
             {workspaceTools}
+            <SyncStamp build={loadedBuild} />
             {zoneChip}
 
             {loadedBuild && (loadedBuild.variants.length > 1 || loadedBuild.url.startsWith("http")) && (
@@ -1865,7 +1872,7 @@ export default function ChatInterface() {
               isChatBelow ? "[--tree-height:max(340px,calc(100cqh-112px))] [container-type:size]" : ""
             }`}
           >
-            {workspaceTab === "history" ? (
+            {workspaceTab === "economy" ? <Economy /> : workspaceTab === "history" ? (
               <SaleHistory revision={historyRevision} workspace />
             ) : workspaceTab === "craft" ? (
               <CraftPanel plan={craftPlan} session={activeSessionId} items={activeVariant?.items}

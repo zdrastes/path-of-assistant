@@ -77,15 +77,18 @@ class SaleHistory:
             self._write(rows)
             return True
 
-    def append(self, started: float, candidate: dict, value: dict | None, sale: dict) -> None:
+    def append(self, started: float, candidate: dict, value: dict | None, sale: dict, *, roll_key=None, base=None) -> None:
         snapshot = {k: sale[k] for k in ("ai", "decision", "craft", "comparisons", "explanation",
-                                         "buyer_fit", "outlook") if k in sale}
+                                         "buyer_fit", "outlook", "trend", "margin") if k in sale}
         snapshot["pending"] = False
         market = sale.get("market") or {}
         snapshot["market"] = {k: market[k] for k in _MARKET_FIELDS if k in market}
         entry = {"at": started, "name": str(candidate.get("name") or "")[:120],
                  "base": str(candidate.get("base_type") or candidate.get("item_class") or "")[:120],
                  "value": value, "sale": snapshot}
+        if roll_key:
+            entry["roll_key"] = roll_key
+            entry["roll_base"] = base or entry["base"]
         with self._lock:
             if started <= self._cleared_at:
                 return

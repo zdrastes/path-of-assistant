@@ -1,0 +1,143 @@
+"""Local seven-day market samples and confirmed expenses. No clipboard or seller identifiers."""
+from collections import Counter, defaultdict
+from contextlib import closing
+import json
+import sqlite3
+import statistics
+import time
+
+from app import craft_cache
+
+DAY = 86400
+
+
+def archive(db, league, spec, at, rows, rates):
+    if not rows or spec.get("corrupted") is not False:
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS samples(league TEXT, base TEXT, rarity TEXT, query TEXT,"
+               " at REAL, rows TEXT, PRIMARY KEY(league, base, query, at))")
+    db.execute("CREATE INDEX IF NOT EXISTS recent_samples ON samples(league,base,at DESC)")
+    grouped = defaultdict(list)
+    for row in rows:
+        base = row.get("base") or spec.get("base_type")
+        unit = row.get("currency")
+        price = row.get("amount", 0) * (1 if unit == "exalted" else rates.get(unit, 0))
+        if base and 0 < price < 1e12:
+            grouped[base].append({k: row.get(k) for k in ("explicit_lines", "rolls", "ranges", "item_level")}
+                                 | {"ex": price})
+    for base, offers in grouped.items():
+        db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?)",
+                   (league, base, spec["rarity"], craft_cache._key(spec), at, json.dumps(offers, allow_nan=False)))
+    db.execute("DELETE FROM samples WHERE at<? OR rowid IN (SELECT rowid FROM samples ORDER BY at DESC LIMIT -1 OFFSET 5000)",
+               (time.time() - 7*DAY,))
+
+
+def load(league, base, now=None):
+    now = now or time.time()
+    path = craft_cache._path()
+    if not league or not base or not path.exists():
+        return []
+    try:
+        with closing(sqlite3.connect(path, timeout=.08)) as db:
+            rows = db.execute("SELECT rarity, query, at, rows FROM samples WHERE league=? AND base=? "
+                              "AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 200", (league, base, now-7*DAY, now))
+            return [(rarity, json.loads(q), at, json.loads(data)) for rarity, q, at, data in rows]
+    except (sqlite3.Error, ValueError, TypeError):
+        return []
+
+
+def trend(samples, spec, now=None):
+    now = now or time.time()
+    key = craft_cache._key(spec)
+    prices = [(at, statistics.median(r["ex"] for r in rows)) for _, query, at, rows in samples
+              if len(rows) >= 3 and craft_cache._key(query) == key]
+    if not prices:
+        return None
+    latest, price = prices[0]
+    changes = {}
+    for days in (1, 3, 7):
+        # A nearby snapshot of this exact query, not a different set of filters.
+        old = min(prices[1:], key=lambda row: abs(latest-row[0]-days*DAY), default=None)
+        if old and abs(latest-old[0]-days*DAY) <= days*DAY*.2:
+            changes[str(days)] = round(100*(price/old[1]-1), 1)
+    return dict(at=latest, median=price, changes=changes, samples=len(prices))
+
+
+def expenses(league, entry=None):
+    path = craft_cache._path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS costs(id TEXT PRIMARY KEY, league TEXT, base TEXT,"
+                   " at REAL, ex REAL, material TEXT)")
+        if entry:
+            db.execute("INSERT OR IGNORE INTO costs VALUES(?,?,?,?,?,?)",
+                       (entry.id, league, entry.base, time.time(), entry.ex, entry.material))
+        return db.execute("SELECT at, base, ex, material FROM costs WHERE league=? AND at>=? ORDER BY at DESC",
+                          (league, time.time()-30*DAY)).fetchall()
+
+
+def accuracy(history, league, since, rates, sales):
+    errors, predictions, used = [], [], set()
+    for entry in sorted(history, key=lambda x: -x["at"]):
+        sale = entry["sale"]
+        market = sale.get("market") or {}
+        if entry["at"] < since or market.get("league") != league:
+            continue
+        outlook = sale.get("outlook") or {}
+        choice = outlook.get("pick") or "market"
+        price = (market.get("plans") or {}).get(choice) or {}
+        expected = price.get("amount", 0)*rates.get(price.get("currency"), 0)
+        outcome = entry.get("outcome") or {}
+        if not outcome:
+            # Only unique, matching snapshots with a known start after this prediction.
+            key = entry.get("roll_key")
+            hits = [(i, s) for i, s in enumerate(sales) if key and i not in used
+                    and s.get("elapsed") is not None and not s.get("changed")
+                    and 0 <= s["sold"]-s["elapsed"]-entry["at"] <= DAY
+                    and (s.get("profile") or {}).get("base") == (entry.get("roll_base") or entry.get("base", "")).casefold()
+                    and (s.get("profile") or {}).get("rolls") == key]
+            if len(hits) == 1:
+                i, row = hits[0]
+                used.add(i)
+                outcome = dict(status="sold", hours=row["elapsed"]/3600, amount=row["amount"], currency=row["currency"])
+        status = outcome.get("status")
+        if status not in ("sold", "unsold") or not expected:
+            continue
+        actual = (outcome.get("amount") or 0)*rates.get(outcome.get("currency"), 0)
+        if status == "sold" and actual:
+            errors.append(abs(expected-actual)/actual)
+        hours = outcome.get("hours")
+        chance = ((outlook.get("tiers") or {}).get(choice) or {}).get("chance")
+        if (chance in ("high", "low") and hours is not None and (status == "sold" or hours >= 24)
+                and abs(actual-expected) < .1*expected):
+            predictions.append((chance == "high") == (status == "sold" and hours <= 24))
+    return dict(price_n=len(errors), error=statistics.mean(errors)*100 if errors else None,
+                demand_n=len(predictions), correct=sum(predictions))
+
+
+def summary(league, receipts, history, rates, costs, days, now=None):
+    now = now or time.time()
+    since = now-days*DAY
+    rates = {**rates, "exalted": 1}
+    totals, categories = Counter(), Counter()
+    elapsed, unknown = [], 0
+    sales = [s for s in receipts if s.get("league") == league and since <= s["sold"] <= now]
+    for s in sales:
+        currency = s["currency"]
+        totals[currency] += s["amount"]
+        if rates.get(currency):
+            categories[s["base"]] += s["amount"]*rates[currency]
+        else:
+            unknown += 1
+        if s.get("elapsed") is not None:
+            elapsed.append(s["elapsed"])
+    income = sum(categories.values())
+    spent = 0
+    for at, base, cost, _ in costs:
+        if since <= at <= now:
+            spent += cost
+            categories[base] -= cost
+    return dict(league=league, days=days, count=len(sales), totals=totals, unknown=unknown,
+                income=income, spent=spent, net=income-spent, timed=len(elapsed),
+                average=statistics.mean(elapsed) if elapsed else None, top=categories.most_common(6),
+                accuracy=accuracy(history, league, since, rates, sales))

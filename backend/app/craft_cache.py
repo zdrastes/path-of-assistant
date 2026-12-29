@@ -49,6 +49,8 @@ def remember(spec, raw, rates):
                        (league, _key(spec), at, encoded))
             db.execute("DELETE FROM quotes WHERE at<=? OR at>? OR rowid IN "
                        "(SELECT rowid FROM quotes ORDER BY at DESC LIMIT -1 OFFSET ?)", (now - TTL, now + 60, MAX_SAMPLES))
+            from app.market_journal import archive
+            archive(db, league, spec, at, snapshot.get("observations"), snapshot["rates"])
     except (OSError, sqlite3.Error, TypeError, ValueError):
         pass  # The current live quote remains usable even on a read-only install.
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { Trend } from "./Economy";
+
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Coins, Hammer, PauseCircle, RefreshCw } from "lucide-react";
 import type { CraftResult } from "@/lib/api";
@@ -105,7 +107,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     list ? tr("Выставить без крафта", "List as is") : tr("Прибыль не подтверждена", "Profit unconfirmed");
   const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
     replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
-    projected && suggested ? projected.goals[suggested.goal].label + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " +
+    projected && suggested ? projected.goals[suggested.goal].label + (suggested.other == null ? "" : " + " + projected.goals[suggested.other].label) + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " +
       tr("при успехе", "on hit") + " · " + suggested.peers + (suggested.wins ? tr(" продаж", " sales") : tr(" объявл.", " listings")) :
     craft ? tr("Лучший из оценённых вариантов", "Best priced option") + " · " + orbs[best.unit][ru ? 0 : 1]
       + (best.target ? " · " + best.target : "") + (best.count ? " · " + best.count + tr(" объявл.", " listings") : "") :
@@ -123,13 +125,13 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     tr("Проверьте риск ниже. Можно потерять другой мод.", "Check the risk below. You may lose another mod."),
     ...(replace.directed ? [tr("Активируйте в инвентаре", "Activate in inventory") + " · " + omen(replace.row.side === "Prefix")] : []),
     tr("Если риск приемлем, примените один раз", "If acceptable, use once") + " · " + chaos,
-    tr("Остановитесь и проверьте цену через Alt+E.", "Stop and reprice with Alt+E."),
+    tr("Снова нажмите Alt+Q для пересчёта.", "Press Alt+Q again to reassess."),
   ] : projected && suggested ? [
-    ...projected.methods[suggested.method].units.map(unit => (unit.startsWith("omen-") ? tr("Активируйте", "Activate") : tr("Примените один раз", "Use once")) + " · " + material(unit, ru)),
-    tr("Проверьте цену через Alt+E. Выручка при промахе", "Reprice via Alt+E. Assumed miss value") + " ≈ " + num(suggested.miss ?? 0) + " ex.",
+    ...projected.methods[suggested.method].units.slice(0, projected.methods[suggested.method].units.findIndex(u => !u.startsWith("omen-")) + 1).map(unit => (unit.startsWith("omen-") ? tr("Активируйте", "Activate") : tr("Примените один раз", "Use once")) + " · " + material(unit, ru)),
+    tr("Снова нажмите Alt+Q перед следующим шагом. При промахе", "Press Alt+Q before the next step. Assumed miss value") + " ≈ " + num(suggested.miss ?? 0) + " ex.",
   ] : craft ? [
     tr("Примените один раз", "Use once") + " · " + orbs[best.unit][ru ? 0 : 1],
-    tr("Проверьте результат через Alt+E. До новой оценки остановитесь.", "Reprice with Alt+E before spending more."),
+    tr("Снова нажмите Alt+Q перед следующим шагом.", "Recheck with Alt+Q before spending more."),
   ] : list ? [
     tr("Оставьте предмет у торговца в убежище.", "Place the item with your hideout merchant."),
     tr("Назначьте цену", "Set the price") + " · " + result.price,
@@ -162,6 +164,8 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </p>}
           {result.estimated && !replace && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Часть весов оценочная. Расчёт предварительный.", "Estimated weights. Provisional calculation.")}</p>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
+          <Trend data={result.trend} ru={ru} />
+          {!!result.archive_age && <p className="text-amber-300">{tr("Цены результата из архива, минут назад", "Outcome prices from archive, minutes ago")} · {Math.ceil(result.archive_age/60)}</p>}
           {result.demand && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Спрос за 24 часа", "24h demand")} · {ru ? ({ high: "высокий", medium: "средний", low: "низкий", unknown: "мало данных" })[result.demand] : result.demand}</p>}
           {saved && (replace || projected || craft || list) && <p className="mt-2 text-[11px] text-[#edc580]">
             {tr("Если цены подтвердятся", "If prices are confirmed")}
@@ -181,7 +185,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             <span>{sim.methods[r.method].units.map(unit => material(unit, ru)).join(" → ")}</span>
             <span className={r.ev > 0 ? "shrink-0 text-emerald-300" : "shrink-0 text-rose-300"}>{signed(r.ev)}</span>
           </div>
-          <p className="text-[#decebb]">{sim.goals[r.goal].label} · {num(r.probability * 100)}% · ≈ {num(r.price)} ex {tr("при успехе", "on hit")}</p>
+          <p className="text-[#decebb]">{sim.goals[r.goal].label}{r.other != null && " + " + sim.goals[r.other].label} · {num(r.probability * 100)}% · ≈ {num(r.price)} ex {tr("при успехе", "on hit")}</p>
         </div>)}
       </section>}
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}

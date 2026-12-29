@@ -1,5 +1,7 @@
 "use client";
 
+import { QuickVerdict } from "./Economy";
+
 import { AlertTriangle, CheckCircle2, Loader2, Shield, Sparkles, Trash2 } from "lucide-react";
 import { OverlayComparisonResult } from "@/lib/api";
 import { useI18n, useLocalizedGameTexts } from "@/lib/i18n";
@@ -142,7 +144,7 @@ export default function ComparisonCard({
   );
   return (
     <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
-      {/* Verdict + Slot Selector */}
+      <QuickVerdict data={comparison} ru={lang === "ru"} />
       <div className={compact ? "hidden" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className={itemOnly ? "hidden" : "flex items-center gap-2"}>
           <span

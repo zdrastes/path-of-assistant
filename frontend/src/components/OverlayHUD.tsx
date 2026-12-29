@@ -1,5 +1,8 @@
 "use client";
 
+import { Wallet } from "lucide-react";
+import { Economy, SyncStamp } from "./Economy";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -58,7 +61,7 @@ import MarkdownRenderer from "./MarkdownRenderer";
 import CraftPanel, { useCraftPlan } from "./CraftPanel";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "history" | "chat" | "build" | "craft";
+type DrawerTab = "compare" | "history" | "chat" | "build" | "craft" | "economy";
 
 interface OverlayChatMsg {
   id: string;
@@ -1267,12 +1270,13 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-5 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
+      <div className="grid grid-cols-3 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
         {(
           [
             { id: "compare", label: t("overlay.tab_compare"), icon: Swords },
             { id: "history", label: t("sale.history_tab"), icon: History },
             { id: "craft", label: t("craft.tab"), icon: Hammer },
+            { id: "economy", label: lang === "ru" ? "Экономика" : "Economy", icon: Wallet },
             { id: "chat", label: t("overlay.tab_ai"), icon: MessageSquare },
             { id: "build", label: t("overlay.tab_build"), icon: Shield },
           ] as const
@@ -1305,6 +1309,7 @@ export default function OverlayHUD() {
         </div>
       )}
 
+      {drawerTab === "economy" && <Economy />}
       {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
       {drawerTab === "craft" && (
         <div data-craft-scroll className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -1515,7 +1520,7 @@ export default function OverlayHUD() {
       {/* TAB 3: BUILD, CLIENT.TXT LOG & OVERLAY HUD SETTINGS */}
       {drawerTab === "build" && (
         <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
-          {/* Active Build Session + 1-click PoB2 Sync */}
+          <SyncStamp build={state?.build} />
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="font-serif text-xs font-semibold text-[#dfba78]">

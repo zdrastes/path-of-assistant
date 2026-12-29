@@ -436,6 +436,22 @@ def _rolls(lines: list[str], dps: dict) -> dict[str, tuple[str, float]]:
     return rolls
 
 
+def range_rolls(lines):
+    """Keep both ends of a damage range. A two-number mod still occupies one line."""
+    result = {}
+    for line in lines if isinstance(lines, list) else []:
+        if isinstance(line, dict):
+            line = line.get("description")
+        if not isinstance(line, str) or len(line) > 400:
+            continue
+        line = _TRADE_TAG.sub(r"\1", line)
+        values = _ROLL.findall(line)
+        if len(values) == 2:
+            key = " ".join(_ROLL.sub("#", line).lower().split())
+            result[key] = [float(v) for v in values]
+    return result
+
+
 def _offer_rolls(item: dict) -> dict:
     """Keep numeric rolls with their ask, without seller, account or listing identifiers."""
     lines = [line for field in ("explicitMods", "fracturedMods")
@@ -509,6 +525,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
         observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
                              "item_level": item.get("ilvl"),
+                             **({"ranges": pairs} if (pairs := range_rolls(explicit)) else {}),
                              "explicit_lines": lines, "base": item.get("baseType") or item.get("typeLine")})
         comparable_items.setdefault(currency, []).append(rolls)
         if len(cheapest) < CHEAPEST_SHOWN:

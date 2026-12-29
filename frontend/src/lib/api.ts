@@ -248,6 +248,8 @@ export interface PoBConfigSummary {
 }
 
 export interface MobalyticsBuild {
+  synced_at?: number;
+  local_saved_at?: number;
   /** PoB2 imports: the stored PoB2 file of this build */
   /** The skill all DPS numbers of the build are for. */
   main_skill?: string;
@@ -282,6 +284,8 @@ export interface AttachedBuildElement {
 }
 
 export interface PricedCraft {
+  other?: number | null;
+  age?: number;
   goal: number; method: number; probability: number; price: number; peers: number; ev: number;
   estimated?: boolean; miss?: number; wins?: number;
 }
@@ -315,6 +319,10 @@ export interface SpecialCrafts {
 }
 
 export interface CraftResult {
+  league?: string;
+  source?: { base: string; level: number; rarity: string; mods: string[] };
+  trend?: MarketTrend | null;
+  archive_age?: number;
   estimated?: boolean;
   focus?: { error?: string | null; count: number };
   saved_age?: number;
@@ -382,7 +390,7 @@ export type StreamEvent =
   /** `sign_in`: the CLI has no Google account yet */
   | { type: "error"; message: string; sign_in?: boolean };
 
-const API_BASE =
+export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "";
 
 export async function listSessions(): Promise<SessionSummary[]> {
@@ -787,7 +795,13 @@ export type SaleOutcome = {
   hours?: number;
 };
 
+export interface MarketTrend {
+  at: number; median: number; changes: Record<string, number>; samples: number;
+}
+
 export interface ItemSale {
+  trend?: MarketTrend | null;
+  margin?: number;
   outlook?: {
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
@@ -861,6 +875,7 @@ export interface OverlayJewelSocket {
 }
 
 export interface OverlayComparisonResult {
+  goal_fit?: { name: string; total: number; matched: number; partial: number; ignored: number; percent: number | null; missing: string[] };
   sale?: ItemSale;
   /** Jewels only: every socket the jewel can go into. */
   jewel_sockets?: OverlayJewelSocket[];
@@ -914,6 +929,8 @@ export interface OverlayComparisonResult {
 }
 
 export interface OverlayBuildSummary {
+  synced_at?: number;
+  local_saved_at?: number;
   title: string;
   url: string;
   class_name: string;
