@@ -741,6 +741,9 @@ class OverlayController:
         self._clip_compare_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self._filter_events: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._reload_pending: tuple[int, float] | None = None
+        self._compare_down = False
+        self._compare_until = 0.0
+        self._compare_pid = 0
         self._sale_chord_down = False
         self._sale_copy_until = 0.0
         self._sale_copy_pid = 0
@@ -1387,18 +1390,24 @@ class OverlayController:
             self._sale_copy_pid = pid
             self._sale_copy_until = now + .35
 
-    def _poll_item_copy(self, seq: int, chord: bool, now: float) -> None:
+    def _poll_item_copy(self, seq: int, chord: bool, now: float, *, compare=False, cancel=False) -> None:
         """Observe Ctrl+Alt+C without swallowing it: PoE itself must still make the copy."""
+        if cancel:
+            self._compare_until = 0.0
+        copying = compare and not self._compare_down and not self._hotkey_paused and not cancel
+        self._compare_down = compare
         pressed = chord and not self._sale_chord_down and not self._hotkey_paused
         self._sale_chord_down = chord
         changed = seq != self._last_clip_seq
         self._last_clip_seq = seq
-        if not (changed or pressed):
+        if not (changed or pressed or copying):
             return
         title, exe, pid = _foreground_window_info()
         if not _clipboard_read_allowed(title, exe):
-            self._sale_copy_until = 0.0
+            self._sale_copy_until = self._compare_until = 0.0
             return
+        if copying and self._auto_compare_clipboard and now >= self._sale_copy_until:
+            self._compare_until, self._compare_pid = now + .35, pid
         if pressed and not (now < self._sale_copy_until and self._sale_copy_pid == pid):
             self._copy_source = "appraise"
             self._sale_copy_pid = pid
@@ -1407,7 +1416,9 @@ class OverlayController:
             return
         sale = now < self._sale_copy_until and self._sale_copy_pid == pid
         self._sale_copy_until = 0.0
-        if not (sale or self._auto_compare_clipboard):
+        explicit_copy = now < self._compare_until and pid == self._compare_pid
+        self._compare_until = 0.0
+        if not (sale or (self._auto_compare_clipboard and explicit_copy)):
             return
         text = _read_clipboard_text().strip()
         if not text or not is_poe_item_text(text):
@@ -1436,8 +1447,13 @@ class OverlayController:
                     pid, pressed_at, source = self._sale_requests.get_nowait()
                     if now - pressed_at < .2:
                         self._request_appraisal(pid, now, source)
-                chord = all(_user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_C, VK_CONTROL, 0x12))
-                self._poll_item_copy(_get_clipboard_seq(), chord, now)
+                # PoE also writes an item for Ctrl+E. A clipboard change alone is not a request.
+                ctrl = bool(_user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                c = ctrl and bool(_user32.GetAsyncKeyState(VK_C) & 0x8000)
+                alt = c and bool(_user32.GetAsyncKeyState(0x12) & 0x8000)
+                other = ctrl and any(_user32.GetAsyncKeyState(k) & 0x8000 for k in (VK_E, 0x10, 0x5B, 0x5C))
+                self._poll_item_copy(_get_clipboard_seq(), alt and not other, now,
+                                     compare=c and not alt and not other, cancel=other)
                 if now < next_focus:
                     self._stop_event.wait(0.015)
                     continue

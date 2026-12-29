@@ -13,9 +13,10 @@ interface Props {
   locStat: (line: string) => string;
   onAppraise?: () => void;
   busy?: boolean;
+  protect?: boolean;
 }
 
-export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy }: Props) {
+export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy, protect }: Props) {
   const { t, ts, lang } = useI18n();
   if (!sale) {
     return (
@@ -30,6 +31,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
     );
   }
 
+  const ru = lang === "ru";
   const market = sale.market;
   const quote = market?.quick_sale;
   const price = market?.price;
@@ -79,9 +81,9 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
       <div>
         <div className="flex items-baseline justify-between gap-2">
           <strong className={`text-sm ${tone}`}>{headline}</strong>
-          <span className="text-[10px] text-[#bba797]">{sale.ai ? t("sale.ai") : t("sale.local")}</span>
+          <span className="text-[10px] text-[#bba797]">{target ? (ru ? "По объявлениям" : "Listings") : t("sale.local")}</span>
         </div>
-        {!unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
+        {!sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>
       {market && (
         <div className="space-y-1.5">
@@ -126,6 +128,15 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               <strong className="font-mono text-lg leading-6 text-[#ffe0a2]">{amount(quote.amount, quote.currency)}</strong>
             </div>
           ) : <p className="break-words text-amber-200">{unavailable()}</p>}
+          {sale.ai && (
+            <div className="border-t border-[#513822] pt-1.5">
+              <strong className="text-[#edc580]">{t("sale.ai")} · {sale.destination === "vendor" && !protect
+                ? (ru ? "Можно сдать обычному торговцу" : "Consider an NPC vendor")
+                : sale.destination === "market" ? (ru ? "Выставить на рынок" : "List on the market")
+                : (ru ? "Проверить перед продажей" : "Review before selling")}</strong>
+              <p>{sale.explanation}</p>
+            </div>
+          )}
           {outlook && info && (
             <div data-outlook className="space-y-0.5 text-[11px] text-[#cbb5a1]">
               {outlook.reason !== "normal" && <div className="text-[#efd1a4]">{t(`sale.reason_${outlook.reason}`)}</div>}

@@ -647,7 +647,9 @@ def _character_impact(pob_calc: dict[str, Any], chosen: dict[str, Any], matched_
     if have_totals:
         impact["resistance_totals"] = totals
         impact["ele_res_delta"] = int(round(ele_delta))
-    if short := _attributes_short(base, after):
+    if chosen.get("weapon"):
+        impact["weapon"] = chosen["weapon"]
+    if short := (chosen.get("weapon") or {}).get("short") or _attributes_short(base, after):
         impact["attributes_short"] = short
     if "life_before" in impact:
         impact["life_delta"] = int(round(impact["life_after"] - impact["life_before"]))
@@ -1049,6 +1051,9 @@ def compare_item_against_build(
         elif score <= -1 or (warnings and score <= 0):
             verdict = "downgrade"
     # PoB2's numbers still count the gear and gems that this swap leaves short of an attribute
+    if character and (character.get("weapon") or {}).get("changed") and (
+            character["weapon"]["before"] != character["weapon"]["after"]):
+        verdict = "sidegrade"  # Different attacks are a preview, not a direct upgrade.
     if verdict == "upgrade" and character and character.get("attributes_short"):
         verdict = "sidegrade"
 

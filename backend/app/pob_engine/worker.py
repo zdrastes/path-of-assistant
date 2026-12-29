@@ -241,6 +241,8 @@ def main() -> int:
             elif op == "runes":
                 arg = json.dumps({k: req[k] for k in ("variants", "budget_ms") if k in req})
                 _reply(json.loads(lua.call("poa_runes", arg)))
+            elif op == "attacks":
+                _reply(json.loads(lua.call("poa_attacks", "")))
             elif op == "skills":
                 _reply(json.loads(lua.call("poa_skills", "")))
             elif op == "try_mods":

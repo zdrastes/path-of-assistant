@@ -836,6 +836,52 @@ local SKILL_STAT_KEYS = {
 	"ProjectileCount", "PierceCount", "ChainMax", "ForkCountMax",
 }
 
+-- Read-only weapon trial, including only supports PoB actually applies to the attack.
+function poa_attacks()
+	local build = currentBuild()
+	local groups = build.skillsTab.socketGroupList
+	local selected, calcs = build.mainSocketGroup, build.calcsTab.calcs
+	local rows, bonuses = { }, { }
+	local function evaluate(index)
+		build.mainSocketGroup = index
+		wipeGlobalCache()
+		local env = calcs.initEnv(build, "CALCULATOR")
+		for stat, amount in pairs(bonuses) do
+			env.modDB:NewMod(stat, "BASE", amount, "WeaponPreview")
+		end
+		calcs.perform(env)
+		local skill = env.player.mainSkill
+		local gem = groups[index].gemList[1]
+		if not skill or skill.activeEffect.grantedEffect.id ~= gem.skillId then return end
+		local stats = pickStats(env.player.output)
+		local supports = { }
+		for _, effect in ipairs(skill.effectList or { }) do
+			if effect.grantedEffect.support then supports[effect.grantedEffect.id] = true end
+		end
+		return { stats = stats, supports = supports, index = index, name = gem.nameSpec, id = gem.skillId,
+			slot = groups[index].slot, source = groups[index].source, main = index == selected }
+	end
+	local ok, err = pcall(function()
+		local raw = pickStats(build.calcsTab.mainOutput)
+		for _, key in ipairs({ "Str", "Dex", "Int" }) do
+			local need = raw["Req"..key]
+			if need and raw[key] and need > raw[key] then bonuses[key] = need - raw[key] end
+		end
+		for i, group in ipairs(groups) do
+			local gem = group.enabled and group.gemList[1]
+			local effect = gem and gem.enabled and gem.gemData and gem.gemData.grantedEffect
+			if effect and not effect.support and effect.skillTypes and effect.skillTypes[SkillType.Attack] then
+				local row = evaluate(i)
+				if row then rows[#rows + 1] = row end
+			end
+		end
+	end)
+	build.mainSocketGroup = selected
+	wipeGlobalCache()
+	if not ok then return json.encode({ ok = false, error = tostring(err):sub(1, 200) }) end
+	return json.encode({ ok = true, attacks = rows, raw = pickStats(build.calcsTab.mainOutput), bonuses = bonuses })
+end
+
 -- Every skill of the loaded build with its gems and what PoB2 calculates when it is the main skill.
 -- The main skill is put back afterwards, so later compares see the build as it was loaded.
 function poa_skills()

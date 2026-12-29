@@ -54,7 +54,8 @@ export function QuickVerdict({ data, ru }: { data: OverlayComparisonResult; ru: 
   const price = sale?.market?.plans?.market;
   const npc = sale?.decision === "skip" && quick?.chance === "low" && (outlook?.sample ?? 0) >= 10 &&
     quick.trials >= 3 && !quick.wins && price?.currency === "regal" && price.amount <= 1 && verdict === "downgrade" && !fit;
-  const [label, color] = verdict === "upgrade" && !data.character_pending ? [t("Надеть","Equip"),"text-emerald-300"]
+  const [label, color] = data.weapon_pending ? [t("Примеряю оружие…","Trying weapon…"),"text-white"]
+    : verdict === "upgrade" && !data.character_pending ? [t("Надеть","Equip"),"text-emerald-300"]
     : (fit?.percent ?? 0) >= 75 ? [t("Оставить для гайда","Keep for guide"),"text-sky-300"]
     : sale?.pending || data.character_pending ? [t("Сравниваю…","Comparing…"),"text-white"]
     : (sale?.margin ?? 0) > 0 ? [t("Проверить крафт","Check craft") + " · Alt+Q","text-purple-300"]
@@ -63,7 +64,7 @@ export function QuickVerdict({ data, ru }: { data: OverlayComparisonResult; ru: 
     : [t("Нужна проверка","Check item"),"text-white"];
   return <div className="rounded border border-[#483124] bg-[#180f0d] px-2.5 py-1.5 text-xs text-[#decebb]">
     <div className="flex flex-wrap justify-between gap-1"><strong className={color}>{label}</strong>
-      {dps?.dps_before != null && dps.dps_after != null && <span>DPS {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</span>}</div>
+      {dps?.dps_before != null && dps.dps_after != null && <span>{dps.weapon && Object.keys(dps.weapon.short).length ? t("Потенциал","Potential") : "DPS"} {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</span>}</div>
     {!!sale?.margin && <p className="text-purple-200">{t("Крафт по сохранённым ценам","Craft at saved prices")} ≈ +{Number(sale.margin.toPrecision(3))} ex</p>}
     {fit && <details><summary className="cursor-pointer">{t("Гайд","Guide")} · {fit.percent == null ? "—" : fit.percent + "%"} · {fit.name}</summary>
       <p>{t("Совпало","Matched")} {fit.matched}/{fit.total} · {t("частично","partial")} {fit.partial} · {t("без оценки","unknown")} {fit.ignored}</p>

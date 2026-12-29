@@ -684,6 +684,13 @@ export interface OverlayCharacterImpact {
   slot: string | null;
   dps_stat: string;
   dps_label: string;
+  attack_unavailable?: boolean;
+  weapon?: {
+    before: string | null; after: string | null; changed: boolean;
+    lost_offhand?: string | null; supports: string[]; rejected: string[];
+    short: Record<string, { has: number; needed: number }>;
+    rows: { name: string; before: number | null; after: number | null }[];
+  };
   dps_before: number | null;
   dps_after: number | null;
   dps_pct: number | null;
@@ -861,6 +868,7 @@ export interface ItemSale {
   };
   pending: boolean;
   rates_pending?: boolean;
+  destination?: "vendor" | "market" | "check";
   decision: "list" | "skip" | "check";
   ai: boolean;
   explanation?: string;
@@ -922,6 +930,7 @@ export interface OverlayJewelSocket {
 }
 
 export interface OverlayComparisonResult {
+  weapon_pending?: boolean;
   goal_fit?: { name: string; total: number; matched: number; partial: number; ignored: number; percent: number | null; missing: string[] };
   sale?: ItemSale;
   /** Jewels only: every socket the jewel can go into. */

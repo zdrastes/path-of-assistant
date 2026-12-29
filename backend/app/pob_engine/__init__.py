@@ -430,6 +430,10 @@ class PobEngine:
             return None
         return self._run_item_op(build_xml, {"op": "audit"}, AUDIT_TIMEOUT_S, "audit")
 
+    def attacks(self, build_xml: str) -> dict[str, Any] | None:
+        """Read active attacks, effective supports and hypothetical attribute deficits."""
+        return self._run_item_op(build_xml, {"op": "attacks"}, SKILLS_TIMEOUT_S, "compare attacks with")
+
     def skill_details(self, build_xml: str) -> list[dict[str, Any]] | None:
         """Every skill of ``build_xml``: its gems with their effect text, and PoB2's stats with it as main skill."""
         if not build_xml or not self.available():

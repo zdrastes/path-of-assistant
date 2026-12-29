@@ -89,6 +89,9 @@ export default function ComparisonCard({
   const num = (value: number) => value.toLocaleString(lang);
   const dpsDelta = comparison.deltas.dps;
   const character = comparison.deltas.character;
+  const trial = character?.weapon;
+  const ru = lang === "ru";
+  const conditional = trial && Object.keys(trial.short).length > 0;
   const characterShown = Boolean(
     character && character.dps_after !== null && character.dps_before !== null
   );
@@ -115,6 +118,7 @@ export default function ComparisonCard({
   const { locName, locStat } = useLocalizedGameTexts(
     [
       candidate.name, candidate.base_type, candidate.item_class, equipped?.name, applied?.replaced, ...eqRunes, ...jewelNames,
+      trial?.lost_offhand, ...(trial?.rows.map(r => r.name) ?? []), ...(trial?.supports ?? []), ...(trial?.rejected ?? []),
     ].filter((name): name is string => Boolean(name)),
     [...(candidate.mods || []), ...candRuneMods, ...eqRuneMods, ...valueLines]
   );
@@ -246,8 +250,36 @@ export default function ComparisonCard({
         )}
       </div>
 
+      {comparison.weapon_pending ? (
+        <p role="status" className="text-xs text-[#e1c798]">{ru ? "PoB2 примеряет оружие и камни поддержки…" : "PoB2 is checking attacks and supports…"}</p>
+      ) : character?.attack_unavailable && (
+        <p className="text-xs text-amber-200">{ru ? "Нет расчёта для совместимой атаки. Проверьте набор оружия." : "No compatible attack calculated. Check the weapon set."}</p>
+      )}
+      {trial && !comparison.weapon_pending && (
+        <section className="space-y-1.5 rounded-lg border border-[#594026] bg-[#180e0b] px-3 py-2 text-xs text-[#e0d0bd]">
+          {trial.before && trial.after && <div className="font-semibold text-[#f4d493]">
+            {locName(trial.before)}{trial.before !== trial.after && <> → {locName(trial.after)}</>}
+            {trial.changed && trial.before === trial.after && (ru ? " · смена типа оружия" : " · weapon type change")}
+          </div>}
+          {trial.lost_offhand && <p className="text-amber-200">{ru ? "Снимается со второй руки" : "Off hand removed"} · {locName(trial.lost_offhand)}</p>}
+          {Object.entries(trial.short).map(([key,v]) => <p key={key} className="text-amber-200">
+            {ru ? "Не хватает" : "Missing"} {v.needed-v.has} {ru ? ({Str:"силы",Dex:"ловкости",Int:"интеллекта"} as Record<string,string>)[key] : key} · {v.has}/{v.needed}
+          </p>)}
+          {conditional && <p>{ru ? "DPS рассчитан при выполнении требований к характеристикам." : "Projected DPS assumes the missing attributes."}</p>}
+          {!!trial.supports.length && <p>{ru ? "Перенесены поддержки" : "Moved supports"} · {trial.supports.map(locName).join(", ")}</p>}
+          {!!trial.rejected.length && <p>{ru ? "Не подходят" : "Incompatible"} · {trial.rejected.map(locName).join(", ")}</p>}
+          <details>
+            <summary className="cursor-pointer text-[#edc580]">{ru ? "DPS по умениям" : "DPS per attack"} · {trial.rows.length}</summary>
+            {trial.rows.map((r,i) => <div key={i} className="flex justify-between gap-1 border-t border-[#3b2b21] py-1">
+              <span>{locName(r.name)}</span><span className="shrink-0 tabular-nums">{r.before == null ? "—" : num(Math.round(r.before))} → {r.after == null ? "—" : num(Math.round(r.after))}</span>
+            </div>)}
+            <p className="text-[#c2a887]">{ru ? "Прочерк означает, что урон для этой атаки недоступен. Урон умений не складывается." : "A dash means no damage result. Attack DPS values are separate."}</p>
+          </details>
+        </section>
+      )}
+
       {onAppraise && (
-        <ItemSaleSection sale={comparison.sale} value={comparison.item_value} locStat={locStat} onAppraise={onAppraise} busy={appraising} />
+        <ItemSaleSection protect={comparison.verdict !== "downgrade" || !!comparison.weapon_pending || (comparison.goal_fit?.percent ?? 0) >= 75} sale={comparison.sale} value={comparison.item_value} locStat={locStat} onAppraise={onAppraise} busy={appraising} />
       )}
 
       {/* Character DPS from the user's own PoB2 (exact) */}
@@ -256,7 +288,7 @@ export default function ComparisonCard({
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-[#c9a86a]">
-                {t("cmp.character", { stat: character.dps_label })}
+                {conditional ? (ru ? "Потенциальный DPS · PoB2" : "Potential DPS · PoB2") : t("cmp.character", { stat: character.dps_label })}
               </div>
               <div className="font-mono text-xl font-bold text-[#f3cf88]">
                 {num(Math.round(character.dps_after))}

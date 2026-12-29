@@ -71,6 +71,7 @@ from app import merchant, loot, poe2brain, price_desk, market_watch
 from app.merchant import merchant_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
+from app import weapon_trial
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app.pob_parser import (
     POB_SLOT_MAP,
@@ -155,6 +156,7 @@ async def lifespan(_app: FastAPI):
         except asyncio.CancelledError:
             pass
         pob_engine.shutdown()
+        weapon_trial.engine.shutdown()
         cancel_sign_in()
         await cache.close()
 
@@ -1704,7 +1706,10 @@ async def _craft_market(item, parsed, value, preview):
 
 async def _sale_advice(item: dict | None, parsed: dict, value: dict | None, craft: dict) -> dict:
     try:
-        return await ai_advice(item, parsed, value, craft) or {}
+        advice = await ai_advice(item, parsed, value, craft) or {}
+        # A separate vote cannot replace a market decision, price or confidence.
+        return {"ai": True, "_vote": advice.get("decision"), "explanation": advice.get("explanation"),
+                "buyer_fit": advice.get("buyer_fit")} if advice else {}
     except Exception:
         logger.warning("Item advice unavailable", exc_info=True)
         return {}
@@ -1727,7 +1732,8 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
 
     try:
         if not parsed:
-            translated = await _translate_for_chat(raw)
+            # Appraisal must never send a clipboard copy to the model for translation.
+            translated = translate_item_offline(raw)
             if not (translated or {}).get("ok"):
                 sale["market"] = {"error": "translation_failed"}
                 return
@@ -1813,6 +1819,63 @@ def _guide_match(comparison, active, text):
         logger.debug("Guide unavailable for this slot")
 
 
+_weapon_gate = asyncio.Lock()
+
+
+def _trial_slot(xml, comparison, calc):
+    slot = (comparison.get("deltas", {}).get("character") or {}).get("pob_slot")
+    if xml and "<Skill" in xml and weapon_trial.main_slot(calc, slot):
+        return slot
+
+
+async def _weapon_refresh(req, loaded_build, xml, text, calc, slot, comparison_id):
+    """The trade request and ordinary stat card never wait for the isolated PoB trial."""
+    def current():
+        return (overlay_hub.latest_comparison_meta.get("comparison_id") == comparison_id
+                and (overlay_hub.latest_comparison or {}).get("weapon_pending"))
+
+    async with _weapon_gate:
+        if not current():
+            return
+        try:
+            trial = await asyncio.to_thread(weapon_trial.trial, xml, text, slot)
+            if not current():
+                return
+            previous = overlay_hub.latest_comparison
+            comparison = compare_item_against_build(
+                req.raw_text, loaded_build=loaded_build, slot_override=previous["matched_slot"],
+                pob_calc=weapon_trial.merge(calc, slot, trial))
+            _annotate_comparison(comparison, None, previous.get("translation"))
+            for key in ("item_value", "goal_fit", "session_id"):
+                if key in previous:
+                    comparison[key] = previous[key]
+        except Exception:
+            logger.warning("Weapon preview unavailable", exc_info=True)
+            if not current():
+                return
+            comparison = dict(overlay_hub.latest_comparison)
+            comparison.pop("weapon_pending", None)
+        _hide_invalid_attack(comparison)
+        overlay_hub.record_comparison(req.raw_text, comparison, source=req.source, update=True)
+
+
+def _hide_invalid_attack(comparison):
+    char = comparison.get("deltas", {}).get("character") or {}
+    if char.get("dps_before") and char.get("dps_after") == 0:
+        char["dps_after"] = char["dps_pct"] = None
+        char["attack_unavailable"] = True
+        comparison["verdict"] = "sidegrade"
+        comparison["summary"] = "Selected attack unavailable for this weapon."
+        comparison["warnings"] = [s for s in comparison.get("warnings", []) if "PoB2: 0 DPS" not in s]
+
+
+def _start_weapon_refresh(req, loaded_build, xml, text, calc, slot):
+    task = asyncio.create_task(_weapon_refresh(req, loaded_build, xml, text, calc, slot,
+                                               overlay_hub.latest_comparison_meta["comparison_id"]))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 async def _overlay_translated_character_dps(
     req: OverlayCompareRequest,
     loaded_build: dict | None,
@@ -1858,6 +1921,10 @@ async def _overlay_translated_character_dps(
     if translation and comparison["session_id"]:
         _guide_match(comparison, session_store.get_session(comparison["session_id"], include_messages=False),
                      translated["text"])
+    slot = _trial_slot(build_xml, comparison, pob_calc)
+    if slot:
+        comparison["weapon_pending"] = True
+        _hide_invalid_attack(comparison)
     overlay_hub.record_comparison(
         raw_text,
         comparison,
@@ -1865,6 +1932,8 @@ async def _overlay_translated_character_dps(
         update=True,
         meta={"pob_text": translated["text"]} if pob_calc else None,
     )
+    if slot:
+        _start_weapon_refresh(req, loaded_build, build_xml, translated["text"], pob_calc, slot)
 
 
 @app.post("/api/overlay/compare-item")
@@ -2028,7 +2097,7 @@ async def _compare_item(
                     offline.get("error"), offline.get("unknown"),
                 )
                 recent_failure = _recent_translation_failure(req.raw_text)
-                if offline.get("cli_can_help") is False:
+                if req.source == "appraise" or offline.get("cli_can_help") is False:
                     # e.g. the table names the base exactly and it does not give the damage shown:
                     # the AI CLI would fail the same check, so it is not started.
                     reason = character_unavailable("translation_failed", detail=str(offline.get("error") or ""))
@@ -2050,6 +2119,16 @@ async def _compare_item(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    trial_slot = _trial_slot(build_xml, comparison, pob_calc)
+    if trial_slot:
+        if publish:
+            comparison["weapon_pending"] = True
+        else:
+            details = await asyncio.to_thread(weapon_trial.trial, build_xml, pob_text, trial_slot)
+            comparison = compare_item_against_build(
+                req.raw_text, loaded_build=loaded_build, slot_override=req.slot_override,
+                pob_calc=weapon_trial.merge(pob_calc, trial_slot, details))
+        _hide_invalid_attack(comparison)
     _annotate_comparison(comparison, reason, translation)
     known_english = translated["text"] if (translated or {}).get("ok") else None
     english_text = pob_text or known_english or _english_item_text(req.raw_text)
@@ -2082,6 +2161,8 @@ async def _compare_item(
                 "slot_fixed": bool(req.slot_override) and comparison.get("matched_slot") == req.slot_override,
             },
         )
+        if trial_slot:
+            _start_weapon_refresh(req, loaded_build, build_xml, pob_text, pob_calc, trial_slot)
         if req.source == "appraise":
             task = asyncio.create_task(_appraise_sale(
                 req.raw_text, overlay_hub.latest_comparison_meta["comparison_id"],
@@ -2335,7 +2416,13 @@ async def _equip_item_into_session(session_id: str, raw_text: str, slot: str) ->
             (loaded_build.get("variants") or [{}])[0] or {}, paperdoll_slot, pob_slot
         )
         pob_text = await _pob_text_for_equip(raw_text)
-        result = await asyncio.to_thread(pob_engine.equip_item, build_xml, pob_text, pob_slot)
+        result = None
+        if pob_slot.startswith("Weapon 1") and "<Skill" in build_xml:
+            preview = await asyncio.to_thread(weapon_trial.trial, build_xml, pob_text, pob_slot)
+            if preview and preview[1]["before"] and preview[1]["after"]:
+                result = preview[0]
+        if result is None:
+            result = await asyncio.to_thread(pob_engine.equip_item, build_xml, pob_text, pob_slot)
         if not result or not result.get("xml"):
             paused_for = getattr(pob_engine, "paused_for_s", lambda: 0.0)()
             if paused_for > 0:

@@ -291,6 +291,26 @@ def test_native_alt_e_registers_without_repeat_and_releases_on_exit(monkeypatch)
     assert sent == [[(1, 0x11, 0), (1, 0x43, 0), (1, 0x43, 2), (1, 0x11, 2)]]
 
 
+def test_only_ctrl_c_opens_automatic_comparison(monkeypatch):
+    game = ("Path of Exile 2", "PathOfExile.exe", 42)
+    monkeypatch.setattr(oa, "_foreground_window_info", lambda: game)
+    monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 10)
+    text = "Item Class: Rings\nRarity: Rare\nName\nRuby Ring\n--------\n+78 to maximum Life"
+    reads = []
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: reads.append(True) or text)
+    c = oa.OverlayController(8765)
+    c._poll_item_copy(11, False, 1, cancel=True)  # Ctrl+E
+    c._poll_item_copy(12, False, 1.1)  # unrelated write
+    c._poll_item_copy(12, False, 1.2, compare=True)
+    c._poll_item_copy(13, False, 1.3, cancel=True)  # E cancels a stale C
+    assert not reads
+    c._poll_item_copy(13, False, 2, compare=True)
+    c._poll_item_copy(14, False, 2.05)  # Ctrl+C released before the write
+    assert c._clip_compare_queue.get_nowait() == (text, "clipboard")
+    c._poll_item_copy(15, False, 2.1)
+    assert len(reads) == 1
+
+
 def test_sale_shortcut_needs_a_fresh_in_game_copy_even_with_auto_compare_off(monkeypatch):
     game = ("Path of Exile 2", "PathOfExileSteam.exe", 42)
     active = game
@@ -327,7 +347,7 @@ def test_sale_shortcut_never_swallowed_or_inferred_from_plain_ctrl_c(monkeypatch
     monkeypatch.setattr(oa, "_read_clipboard_text", lambda: text)
     controller._poll_item_copy(1, True, 1.0)
     controller._poll_item_copy(2, False, 2.0)  # missed copy must expire
-    assert controller._clip_compare_queue.get_nowait() == (text, "clipboard")
+    assert controller._clip_compare_queue.empty()
     controller._poll_item_copy(3, True, 2.1)  # explicitly appraise the very same item
     controller._poll_item_copy(4, True, 2.2)  # duplicate write for same key press
     assert controller._clip_compare_queue.get_nowait() == (text, "appraise")

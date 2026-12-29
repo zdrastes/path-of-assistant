@@ -141,8 +141,7 @@ def reconcile(sale, signals, history, merchant=()):
     ahead = covered and signals["ahead"] >= .6 * matched
     stale = signals["dated"] >= max(5, size * .75) and signals["old"] >= .6 * signals["dated"]
     crowded = (market.get("liquidity") or {}).get("reason") == "competition"
-    weak = sale.get("buyer_fit") == "weak"
-    niche = sale.get("buyer_fit") == "niche"
+    # Price, competition and timing use observed evidence only.
     rates = signals["rates"]
     unit = signals["unit"]
     floor = 1 if unit == "regal" else (
@@ -187,9 +186,7 @@ def reconcile(sale, signals, history, merchant=()):
             rank = None
         elif negative or dominated or (congested and not ahead) or tier["cheaper"] >= .6 * size:
             rank = 0
-        elif weak and not (ahead or clear):
-            rank = 0
-        elif (ahead or clear) and not (weak or niche or stale or crowded) and signals["dated"] >= .75 * size:
+        elif (ahead or clear) and not (stale or crowded) and signals["dated"] >= .75 * size:
             rank = 2
         else:
             rank = 1
@@ -205,7 +202,7 @@ def reconcile(sale, signals, history, merchant=()):
     central = tiers["market"]
     quick = eligible("quick")
     best = tiers["quick"] if quick else central
-    reason = "stronger" if behind else "stale" if stale else "crowded" if crowded else "fit" if weak else "normal"
+    reason = "stronger" if behind else "stale" if stale else "crowded" if crowded else "normal"
     pick = None
     if not eligible("market"):
         sale["decision"], reason = "skip", "floor"
@@ -216,7 +213,7 @@ def reconcile(sale, signals, history, merchant=()):
     elif best["chance"] == "low" and (best["stronger"] >= 2 or (stale and best["at_or_below"] >= .6 * size)):
         sale["decision"] = "skip"
     elif (best["chance"] == "unknown" and sale["decision"] == "list"
-          and not (crowded or stale or niche or weak)):
+          and not (crowded or stale)):
         # A useful combination with a sound price may lack comparable numeric rolls.
         # Keep the listing recommendation but don't invent a 24h likelihood.
         pick = "market"
@@ -224,9 +221,9 @@ def reconcile(sale, signals, history, merchant=()):
         sale["decision"] = "check"
     else:
         discount = quick and (central["chance"] in ("low", "unknown") or
-                              (central["chance"] != "high" and (weak or niche or behind or stale or crowded)))
+                              (central["chance"] != "high" and (behind or stale or crowded)))
         pick = "quick" if discount else "market"
-        trial = tiers[pick]["chance"] == "medium" and (weak or niche or behind or stale or crowded)
+        trial = tiers[pick]["chance"] == "medium" and (behind or stale or crowded)
         if trial and (tiers[pick]["stronger"] or tiers[pick]["at_or_below"] > .25 * size):
             sale["decision"], pick = "check", None
         else:
