@@ -76,6 +76,9 @@ def equipment_search(spec, item, parsed):
     for line in implicits(item, parsed):
         if _RES.fullmatch(line) or (totals and _DEF.fullmatch(line)) or line.startswith("Has ") and "Charm Slot" in line:
             continue
+        # The trade catalogue represents the singular implicit with a numeric threshold.
+        if line.casefold() == "you can apply an additional curse":
+            line = "You can apply 1 additional Curses"
         if _LEVELLED.fullmatch(line):
             required.append(line + " (skill)")
         else:

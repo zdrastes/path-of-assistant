@@ -136,7 +136,17 @@ def features(profile, ask=None):
     values = utility(raw)
     base = profile["base"]
     data = {"base:"+base:1, "class:"+category(base):1, "rarity:"+profile["rarity"]:1,
-            "corrupted":int(profile["corrupted"]), "mods":len(values)}
+            "corrupted":int(profile["corrupted"]), "ilvl":profile.get("level") or 0,
+            "rune_lines":profile.get("runes") or 0,
+            "modifiable":int(not profile["corrupted"] and profile["rarity"] in ("normal","magic","rare"))}
+    def total(*keys):
+        return math.log1p(sum(values.get(key,0) for key in keys))
+    life = total("+# to maximum life")
+    defence = total("armour","evasion_rating","energy_shield")
+    damage = total("pDPS","eDPS","DPS")
+    data.update(defence=defence, life_res=life*total("elemental_res","+#% to chaos resistance"),
+                life_defence=life*defence, damage_speed=damage*total("#% increased attack speed"),
+                skill_levels=math.log1p(sum(v for k,v in values.items() if "level of all" in k)))
     if profile["unique"]:
         data["unique:"+profile["unique"]] = 1
     for k,v in values.items():
@@ -165,54 +175,89 @@ def datasets(records, league):
     return sorted(prices,key=lambda r:r[0]),sorted(demand,key=lambda r:r[0])
 
 
+def folds(rows):
+    # Expanding window, with all equal timestamps in the same validation block.
+    i = 12
+    step = max(1,math.ceil((len(rows)-12)/22))
+    while i<len(rows) and rows[i-1][0]==rows[i][0]:
+        i += 1
+    while i<len(rows):
+        end = min(len(rows),i+step)
+        while end<len(rows) and rows[end-1][0]==rows[end][0]:
+            end += 1
+        yield rows[:i],rows[i:end]
+        i = end
+
+
+def fit_tree(sample, now, regressor, demand=False):
+    if len(sample)<8 or len({r[2] for r in sample})<2:
+        return None, []
+    counts = Counter(k for _,f,_ in sample for k in f)
+    keys = [k for k,n in counts.most_common(160) if n>=2]
+    x = [[f.get(k,0) for k in keys] for _,f,_ in sample]
+    if len(set(map(tuple,x)))<2:
+        return None, keys
+    model = regressor(iterations=45 if demand else 30,depth=3 if demand else 2,learning_rate=.07,
+                      loss_function="RMSE" if demand else "MAE",thread_count=1,random_seed=42,
+                      verbose=False,allow_writing_files=False)
+    model.fit(x,[r[2] for r in sample],sample_weight=[.5**(max(0,now-r[0])/(14*DAY)) for r in sample])
+    return model,keys
+
+
 def train(rows, now, regressor, demand=False):
     from app.price_training import export_trees
+    from app.sale_ensemble import weight
+    from statistics import mean
     report = dict(count=len(rows), tested=0, active=False)
-    if len(rows)<12 or len({r[2] for r in rows})<2:
+    if len(rows)<12:
         return report
-    split = rows[int(.8*len(rows))][0]
-    train_rows = [r for r in rows if r[0] < split]
-    test_rows = [r for r in rows if r[0] >= split]
-
-    def fit(sample):
-        counts = Counter(k for _,f,_ in sample for k in f)
-        keys = [k for k,n in counts.most_common(160) if n>=2]
-        x = [[f.get(k,0) for k in keys] for _,f,_ in sample]
-        if len(set(map(tuple,x)))<2 or len({r[2] for r in sample})<2:
-            return None, keys
-        model = regressor(iterations=60,depth=4,learning_rate=.07,thread_count=1,random_seed=42,
-                          verbose=False,allow_writing_files=False)
-        model.fit(x,[r[2] for r in sample],sample_weight=[.5**(max(0,now-r[0])/(14*DAY)) for r in sample])
-        return model,keys
-
-    model,keys = fit(train_rows)
-    if model is not None and len(train_rows)>=8:
-        predictions = model.predict([[f.get(k,0) for k in keys] for _,f,_ in test_rows],thread_count=1)
-        actual = [r[2] for r in test_rows]
-        past = [r[2] for r in train_rows]
-        baseline = sum(past)/len(past) if demand else median(past)
-
-        def score(pred):
-            if demand:
-                return sum((min(1,max(0,p))-y)**2 for p,y in zip(pred,actual))/len(actual)
-            return median(abs(math.exp(p-y)-1) for p,y in zip(pred,actual))
-
-        error, control = score(predictions), score([baseline]*len(actual))
-        report.update(tested=len(actual),error=round(error,4),baseline=round(control,4))
-        report["active"] = (len(actual)>=15 and error < .9*control and error <= (.24 if demand else .35)
-                            and (not demand or len(set(actual))==2))
-    model,keys = fit(rows)
+    errors, controls, targets = [], [], []
+    groups = defaultdict(list)
+    for past,test in folds(rows):
+        model,keys = fit_tree(past,test[0][0],regressor,demand)
+        if model is None:
+            continue
+        old = [r[2] for r in past]
+        base = mean(old) if demand else median(old)
+        preds = model.predict([[f.get(k,0) for k in keys] for _,f,_ in test],thread_count=1)
+        for (_,values,actual),pred in zip(test,preds):
+            def loss(p):
+                return (min(1,max(0,p))-actual)**2 if demand else abs(math.exp(p-actual)-1)
+            errors.append(float(loss(pred)))
+            controls.append(float(loss(base)))
+            targets.append(actual)
+            label = next(k[7:] for k in values if k.startswith("rarity:")) + "/" + next(k[6:] for k in values if k.startswith("class:"))
+            groups[label].append((errors[-1],controls[-1],actual))
+    report["tested"] = len(errors)
+    if errors:
+        score = mean if demand else median
+        report.update(error=round(score(errors),4),baseline=round(score(controls),4),
+                      mean_error=round(mean(errors),4),mean_baseline=round(mean(controls),4))
+    weights = {}
+    for label,results in groups.items():
+        err,ctrl,y = zip(*results)
+        if demand:
+            w = min(.35,len(y)/50) if len(y)>=6 and len(set(y))==2 and mean(err)<.9*mean(ctrl) and mean(err)<=.24 else 0
+        else:
+            w = weight(err,ctrl)
+        if w:
+            weights[label] = round(w,4)
+    model,keys = fit_tree(rows,now,regressor,demand)
     report["trained"] = model is not None
-    if report["active"] and model is not None:
+    report["groups"] = {k:dict(n=len(v),weight=weights.get(k,0)) for k,v in groups.items()}
+    if weights and model is not None:
+        report["active"] = True
         report["model"] = export_trees(model,keys)
-        report["model"]["classes"] = [k for k in keys if k.startswith("class:")]
+        report["model"]["weights"] = weights
     return report
 
 
-def learn(records, league, now, regressor):
+def learn(records, league, now, regressor, archive=None):
+    from app import sale_ensemble
     prices,demand = datasets(records,league)
+    mix = sale_ensemble.learn([r for r in records if r["league"]==league],archive or {},now,regressor)
     return dict(league=league,at=now,price=train(prices,now,regressor),
-                demand=train(demand,now,regressor,True),
+                demand=train(demand,now,regressor,True),ensemble=mix,
                 converted=sum(r["league"]==league and r["sold"] and bool(r.get("sale_ex"))
                               and r["currency"]!="exalted" for r in records))
 
@@ -221,7 +266,15 @@ def report(league):
     snapshot = current
     if snapshot.get("league") != league or not 0 <= time.time()-snapshot["at"] < DAY:
         return None
-    return {**snapshot, **{k:{f:v for f,v in snapshot[k].items() if f!="model"} for k in ("price","demand")}}
+    return {**snapshot, **{k:{f:v for f,v in snapshot.get(k,{}).items() if f not in ("model","runtime")}
+                           for k in ("price","demand","ensemble")}}
+
+
+def influence(league, task, profile):
+    from app.sale_ensemble import segment
+    if current.get("league")!=league or not 0 <= time.time()-current.get("at",0)<DAY:
+        return 0
+    return current.get(task,{}).get("model",{}).get("weights",{}).get(segment(profile),0)
 
 
 def predict(league, task, profile, ask=None):
@@ -229,12 +282,13 @@ def predict(league, task, profile, ask=None):
     if snapshot.get("league") != league or not 0 <= time.time()-snapshot["at"] < DAY:
         return None
     model = snapshot.get(task,{}).get("model")
-    if not model:
+    if not model or ("weights" in model and not influence(league,task,profile)):
         return None
-    values = features(profile,ask)
-    if "classes" in model and "class:"+category(profile["base"]) not in model["classes"]:
-        return None
+    value = score_tree(model,features(profile,ask))
+    return math.exp(value) if task=="price" else max(0,min(1,value))
+
+
+def score_tree(model, values):
     x = [values.get(k,0) for k in model["keys"]]
     total = sum(leaves[sum((x[k]>b)<<i for i,(k,b) in enumerate(splits))] for splits,leaves in model["trees"])
-    value = model["bias"] + model["scale"]*total
-    return math.exp(value) if task=="price" else max(0,min(1,value))
+    return model["bias"] + model["scale"]*total

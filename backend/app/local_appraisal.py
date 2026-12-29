@@ -159,11 +159,13 @@ def personalize(prediction, records, item, parsed):
         if row["outcome"] is not None and ask and .85 <= ask/center <= 1.15:
             outcomes.append((row["outcome"],weight,row))
     factor,_,used = rm.factor(center,sold,outcomes)
-    if not used and not outcomes:
+    from app.sale_ensemble import blend
+    identity.update(level=parsed.get("item_level"),runes=len(parsed.get("rune_mods") or []))
+    value,_ = blend(prediction["league"],identity,center)
+    if not used and not outcomes and not value:
         return prediction
-    value = rm.predict(prediction["league"],"price",identity) if used else None
-    if value and .5 <= value/center <= 2:
-        factor = max(.8,min(1.2,.8*factor+.2*value/center))
+    if value:
+        factor = max(.8,min(1.2,factor+value-1))
     return {**prediction, "sales":sum(not r.get("imported") for _,_,r in used), "trials":len(outcomes),
             **{k: round(prediction[k]*factor, 3) for k in ("low","median","high")}}
 

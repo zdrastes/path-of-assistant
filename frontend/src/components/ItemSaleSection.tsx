@@ -194,7 +194,10 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
                 {personal.converted>0 && <div>{ru?"По историческому курсу":"Historical FX"} · {personal.converted}</div>}
                 {personal.missed>0 && <div>{ru?"Не продано за сутки при близкой цене":"Missed 24h at similar prices"} · {personal.missed}</div>}
                 <div>{personal.changed ? (ru?"Цена скорректирована":"Price adjusted") : (ru?"Цена без изменений":"Price unchanged")}
-                  {personal.price_model && " · CatBoost"}
+                  {personal.price_model && " · " + (personal.methods?.map(method => {
+                    const names:Record<string,string> = {tree:"CatBoost",nearest:"аналоги",base:"база",ratio:"продажа к рынку",sales:"сделки",attributes:"свойства",adjustment:"поправка к рынку"};
+                    return ru ? names[method] || method : method;
+                  }).join(", ") || "CatBoost")}
                   {info.model && (ru?" · модель спроса 24 ч":" · 24h demand model")}</div>
               </div>}
               {!info.trials && <div>{lang==="ru"?"Спрос рассчитан по объявлениям. Сроков похожих продаж пока нет.":"Listing-based demand. No matching sale times yet."}</div>}

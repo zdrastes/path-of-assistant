@@ -10,7 +10,7 @@ import time
 
 _LIMIT = 100
 _MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability",
-                  "similar", "saved_age", "broad", "refined_from", "screened")
+                  "reference_count", "similar", "saved_age", "broad", "refined_from", "screened")
 
 
 class SaleHistory:
@@ -84,7 +84,7 @@ class SaleHistory:
         snapshot["pending"] = False
         market = sale.get("market") or {}
         snapshot["market"] = {k: market[k] for k in _MARKET_FIELDS if k in market}
-        entry = {"at": started, "name": str(candidate.get("name") or "")[:120],
+        entry = {"at": started, "observed_at": time.time(), "name": str(candidate.get("name") or "")[:120],
                  "base": str(candidate.get("base_type") or candidate.get("item_class") or "")[:120],
                  "value": value, "sale": snapshot}
         if roll_key:

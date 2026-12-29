@@ -83,6 +83,10 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
               {s.base && s.name && s.name !== s.base && <div>{s.base}</div>}
               <div className="text-[#bca693]">{tr("Продано", "Sold")} · {stamp(s.sold)} · {s.league}</div>
               {s.indexed != null && <div className="text-[#bca693]">{tr("Объявление в поиске с", "Indexed since")} {stamp(s.indexed)}</div>}
+              {s.anchor && <div className="text-[#bca693]">
+                {tr("Рынок до выставления","Market before listing")} · {Number(s.anchor.ex.toFixed(3))} ex · {stamp(s.anchor.at)}
+                {s.anchor.suggested && <div>{tr("Рекомендация","Suggested")} · {s.anchor.suggested.amount} {s.anchor.suggested.currency}</div>}
+              </div>}
               <div>{s.elapsed == null && s.approximate_elapsed != null
                 ? tr("Возможное совпадение · ", "Possible match · ") + duration(s.approximate_elapsed)
                 : s.visible && s.elapsed == null

@@ -806,6 +806,7 @@ export type MerchantReceipt = {
   name: string; base: string; league: string; sold: number; elapsed: number | null;
   amount: number; currency: string; changed: boolean;
   approximate_elapsed?: number; first_seen?: number; indexed?: number | null;
+  anchor?: {ex:number; at:number; source:string; suggested?:{amount:number;currency:string}};
   mods?: string[]; level?: number | null; sockets?: number | null; visible?: boolean;
   prices?: { at: number; amount: number; currency: string }[];
 };
@@ -873,7 +874,7 @@ export interface ItemSale {
   outlook?: {
     horizons?: Partial<Record<SaleTier, Record<string,{wins:number; n:number; probability:number|null}>>>;
     imported?: number;
-    personal?: {sales:number; other_bases:number; converted:number; missed:number; weight:number; changed:boolean; price_model:boolean};
+    personal?: {sales:number; other_bases:number; converted:number; missed:number; weight:number; changed:boolean; price_model:boolean; methods?:string[]};
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
       cheaper: number; stronger: number; wins: number; trials: number;

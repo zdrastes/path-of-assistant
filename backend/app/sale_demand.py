@@ -198,7 +198,7 @@ def reconcile(sale, signals, history, merchant=()):
         fitted = signals.get("personal",{}).get("demand",{}).get(key)
         if fitted is not None and recorded and outcomes is recorded:
             # Limited weight on a validated private model, with shrinkage for sparse peers.
-            share = min(.4, n/(n+5))
+            share = min(.4, signals["personal"].get("demand_weight",.4), n/(n+5))
             probability = (1-share)*(wins+1)/(n+2)+share*fitted
             if n>=3 and not positive and not negative and rank is not None:
                 rank = 0 if probability < .35 else 2 if probability > .65 else rank

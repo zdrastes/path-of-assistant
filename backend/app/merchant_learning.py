@@ -45,13 +45,17 @@ def item_profile(row, previous=None):
         rolls["sockets"] = data.sockets
     if "Immune to Curses" in lines:
         rolls["Immune to Curses (implicit)"] = 1
+    if any(line.lower() in ("you can apply an additional curse", "you can apply 1 additional curses") for line in lines):
+        rolls["You can apply 1 additional Curses (implicit)"] = 1
     profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
                    unique=_name(row.name) if data.rarity == "unique" else "")
     if previous and all(previous.get(k) == v for k, v in profile.items()):
         rolls = {**previous["rolls"], **rolls}
     if not rolls and not profile["unique"] and data.rarity != "normal":
         return None
-    return {**profile, "rolls": rolls}
+    return {**(previous if previous and all(previous.get(k)==v for k,v in profile.items()) else {}),
+            **profile, "rolls": rolls, **({"level":data.level} if data.level else {}),
+            **({"runes":data.rune_lines} if data.rune_lines is not None else {})}
 
 
 def examples(data, now):
@@ -81,7 +85,8 @@ def examples(data, now):
                 for hours in (24, 48, 72):
                     if sold or age >= hours * 3600:
                         horizons[str(hours)] = sold and age <= hours * 3600
-            result.append(dict(league=row["league"], profile=row["profile"], sold=sold, at=stamp,
+            profile = {**row["profile"], **({"level":row["level"]} if row.get("level") else {})}
+            result.append(dict(league=row["league"], profile=profile, sold=sold, at=stamp, anchor=row.get("anchor"),
                                listed=stamp-age if sold and age is not None else (None if sold else stamp),
                                outcome=outcome, horizons=horizons, amount=row["amount"], currency=row["currency"]))
     return result
@@ -146,7 +151,7 @@ def calibrate(market, signals, records, basis):
     unit = signals["unit"]
     rate = 1 if unit == "exalted" else rates.get(unit)
     center = signals["tiers"]["market"]["price"]
-    own = {**identity, "rolls": wanted}
+    own = {**identity, "rolls": wanted, "level":parsed.get("item_level"), "runes":len(parsed.get("rune_mods") or [])}
     now = time.time()
     for row in records:
         if row["league"] != market["league"]:
@@ -167,11 +172,10 @@ def calibrate(market, signals, records, basis):
             if price:
                 amounts.append((price,weight,row))
     factor, weight, used = rm.factor(center,amounts,outcomes)
-    prediction = rm.predict(market["league"],"price",own) if used and rate else None
-    if prediction and .5 <= prediction/(center*rate) <= 2:
-        factor = .8*factor + .2*prediction/(center*rate)
-    else:
-        prediction = None
+    from app.sale_ensemble import blend
+    prediction, methods = blend(market["league"],own,center*rate) if rate else (None,[])
+    if prediction:
+        factor += prediction-1
     before = market
     adjusted = _adjust(market, signals, max(.8,min(1.2,factor)), rates)
     if adjusted is not market:
@@ -196,13 +200,13 @@ def calibrate(market, signals, records, basis):
     if horizons:
         signals = {**signals, "horizons":horizons, "imported":sum(bool(r.get("imported")) for r in matched)}
     local = [r for _,_,r in used if not r.get("imported")]
-    if local or outcomes or demand:
+    if local or outcomes or demand or methods:
         signals = {**signals, "personal":dict(sales=len(local), weight=round(100*weight,1),
             other_bases=sum(r["profile"]["base"]!=identity["base"] for r in local),
             converted=sum(r["currency"]!=unit for r in local),
             missed=sum(not won and not row.get("imported") for won,_,row in outcomes),
             changed=market is not before, price_model=prediction is not None,
-            demand=demand)}
+            demand=demand,methods=methods,demand_weight=rm.influence(market["league"],"demand",own))}
     return market, signals, receipts, len(local)
 
 

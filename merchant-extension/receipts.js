@@ -15,13 +15,14 @@ function comparable(item, clean) {
     ? field.map(line => clean(line?.description ?? line)).filter(Boolean) : [];
   const mods = [...lines(item.explicitMods), ...lines(item.fracturedMods), ...lines(item.craftedMods),
     ...lines(item.desecratedMods), ...lines(item.runeMods),
-    ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег|immune to curses|иммунитет к проклятиям/i.test(line))].slice(0, 20);
+    ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег|immune to curses|иммунитет к проклятиям|you can apply (?:an|1) additional curses?|дополнительн.*прокляти/i.test(line))].slice(0, 20);
   const stats = {};
   for (const key of ["pdps", "edps", "dps", "ar", "ev", "es"]) {
     const n = item.extended?.[key];
     if (Number.isFinite(n) && n > 0 && n < 1e9) stats[key] = n;
   }
   return {details: {rarity, corrupted: item.corrupted === true, mods, stats,
+    ...(Array.isArray(item.runeMods) ? {rune_lines:Math.min(20,lines(item.runeMods).length)} : {}),
     ...(Number.isInteger(item.ilvl) && item.ilvl>0 && item.ilvl<=100 ? {level:item.ilvl} : {}),
     ...(Array.isArray(item.sockets) && item.sockets.length<=12 ? {sockets:item.sockets.length} : {})}};
 }

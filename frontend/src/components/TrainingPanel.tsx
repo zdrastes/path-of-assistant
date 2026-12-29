@@ -5,9 +5,11 @@ import {BrainCircuit, Upload} from "lucide-react";
 import {API_BASE} from "@/lib/api";
 import {useI18n} from "@/lib/i18n";
 
-type PrivateFit = {count:number; tested:number; trained?:boolean; active:boolean; error?:number; baseline?:number};
+type PrivateFit = {count:number; tested:number; trained?:boolean; active:boolean; error?:number; baseline?:number;
+  mean_error?:number; mean_baseline?:number; groups?:Record<string,{n:number;weight:number}>};
+type Ensemble = {asks:number; paired:number; pretrained:boolean; relative:boolean; weights:Record<string,Record<string,number>>};
 interface Report {
-  personal?:{at:number; converted:number; price:PrivateFit; demand:PrivateFit};
+  personal?:{at:number; converted:number; price:PrivateFit; demand:PrivateFit; ensemble?:Ensemble};
   league:string; enabled:boolean; running:boolean; error?:string;
   sales:number; profiles:number; timed:number;
   horizons:Record<string,{wins:number;missed:number}>;
@@ -82,6 +84,12 @@ export default function TrainingPanel(){
       <strong className="text-[#ffdb88]">{t("CatBoost по моей истории","CatBoost on my history")}</strong>
       {!data.personal ? <p>{t("Ожидание обучения на этом компьютере","Waiting for local training")}</p> : <>
         <p>{stamp(data.personal.at)} · {t("Пересчитано по курсу на дату продажи","Converted at historical rates")} · {data.personal.converted}</p>
+        {data.personal.ensemble && <div className="rounded bg-black/30 p-2">
+          <div>{t("Объявления для предобучения","Asks for pretraining")} · {data.personal.ensemble.asks}</div>
+          <div>{t("Продажи с ценой рынка до выставления","Sales with a pre-listing reference")} · {data.personal.ensemble.paired}</div>
+          <div>{t("Группы с проверенной поправкой к рынку","Groups with validated market adjustments")} · {Object.keys(data.personal.ensemble.weights).length}</div>
+          <p className="text-[#bca693]">{t("Цена объявления служит ориентиром. Только подтверждённая сделка показывает, сколько заплатили.","Asking prices are references. Only completed sales tell us what buyers paid.")}</p>
+        </div>}
         {(["price","demand"] as const).map(key=>{
           const fit=data.personal![key];
           const price=key==="price";
@@ -92,10 +100,22 @@ export default function TrainingPanel(){
               <span className={fit.active?"text-emerald-300":"text-amber-300"}>{fit.active?t("Влияет на оценку","Active"):fit.trained?t("Только проверка","Validation only"):t("Мало данных","Insufficient data")}</span>
             </div>
             <p>{t("Всего примеров","Samples")} · {fit.count} · {t("Проверено на новых","Held out")} · {fit.tested}</p>
+            {price && fit.mean_error!=null && fit.mean_baseline!=null && <p>{t("Средняя ошибка","Mean error")} · {metric(fit.mean_error)} · {t("Базовая","Baseline")} {metric(fit.mean_baseline)}</p>}
+            {fit.groups && Object.keys(fit.groups).length>0 && <details>
+              <summary className="cursor-pointer text-[#edc584]">{t("Проверка по группам","Group performance")}</summary>
+              {Object.entries(fit.groups).sort((a,b)=>b[1].n-a[1].n).map(([group,g])=>{
+                const [rarity,kind]=group.split("/");
+                const names:Record<string,string>={rare:"Редкие",magic:"Волшебные",normal:"Обычные",unique:"Уникальные",Rings:"кольца",Belts:"пояса",Amulets:"амулеты",Boots:"обувь",Helmets:"шлемы",Gloves:"перчатки","Body Armours":"нательные доспехи",Shields:"щиты",Jewels:"самоцветы"};
+                return <div key={group} className="flex flex-wrap justify-between gap-1">
+                  <span>{ru?names[rarity]||rarity:rarity} · {ru?names[kind]||kind:kind}</span>
+                  <span>{t("Проверено","Tests")} {g.n} · {t("Вес","Weight")} {(100*g.weight).toFixed(1)}%</span>
+                </div>;
+              })}
+            </details>}
             {fit.error!=null && fit.baseline!=null && <p>{price?t("Медианная ошибка","Median error"):t("Ошибка вероятности (Брайер)","Brier score")} · {metric(fit.error)} · {t("Базовая","Baseline")} {metric(fit.baseline)}</p>}
           </div>;
         })}
-        <p className="text-[#bca693]">{t("Чем меньше ошибка, тем лучше. Для включения нужно от 15 контрольных примеров и улучшение более 10%. Похожие сделки учитываются и во время проверки.","Lower is better. Requires at least 15 held-out examples and over 10% improvement. Similar receipts still contribute during validation.")}</p>
+        <p className="text-[#bca693]">{t("Проверяем по времени после первых 12 примеров. Меньше ошибка — лучше. Для цены нужно от 5 проверок в группе, для спроса от 6 с разными исходами. Нужен выигрыш более 10% у простого прогноза. У цены дополнительно проверяем среднюю ошибку. Похожие сделки учитываются сразу.","Checks start after 12 examples, in time order. Lower is better. Price needs 5 tests per group, demand needs 6 with both outcomes. Each must beat its baseline by over 10%. We also check mean price error. Similar sales contribute immediately.")}</p>
       </>}
     </div>
     <div className={box}>

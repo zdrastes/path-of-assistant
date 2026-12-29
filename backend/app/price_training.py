@@ -124,9 +124,10 @@ def run_training(league):
     from catboost import CatBoostRegressor
     now = int(time.time())
     from app.merchant import store
-    personal = receipt_model.learn(store.feedback(),league,now,CatBoostRegressor)
+    archive = collect(league, now)
+    personal = receipt_model.learn(store.feedback(),league,now,CatBoostRegressor,archive)
     reports = []
-    for (category, rarity), rows in collect(league, now).items():
+    for (category, rarity), rows in archive.items():
         report = fit(rows, now, CatBoostRegressor)
         reports.append((league, category, rarity, now, json.dumps(report)))
     with closing(connect()) as db, db:
@@ -183,6 +184,8 @@ async def watch(current_league):
         try:
             league = await asyncio.to_thread(current_league)
             if league:
+                from app.merchant import store
+                await asyncio.to_thread(store.capture,league)
                 running, error = True, None
                 generation = receipt_model.generation
                 proc = await asyncio.create_subprocess_exec(
