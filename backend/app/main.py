@@ -69,11 +69,13 @@ from app.passive_respec import MAX_POINTS, passive_respec, remember_for_chat
 from app.mobalytics_parser import MobalyticsBlockedError, fetch_and_parse_mobalytics_build
 from app import merchant, loot, poe2brain, price_desk, market_watch
 from app.merchant import merchant_router
+from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
 from app import weapon_trial
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
+from app import market_sources, price_training, training_data
 from app.pob_parser import (
     POB_SLOT_MAP,
     cache_build_xml,
@@ -141,6 +143,9 @@ async def lifespan(_app: FastAPI):
     sync_task = asyncio.create_task(_watch_character())
     filter_task = asyncio.create_task(_watch_filter())
     watch_task = asyncio.create_task(market_watch.run())
+    learners = [asyncio.create_task(market_sources.watch(cached_league, price_check_enabled, mode))
+                for mode in (True, False)]
+    learners.append(asyncio.create_task(price_training.watch(cached_league)))
     server_guard = game_watcher.register_server()
     try:
         yield
@@ -151,6 +156,9 @@ async def lifespan(_app: FastAPI):
         sync_task.cancel()
         filter_task.cancel()
         watch_task.cancel()
+        for job in learners:
+            job.cancel()
+        await asyncio.gather(*learners, return_exceptions=True)
         await asyncio.gather(sync_task, filter_task, watch_task, return_exceptions=True)
         try:
             await poll_task
@@ -1800,6 +1808,11 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 else:
                     spec = sale_search(item, parsed, value)
                     league = await asyncio.to_thread(cached_league)
+                if spec and spec.get("rarity") == "unique" and spec.get("item_name"):
+                    quote = await asyncio.to_thread(market_sources.cached, league, spec["item_name"], parsed.get("base_type"))
+                    if quote:
+                        preview({"scout": quote})
+                    return
                 model = await asyncio.to_thread(local_appraisal.predict, league, item, parsed, spec)
                 if model:
                     preview({"_prediction": model})
@@ -1821,7 +1834,13 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             first_prediction = group.create_task(predict_local())
             advice = group.create_task(_sale_advice(item, parsed, value, sale["craft"]))
             history = group.create_task(feedback(overlay_hub.sale_history.read))
-            receipts = group.create_task(feedback(merchant.store.feedback))
+            def read_outcomes():
+                league = cached_league()
+                base = (item or {}).get("base_name") or parsed.get("base_type")
+                rows = training_data.imported(league, time.time(), parsed.get("item_class"),
+                                              str(parsed.get("rarity") or "").lower(), base)
+                return merchant.store.feedback() + training_data.feedback(rows, league)
+            receipts = group.create_task(feedback(read_outcomes))
             for index, result in enumerate(asyncio.as_completed((market, advice))):
                 part = await result
                 sale.update(part)
@@ -2705,6 +2724,7 @@ def _same_site_request(request: Request) -> None:
 
 
 app.include_router(merchant_router(_same_site_request))
+app.include_router(training_router, dependencies=[Depends(_same_site_request)])
 
 
 def _loot_dashboard():

@@ -87,10 +87,14 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
         </div>
         {!sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>
+      {sale.scout && <p className="text-[#ffdb88]">
+        POE2 Scout · ≈ {amount(sale.scout.ex, "ex")} · {new Date(sale.scout.at*1000).toLocaleString(lang)}
+        <span className="block text-[#cbb5a1]">{ru ? "Ориентир для уникального предмета без поправки на значения свойств." : "Unique price before roll adjustments."}</span>
+      </p>}
       {model && (
         <div className="rounded border border-[#584128] bg-black/25 px-2 py-1.5">
           <div className="flex flex-wrap justify-between gap-1">
-            <span>{ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
+            <span>{model.catboost ? "CatBoost" : ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
             <strong className="font-mono text-[#ffdb88]">≈ {amount(model.median, "ex")}</strong>
           </div>
           <div className="text-[11px] text-[#cbb5a1]">
@@ -99,7 +103,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               : model.confidence + " confidence"}
           </div>
           {model.sales != null && <p className="text-[11px] text-[#cbb5a1]">
-            {ru ? "Личных продаж" : "Personal sales"} · {model.sales} · {ru ? "С известным исходом за 24 ч" : "Known 24h outcomes"} · {model.trials}
+            {ru ? "Похожих продаж" : "Similar sales"} · {model.sales} · {ru ? "С известным исходом за 24 ч" : "Known 24h outcomes"} · {model.trials}
           </p>}
           {(model.effects.length > 0 || !!model.unknown?.length) && <details className="mt-1">
             <summary className="cursor-pointer text-[#dfba78]">{ru ? "Как свойства связаны с ценой" : "Price by modifier"}</summary>
@@ -184,7 +188,10 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
                 {outlook.compared > 0 && ` · ${t("sale.stronger", { n: info.stronger, total: outlook.compared })}`}</div>
               {outlook.dated > 0 && <div>{t("sale.older", { n: outlook.old, total: outlook.dated })}</div>}
               {!info.trials && <div>{lang==="ru"?"Спрос рассчитан по объявлениям. Сроков похожих продаж пока нет.":"Listing-based demand. No matching sale times yet."}</div>}
-              {info.trials > 0 && <div>{t("sale.personal", { n: info.wins, total: info.trials })}</div>}
+              {info.trials > 0 && <div>{outlook.imported ? (ru ? "С учётом импорта" : "Includes imports") + " · " + info.wins + "/" + info.trials : t("sale.personal", { n: info.wins, total: info.trials })}</div>}
+              {outlook.horizons?.[focus] && <p>{Object.entries(outlook.horizons[focus]!).map(([h,v]) =>
+                h + (ru ? " ч " : "h ") + (v.probability == null ? v.wins + "/" + v.n : "≈ " + v.probability + "%")
+              ).join(" · ")}</p>}
               {fallback && <div className="text-[#f4d18a]">{t("sale.after24", { price: amount(fallback.amount, fallback.currency) })}</div>}
             </div>
           )}

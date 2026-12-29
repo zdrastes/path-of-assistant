@@ -212,9 +212,9 @@ def _effects(rows, own, labels):
 
 
 def predict(league, item, parsed, spec, now=None):
-    """Fit on demand from seven days of private snapshots. No seller or player IDs."""
+    """Fit on demand from thirty days of private snapshots. No seller or player IDs."""
     path = craft_cache._path()
-    if not league or not spec or spec.get("corrupted") or not path.exists():
+    if not league or not spec or spec.get("corrupted"):
         return None
     base = (item or {}).get("base_name") or parsed.get("base_type") or spec.get("base_type")
     category = spec.get("category")
@@ -224,29 +224,36 @@ def predict(league, item, parsed, spec, now=None):
     now = now or time.time()
     required = set(spec.get("required_stats") or [])
     rows, seen, ranked = [], set(), []
-    with closing(sqlite3.connect(path, timeout=.05)) as db:
-        cursor = db.execute("SELECT base,query,at,rows FROM samples WHERE league=? AND rarity=? "
+    from app import training_data
+    def candidates():
+        yield from training_data.samples(league, now, category, spec["rarity"], base)
+        if not path.exists():
+            return
+        with closing(sqlite3.connect(path, timeout=.05)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples'").fetchone():
+                return
+            yield from db.execute("SELECT base,query,at,rows FROM samples WHERE league=? AND rarity=? "
                             "AND at BETWEEN ? AND ? AND (base=? OR json_extract(query,'$.category')=?) "
-                            "ORDER BY at DESC LIMIT 200", (league, spec["rarity"], now-7*DAY, now, base, category))
-        for peer, query, stamp, batch in cursor:
-            q = json.loads(query)
-            if q.get("corrupted") is not False or not required.issubset(q.get("required_stats") or []):
+                            "ORDER BY at DESC LIMIT 200", (league, spec["rarity"], now-30*DAY, now, base, category))
+    for peer, query, stamp, batch in candidates():
+        q = json.loads(query)
+        if q.get("corrupted") is not False or not required.issubset(q.get("required_stats") or []):
+            continue
+        for row in json.loads(batch):
+            other = _features(row.get("rolls"), row.get("equipment"), row.get("ranges"))
+            identity = (peer, tuple(sorted(other.items())), row.get("item_level"))
+            if not other or identity in seen or not 0 < row.get("ex", 0) < 1e12:
                 continue
-            for row in json.loads(batch):
-                other = _features(row.get("rolls"), row.get("equipment"), row.get("ranges"))
-                identity = (peer, tuple(sorted(other.items())), row.get("item_level"))
-                if not other or identity in seen or not 0 < row.get("ex", 0) < 1e12:
-                    continue
-                seen.add(identity)
-                if other.get("sockets", 0) < own.get("sockets", 0):
-                    continue
-                if any(other.get(k, 0) < v * .75 for k, v in own.items() if k in _DPS.values() or "level of all" in k):
-                    continue
-                weight = (.5 ** ((now-stamp)/(2*DAY))) * (1 if peer == base else .8)
-                score = similarity(own, other)
-                rows.append((other, row["ex"], weight))
-                if score >= .5 and (sum(k in other for k in own) >= 2 or any(k in own for k in _DPS.values())):
-                    ranked.append((score**3 * weight, row["ex"], score))
+            seen.add(identity)
+            if other.get("sockets", 0) < own.get("sockets", 0):
+                continue
+            if any(other.get(k, 0) < v * .75 for k, v in own.items() if k in _DPS.values() or "level of all" in k):
+                continue
+            weight = (.5 ** ((now-stamp)/(2*DAY))) * (1 if peer == base else .8)
+            score = similarity(own, other)
+            rows.append((other, row["ex"], weight))
+            if score >= .5 and (sum(k in other for k in own) >= 2 or any(k in own for k in _DPS.values())):
+                ranked.append((score**3 * weight, row["ex"], score))
     best = sorted(ranked, reverse=True)[:25]
     if len(best) < MIN_PEERS:
         return None
@@ -257,7 +264,11 @@ def predict(league, item, parsed, spec, now=None):
     effects = _effects(rows[:400], own, labels)
     assessed = {e["stat"] for e in effects}
     unknown = [line for line in (item or {}).get("explicits") or [] if line not in assessed]
-    return dict(league=league, _features=own, count=len(peers), low=round(lo, 3), median=round(middle, 3),
+    prediction = dict(league=league, _features=own, count=len(peers), low=round(lo, 3), median=round(middle, 3),
                 high=round(hi, 3), confidence="medium" if len(best) >= 12 and hi <= lo*2
                 and sum(score for _, _, score in best)/len(best) >= .7 else "low",
                 effects=effects, unknown=unknown)
+    if required:
+        return prediction
+    from app.price_training import adjust
+    return adjust(prediction, category, spec["rarity"], base, now)

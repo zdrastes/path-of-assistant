@@ -51,10 +51,14 @@ def _load(league: str) -> dict[str, float]:
 async def rates_for(league: str) -> dict[str, float]:
     if not league:
         return {}
+    from app.market_sources import cached
+    fallback = await asyncio.to_thread(cached, league)
+    if fallback:
+        fallback["exalted"] = 1.
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_load, league), timeout=3)
+        return {**fallback, **await asyncio.wait_for(asyncio.to_thread(_load, league), timeout=3)}
     except (TimeoutError, RuntimeError):
-        return {}
+        return fallback
 
 
 def _discount(amount: float, currency: str, rates: dict) -> dict | None:

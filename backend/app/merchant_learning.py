@@ -41,13 +41,15 @@ def item_profile(row, previous=None):
     lines = [market_text(s, True) for s in data.mods]
     rolls = _offer_rolls({"explicitMods": lines, "extended": data.stats})
     rolls.update(offer_measures({"explicitMods": lines, "extended": data.stats}))
+    if data.sockets:
+        rolls["sockets"] = data.sockets
     if "Immune to Curses" in lines:
         rolls["Immune to Curses (implicit)"] = 1
     profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
                    unique=_name(row.name) if data.rarity == "unique" else "")
     if previous and all(previous.get(k) == v for k, v in profile.items()):
         rolls = {**previous["rolls"], **rolls}
-    if not rolls and not profile["unique"]:
+    if not rolls and not profile["unique"] and data.rarity != "normal":
         return None
     return {**profile, "rolls": rolls}
 
@@ -73,8 +75,14 @@ def examples(data, now):
             elif not sold and stamp + DAY <= row["seen"] <= now:
                 outcome = False
         if sold or outcome is not None:
+            age = elapsed if sold else row["seen"] - stamp
+            horizons = {}
+            if not row.get("changed") and age is not None and age >= 0:
+                for hours in (24, 48, 72):
+                    if sold or age >= hours * 3600:
+                        horizons[str(hours)] = sold and age <= hours * 3600
             result.append(dict(league=row["league"], profile=row["profile"], sold=sold,
-                               outcome=outcome, amount=row["amount"], currency=row["currency"]))
+                               outcome=outcome, horizons=horizons, amount=row["amount"], currency=row["currency"]))
     return result
 
 
@@ -140,11 +148,12 @@ def calibrate(market, signals, records, basis):
     for key in _DEFENCES.values():
         if spec.get("min_" + key.removesuffix("_rating")):
             wanted[key] = parsed["defences"][key]
-    amounts, outcomes, receipts = [], [], []
+    amounts, outcomes, receipts, matched = [], [], [], []
     for row in records:
         # Never apply today's exchange rate to a historical receipt.
         if row["league"] != market["league"] or not _matches(row["profile"], identity, wanted):
             continue
+        matched.append(row)
         if row["outcome"] is not None:
             receipts.append((row["currency"], row["amount"], row["outcome"]))
         if row["currency"] != signals["unit"]:
@@ -158,6 +167,17 @@ def calibrate(market, signals, records, basis):
         updated = evidence(raw, adjusted, rates, item, parsed, spec)
         if updated:
             market, signals = adjusted, updated
+    horizons = {}
+    for key, price in (market.get("plans") or {}).items():
+        nearby = [r for r in matched if r["currency"] == price["currency"]
+                  and abs(r["amount"]/price["amount"] - 1) <= .15]
+        for h in ("24", "48", "72"):
+            trials = [r["horizons"][h] for r in nearby if h in r.get("horizons", {})]
+            if trials:
+                horizons.setdefault(key, {})[h] = dict(wins=sum(trials), n=len(trials),
+                    probability=round(100*(sum(trials)+1)/(len(trials)+2)) if len(trials)>=5 else None)
+    if horizons:
+        signals = {**signals, "horizons":horizons, "imported":sum(bool(r.get("imported")) for r in matched)}
     return market, signals, receipts, len(amounts)
 
 

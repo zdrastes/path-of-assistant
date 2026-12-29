@@ -109,8 +109,9 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
     if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
     const {account,league} = link;
     signal.throwIfAborted();
+    const includeDetails = !listingsOnly && !((await storage.get("blocked")).blocked > Date.now());
     const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
-      includeListings, waitForRows, listingsOnly}).catch(() => null);
+      includeListings, includeDetails, waitForRows, listingsOnly}).catch(() => null);
     if (info?.error) { error = info.error; continue; }
     if (!info || info.account !== account || info.league !== league) continue;
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;

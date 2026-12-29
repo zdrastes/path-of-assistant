@@ -855,10 +855,12 @@ export interface PriceDeskData {
 }
 
 export interface ItemSale {
+  scout?: { ex: number; at: number; league: string };
   refining?: boolean;
   prediction?: {
     low: number; median: number; high: number; count: number;
     sales?: number; trials?: number;
+    catboost?: boolean;
     confidence: "low" | "medium";
     effects: { stat: string; delta: number; count: number }[];
     unknown?: string[];
@@ -868,6 +870,8 @@ export interface ItemSale {
   trend?: MarketTrend | null;
   margin?: number;
   outlook?: {
+    horizons?: Partial<Record<SaleTier, Record<string,{wins:number; n:number; probability:number|null}>>>;
+    imported?: number;
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
       cheaper: number; stronger: number; wins: number; trials: number;

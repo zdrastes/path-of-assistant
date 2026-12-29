@@ -23,7 +23,7 @@ Stamp = Annotated[int, Field(gt=1600000000, le=4102444800)]
 
 class Details(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    rarity: Literal["magic", "rare", "unique"]
+    rarity: Literal["normal", "magic", "rare", "unique"]
     corrupted: bool
     mods: list[Text] = Field(max_length=20)
     level: int | None = Field(default=None, ge=1, le=100)
@@ -192,6 +192,10 @@ class MerchantStore:
                 profile = item_profile(row, (offer or {}).get("profile"))
                 sales[receipt] = {**row.model_dump(exclude={"id", "details"}), "league": batch.league,
                                   "profile": profile,
+                                  "indexed": start,
+                                  "mods": row.details.mods if row.details else (offer or {}).get("mods", []),
+                                  "level": row.details.level if row.details else (offer or {}).get("level"),
+                                  "sockets": row.details.sockets if row.details else (offer or {}).get("sockets"),
                                   "changed": bool(offer and (offer.get("changed") or
                                                    (offer["amount"], offer["currency"]) != (row.amount, row.currency))),
                                   **(dict(first_seen=offer.get("first_seen", offer["seen"]),
@@ -208,7 +212,7 @@ class MerchantStore:
                 offers[period] = {
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
                     "prices": price_history(prior, row, now),
-                    "name": row.name, "base": row.base, "mods": row.details.mods if row.details else [],
+                    "name": row.name, "base": row.base, "mods": row.details.mods if row.details else (previous or {}).get("mods", []),
                     "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
                     "level": row.details.level if row.details else None,
                     "sockets": row.details.sockets if row.details else None,

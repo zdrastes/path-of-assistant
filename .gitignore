@@ -39,6 +39,7 @@ promo/
 dist/
 backend/data/item_translations.json
 backend/data/trade_price_state.*
+backend/ml-runtime/
 backend/data/app_settings.json*
 backend/data/update_pending.txt
 backend/data/server_port.txt

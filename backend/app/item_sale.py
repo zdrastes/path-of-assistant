@@ -98,6 +98,8 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
     result["pending"] = pending
     market = sale.get("market") or {}
     prediction = sale.get("_prediction")
+    if market.get("league") and (sale.get("scout") or {}).get("league") != market["league"]:
+        result.pop("scout", None)
     if prediction and (not market.get("league") or prediction["league"] == market["league"]):
         from app.local_appraisal import personalize
         if sale.get("_basis") and sale.get("_merchant"):

@@ -1,0 +1,111 @@
+"use client";
+
+import {useEffect, useState} from "react";
+import {BrainCircuit, Upload} from "lucide-react";
+import {API_BASE} from "@/lib/api";
+import {useI18n} from "@/lib/i18n";
+
+interface Report {
+  league:string; enabled:boolean; running:boolean; error?:string;
+  sales:number; profiles:number; timed:number;
+  horizons:Record<string,{wins:number;missed:number}>;
+  feeds:Record<string,{at:number;count:number}>;
+  models:{category:string;rarity:string;count:number;tested:number;cat?:number;knn?:number;using:boolean;at:number}[];
+  exchanges:{unit:string;ex:number;volume:number}[];
+  imports:{source:string;kind:string;count:number}[];
+  accuracy:{price_n:number;error?:number};
+}
+
+const box="rounded-lg border border-[#523623] bg-[#180e0b] p-3 space-y-2";
+const url=API_BASE+"/api/training";
+export default function TrainingPanel(){
+  const ru=useI18n().lang==="ru";
+  const t=(r:string,en:string)=>ru?r:en;
+  const [data,setData]=useState<Report>();
+  const [failed,setFailed]=useState(false);
+  const [source,setSource]=useState("");
+  const [file,setFile]=useState<File>();
+  const [confirmed,confirm]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [revision,refresh]=useState(0);
+  useEffect(()=>{
+    const ctl=new AbortController();
+    const update=async()=>{
+      try{
+        const res=await fetch(url,{cache:"no-store",signal:ctl.signal});
+        if(!res.ok)throw Error();
+        setData(await res.json());setFailed(false);
+      }catch{if(!ctl.signal.aborted)setFailed(true);}
+    };
+    void update();
+    const timer=setInterval(update,15000);
+    return ()=>{clearInterval(timer);ctl.abort();};
+  },[revision]);
+  if(!data)return <p className="p-3 text-xs text-[#ecc898]">{failed?t("Сервер недоступен","Server unavailable"):t("Читаю архив…","Reading archive…")}</p>;
+  const stamp=(n:number)=>new Date(n*1000).toLocaleString(ru?"ru":"en",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  const upload=async()=>{
+    if(!file||!confirmed||busy)return;
+    if(file.size>3800000)return setNotice(t("Размер файла до 3,8 МБ","Maximum size 3.8 MB"));
+    setBusy(true);setNotice("");
+    try{
+      const res=await fetch(url+"/import",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({league:data.league,source,confirmed,text:await file.text()})});
+      if(!res.ok)throw Error();
+      const r=await res.json();
+      setNotice(r.invalid?t("Все изменения отменены. Проверьте запись №","Nothing imported. Check row ")+r.invalid:
+        t("Добавлено ","Added ")+r.added+t(" · Повторы "," · Duplicates ")+r.duplicates);
+      refresh(x=>x+1);
+    }catch{setNotice(t("Проверьте размер, лигу и формат файла.","Check size, league and format."));}
+    finally{setBusy(false);}
+  };
+  const labels:Record<string,string>={ggg:t("Биржа GGG","GGG exchange"),scout:t("Scout · валюта","Scout · currency"),unique:t("Scout · уникальные","Scout · uniques")};
+  return <section className="space-y-3 p-2 text-xs leading-relaxed text-[#d9c6b5]">
+    <h2 className="flex items-center gap-2 font-serif text-lg font-bold text-[#edc584]"><BrainCircuit size={18}/>{t("Обучение модели","Model training")}</h2>
+    <p>{data.league||t("Лига не определена","No league")} · {t("30 дней","30 days")}</p>
+    {failed&&<p className="text-amber-300">{t("Данные устарели. Сервер недоступен.","Offline. Showing previous report.")}</p>}
+    <div className={box}>
+      <strong className="text-[#ffdb88]">{t("Продажи у торговца","Merchant sales")}</strong>
+      <div className="grid grid-cols-3 gap-1">
+        {[[t("Продано","Sold"),data.sales],[t("Со свойствами","With rolls"),data.profiles],[t("С точным сроком и свойствами","Timed with rolls"),data.timed]].map(([label,n])=>
+          <div className="rounded bg-black/30 p-1.5" key={label}><b className="block font-mono text-lg text-emerald-300">{n}</b>{label}</div>)}
+      </div>
+      {Object.entries(data.horizons).map(([h,v])=><div key={h} className="flex justify-between gap-1">
+        <b>{h}{t(" ч","h")}</b><span>{t("Продано","Sold")} {v.wins} · {t("Не продано в срок","Missed")} {v.missed}</span>
+      </div>)}
+      <p>{t("Учитываются вещи с подтверждённым временем и неизменной ценой. Пропажа из списка не доказывает продажу.","Only timed items with an unchanged price qualify. Disappearance is inconclusive.")}</p>
+      <p>{t("Ошибка цены по сделкам в ex","Error vs ex sales")} · {data.accuracy.price_n?data.accuracy.error?.toFixed(1)+"% ("+data.accuracy.price_n+")":t("мало данных","insufficient data")}</p>
+    </div>
+    <div className={box}>
+      <strong className="text-[#ffdb88]">{t("Проверка по объявлениям","Validation against asks")}</strong>
+      <p>{data.running?t("Обучение в фоне…","Training…"):data.error?t("CatBoost недоступен. Работает локальный поиск.","CatBoost unavailable. Local search is active."):data.models.length?t("Обновлено ","Updated ")+stamp(data.models[0].at):t("Ожидание первой проверки","Awaiting first run")}</p>
+      <p>{t("Медианная ошибка на новых объявлениях. Чем меньше, тем лучше. CatBoost включается для категории при достаточной выборке и выигрыше более 10%.","Median error on later listings. Lower is better. CatBoost needs sufficient evidence and over 10% improvement.")}</p>
+      <table className="w-full text-left text-[11px] tabular-nums">
+        <thead className="text-[#bda489]"><tr><th>{t("Категория","Class")}</th><th>{t("Всего / тест","Rows / test")}</th><th>kNN</th><th>CatBoost</th></tr></thead>
+        <tbody>{data.models.map(m=><tr key={m.category+m.rarity} className="border-t border-[#412f21]">
+          <td className="py-1">{m.category} · {m.rarity}</td><td>{m.count} / {m.tested}</td>
+          <td>{m.knn==null?"—":m.knn+"%"}</td><td className={m.using?"text-emerald-300":""}>{m.cat==null?"—":m.cat+"%"}{m.using?" ✓":""}</td>
+        </tr>)}</tbody>
+      </table>
+      <p>{t("Прочерк означает, что сравнимых примеров мало. Проверка начинается с 60 предметов в категории.","A dash means insufficient examples. Validation starts at 60 items per class.")}</p>
+    </div>
+    <div className={box}>
+      <strong className="text-[#ffdb88]">{t("Источники","Feeds")}</strong>
+      {Object.entries(labels).map(([k,label])=><p key={k}>{label} · {data.feeds[k]?data.feeds[k].count+" · "+stamp(data.feeds[k].at):data.enabled?t("ожидаем данные","waiting"):t("выключено","off")}</p>)}
+      {data.exchanges.map(x=><div className="flex justify-between" key={x.unit}><span>1 {x.unit} ≈ {Number(x.ex.toPrecision(4))} ex</span><span>{t("Обменено","Traded")} {x.volume.toLocaleString()}</span></div>)}
+    </div>
+    <details className={box}>
+      <summary className="cursor-pointer font-semibold text-[#ffdb88]">{t("Импорт данных","Import data")} · CSV / JSON</summary>
+      <p>{t("UTF-8, до 10 000 записей. Укажите лигу, время UTC, стоимость в ex на момент наблюдения и числовые свойства. Подходят редкие и волшебные неосквернённые предметы за последние 30 дней.","UTF-8, up to 10,000 rows. Use UTC, observed ex prices and numeric stats. Uncorrupted rare or magic items within 30 days only.")}</p>
+      <p>ask · {t("объявление","listing")} / sold · {t("продажа","sale")} / unsold · {t("не продано, hours ≥ 24","unsold, hours ≥ 24")}</p>
+      <code className="block break-all whitespace-pre-wrap text-[11px]">{JSON.stringify([{league:data.league,at:"YYYY-MM-DDTHH:mm:ssZ",category:"Rings",base:"Iron Ring",rarity:"rare",corrupted:false,kind:"sold",ex:2,hours:6,rolls:{"+# to maximum life":90,"elemental_res":50}}],null,1)}</code>
+      <p>{t("Для CSV те же заголовки, rolls — JSON в кавычках. При ошибке файл отклоняется целиком.","CSV uses the same keys and a quoted JSON rolls field. Invalid files are rejected in full.")}</p>
+      <input className="w-full rounded bg-black/40 p-2" value={source} maxLength={80} onChange={e=>setSource(e.target.value)} placeholder={t("Название источника","Source name")}/>
+      <input className="block w-full" type="file" accept=".csv,.json" onChange={e=>{setFile(e.target.files?.[0]);confirm(false);setNotice("");}}/>
+      <label className="block"><input type="checkbox" checked={confirmed} onChange={e=>confirm(e.target.checked)}/> {t("Источник проверен, данные разрешено использовать и в них нет личных сведений","Source verified, permitted data only, no personal information")}</label>
+      <button disabled={!confirmed||busy||!source.trim()||!file||!data.league} onClick={upload} className="flex items-center gap-2 rounded border border-[#805927] px-3 py-1 text-[#ffdb88] disabled:opacity-40"><Upload size={13}/>{t("Импортировать","Import")}</button>
+      <p role="status">{notice}</p>
+      {data.imports.map(r=><p key={r.source+r.kind}>{r.source} · {r.kind} · {r.count}</p>)}
+    </details>
+  </section>;
+}

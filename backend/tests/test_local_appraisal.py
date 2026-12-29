@@ -37,7 +37,8 @@ def test_learn_local_dedupe_explain_and_expire(tmp_path, monkeypatch):
     assert result["count"] == 16 and result["median"] == 10
     assert result["effects"] == [dict(stat="10% increased Attack Speed", delta=8, count=8)]
     assert not model.predict("Other", ITEM, PARSED, SPEC)
-    assert not model.predict("Test", ITEM, PARSED, SPEC, now + 8*86400)
+    assert model.predict("Test", ITEM, PARSED, SPEC, now + 8*86400)
+    assert not model.predict("Test", ITEM, PARSED, SPEC, now + 31*86400)
     assert not model.predict("Test", ITEM, PARSED, dict(SPEC, corrupted=True))
     assert not model.predict("Test", ITEM, PARSED, dict(SPEC, required_stats=["Other"]))
     assert not model.predict("Test", ITEM, dict(PARSED, sockets=2), SPEC)

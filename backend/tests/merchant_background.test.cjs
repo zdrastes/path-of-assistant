@@ -462,7 +462,8 @@ test("A paused manual read never initiates listing requests or resets the cooldo
   const {ctx,chrome,data}=worker();
   const blocked=data.blocked=Date.now()+60000;
   chrome.tabs={query:async()=>[{id:1,url:"https://pathofexile2.com/trade/history"}],
-    sendMessage:async(id,{account,league,includeListings})=>{
+    sendMessage:async(id,{account,league,includeListings,includeDetails})=>{
+      assert.equal(includeDetails,false);
       assert.equal(includeListings,false);
       return {account,league,sales:[{visible:true}]};
     }};

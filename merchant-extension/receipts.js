@@ -7,13 +7,14 @@ function epoch(value) {
 
 // Only send fields used for local comparisons, never raw items or listing metadata.
 function comparable(item, clean) {
-  const rarity = ({1: "magic", 2: "rare", 3: "unique"})[item?.frameType]
+  const rarity = ({0: "normal", 1: "magic", 2: "rare", 3: "unique"})[item?.frameType]
     ?? clean(item?.rarity).toLowerCase();
-  if (!["magic", "rare", "unique"].includes(rarity) || item.unidentified || item.identified === false || item.mirrored)
+  if (!["normal", "magic", "rare", "unique"].includes(rarity) || item.unidentified || item.identified === false || item.mirrored)
     return {};
   const lines = field => Array.isArray(field)
     ? field.map(line => clean(line?.description ?? line)).filter(Boolean) : [];
-  const mods = [...lines(item.explicitMods), ...lines(item.fracturedMods),
+  const mods = [...lines(item.explicitMods), ...lines(item.fracturedMods), ...lines(item.craftedMods),
+    ...lines(item.desecratedMods),
     ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег/i.test(line))].slice(0, 20);
   const stats = {};
   for (const key of ["pdps", "edps", "dps", "ar", "ev", "es"]) {
@@ -34,7 +35,7 @@ function readRows(rows, league, seller = null) {
     if (item?.league && item.league !== league) continue;
     if (seller && row?.listing?.account?.name !== seller) continue;
     if (!seller && (row?.direction === "buy" || row?.direction === "bought")) continue;
-    const id = item?.id || row?.item_id;
+    const id = seller ? item?.id : row?.item_id || item?.id;
     const time = epoch(seller ? row?.listing?.indexed : row?.time);
     const price = seller ? row?.listing?.price : row?.price;
     const amount = Number(price?.amount);

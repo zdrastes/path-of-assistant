@@ -3,6 +3,8 @@
 import { Wallet, Boxes } from "lucide-react";
 import LootPanel from "./LootPanel";
 import { Economy, SyncStamp } from "./Economy";
+import TrainingPanel from "./TrainingPanel";
+import { BrainCircuit } from "lucide-react";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -62,7 +64,7 @@ import MarkdownRenderer from "./MarkdownRenderer";
 import CraftPanel, { useCraftPlan } from "./CraftPanel";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "history" | "chat" | "build" | "craft" | "economy" | "loot";
+type DrawerTab = "compare" | "history" | "chat" | "build" | "craft" | "economy" | "loot" | "training";
 
 interface OverlayChatMsg {
   id: string;
@@ -1279,6 +1281,7 @@ export default function OverlayHUD() {
             { id: "craft", label: t("craft.tab"), icon: Hammer },
             { id: "loot", label: lang === "ru" ? "Сундук" : "Stash", icon: Boxes },
             { id: "economy", label: lang === "ru" ? "Экономика" : "Economy", icon: Wallet },
+            { id: "training", label: lang === "ru" ? "Обучение" : "Training", icon: BrainCircuit },
             { id: "chat", label: t("overlay.tab_ai"), icon: MessageSquare },
             { id: "build", label: t("overlay.tab_build"), icon: Shield },
           ] as const
@@ -1313,6 +1316,7 @@ export default function OverlayHUD() {
 
       {drawerTab === "loot" && <LootPanel revision={historyRevision} />}
       {drawerTab === "economy" && <Economy />}
+      {drawerTab === "training" && <TrainingPanel />}
       {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
       {drawerTab === "craft" && (
         <div data-craft-scroll className="min-h-0 flex-1 overflow-y-auto p-3">

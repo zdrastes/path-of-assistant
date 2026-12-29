@@ -61,7 +61,28 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
       // During initial page load, give receipts time to render before the single listing query.
       if (!sales.length && (!msg.includeListings || msg.waitForRows)) return reply({error:"receipts"});
       const result = {sales,account,league};
-      if (msg.includeListings && typeof readListings === "function") {
+      // The DOM contains only display names. Read the same account's item IDs
+      // and rolls once per history check, without extending host permissions.
+      if (msg.includeDetails && sales.length && typeof request === "function" && typeof readRows === "function") {
+        try {
+          const response = await request(location.origin, apiPath(location.origin) + "/history/poe2/" + encodeURIComponent(league));
+          const feed = await response.json();
+          if (Array.isArray(feed?.result)) {
+            const detailed = readRows(feed.result, league).rows;
+            const unmatched = [...sales];
+            for (const entry of detailed) {
+              const i = unmatched.findIndex(s => s.sold === entry.sold && s.amount === entry.amount &&
+                s.currency === entry.currency && s.name === [entry.name,entry.base].filter(Boolean).join(" "));
+              if (i !== -1) unmatched.splice(i,1);
+            }
+            if (detailed.length) result.sales = [...detailed, ...unmatched].slice(0,250);
+          }
+        } catch (e) {
+          result.wait = remaining(e);
+        }
+        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account"});
+      }
+      if (msg.includeListings && !result.wait && typeof readListings === "function") {
         try {
           const {batch,wait,listingError,listingTotal} = await readListings(location.origin, encodeURIComponent(league), seller,
             {league, history:true, partial:false, listings:[]});

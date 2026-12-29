@@ -1,4 +1,4 @@
-"""Local seven-day market samples and confirmed expenses. No clipboard or seller identifiers."""
+"""Local thirty-day market samples and confirmed expenses. No clipboard or seller identifiers."""
 from collections import Counter, defaultdict
 from contextlib import closing
 import json
@@ -29,8 +29,8 @@ def archive(db, league, spec, at, rows, rates):
     for base, offers in grouped.items():
         db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?)",
                    (league, base, spec["rarity"], craft_cache._key(spec), at, json.dumps(offers, allow_nan=False)))
-    db.execute("DELETE FROM samples WHERE at<? OR rowid IN (SELECT rowid FROM samples ORDER BY at DESC LIMIT -1 OFFSET 5000)",
-               (time.time() - 7*DAY,))
+    db.execute("DELETE FROM samples WHERE at<? OR rowid IN (SELECT rowid FROM samples ORDER BY at DESC LIMIT -1 OFFSET 20000)",
+               (time.time() - 30*DAY,))
 
 
 def load(league, base, now=None):

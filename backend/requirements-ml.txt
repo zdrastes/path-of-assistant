@@ -1,0 +1,4 @@
+# Optional isolated worker. Install with pip install -r requirements-ml.txt --target ml-runtime
+catboost==1.2.8
+numpy>=1.26,<2.3
+pandas>=2,<3

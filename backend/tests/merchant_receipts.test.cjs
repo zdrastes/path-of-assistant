@@ -4,6 +4,12 @@ const {readRows} = require("../../merchant-extension/receipts.js");
 const item = {id:"abcd", name:"Ring", league:"Standard", baseType:"Iron Ring"};
 const price = {amount:2, currency:"exalted"};
 const row = {time:"2025-01-02T03:04:05Z", price, item};
+test("Sale uses the receipt reference and includes crafting and desecration rolls", () => {
+  const gear={...item,frameType:2,craftedMods:["+50 to maximum Life"],desecratedMods:["+25 to Strength"]};
+  const sale=readRows([{...row,item:gear,item_id:"receipt"}],"Standard").rows[0];
+  assert.equal(sale.id,"receipt");
+  assert.deepEqual(sale.details.mods,["+50 to maximum Life","+25 to Strength"]);
+});
 test("Only selected comparison fields leave the page for both sales and listings", () => {
   const gear = {...item, frameType:2, corrupted:true, ilvl:65, sockets:[{id:"not sent"},{}], explicitMods:[{description:"+90 to maximum Life"}],
     fracturedMods:["+30 to Strength"], implicitMods:["Has 2 Charm Slots", "+20 to Strength"],
