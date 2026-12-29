@@ -17,7 +17,10 @@ _OMENS = {"Prefix": "omen-of-sinistral-erasure", "Suffix": "omen-of-dextral-eras
 _SIM_OMENS = {f"omen-of-{side}-{kind}" for side in ("sinistral", "dextral")
               for kind in ("annulment", "exaltation", "coronation", "crystallisation")} | {"omen-of-greater-exaltation"}
 _cache = {}
-_locks = {k: threading.Lock() for k in ("Ritual", "Essences", "Breach", "Runes")}
+_locks = {k: threading.Lock() for k in ("Ritual", "Essences", "Breach", "Runes", "Abyss", "Expedition", "Delirium", "Currency")}
+
+
+_names = {}
 
 
 def _prices(league, category):
@@ -32,12 +35,11 @@ def _prices(league, category):
             raw = response.json()
             primary = raw["core"]["primary"]
             data = {}
+            _names[key] = {r["id"]:r["name"] for r in raw.get("items") or [] if isinstance(r, dict)
+                           and isinstance(r.get("id"), str) and isinstance(r.get("name"), str)}
             for row in raw["lines"]:
                 unit, price = row.get("id"), row.get("primaryValue")
                 if not isinstance(unit, str) or not isinstance(primary, str):
-                    continue
-                if (unit not in _OMENS.values() and unit not in _SIM_OMENS
-                        and "essence-" not in unit and not unit.endswith(("-catalyst", "-rune"))):
                     continue
                 if type(price) in (float, int) and 0 < price < 1e12:
                     data[unit] = (primary, price)
@@ -47,7 +49,7 @@ def _prices(league, category):
         return data
 
 
-async def materials(essences=False, catalysts=False):
+async def materials(essences=False, catalysts=False, *, abyss=False):
     """Fetch once per league in parallel with the item search. Never send the item."""
     if not price_check_enabled():
         return "", {}
@@ -55,7 +57,7 @@ async def materials(essences=False, catalysts=False):
         league = await asyncio.to_thread(cached_league)
         if not league:
             return "", {}
-        categories = ["Ritual"]
+        categories = ["Ritual", "Abyss"] if abyss else ["Ritual"]
         if essences:
             categories.append("Essences")
         if catalysts:

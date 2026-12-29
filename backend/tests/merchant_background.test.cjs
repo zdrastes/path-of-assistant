@@ -72,6 +72,23 @@ test("Listing searches use the site's own trade API, query ID and PoE 2 realm",a
   }
 });
 
+test("All 51 active offers load serially, with one final short page",async()=>{
+  const sizes=[];
+  const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+    readRows:rows=>({rows}),fetch:async(url,opts)=>{
+      if(opts.method==="POST")return Response.json({id:"test",total:51,result:Array.from({length:51},(_,i)=>String(i))});
+      const ids=url.split("/fetch/")[1].split("?")[0].split(",");
+      sizes.push(ids.length);
+      return Response.json({result:ids.map(id=>({id}))});
+    }});
+  vm.runInContext(source("trade.js"),ctx);
+  const {batch}=await ctx.readListings("https://pathofexile2.com","Test","seller",{league:"Test",listings:[],partial:false});
+  assert.deepEqual(sizes,[10,10,10,10,10,1]);
+  assert.equal(batch.listing_total,51);
+  assert.equal(batch.listings.length,51);
+  assert.equal(batch.partial,false);
+});
+
 test("A failed second page cannot replace the last usable snapshot with only ten items",async()=>{
   const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
     readRows:rows=>({rows,skipped:0}),fetch:async(url,opts)=>{

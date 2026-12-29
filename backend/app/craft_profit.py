@@ -5,7 +5,7 @@ import math
 import re
 import statistics
 
-from app import craft_cache, craft_replace, craft_simulator, craft_special
+from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -42,6 +42,9 @@ def inspect_item(raw):
     # Advanced copies include the range after each actual roll (e.g. 17(13-20)).
     raw = re.sub(r"(?<=\d)\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)", "", raw)
     parsed = parse_single_item(raw)
+    abyss_preview.mark(raw, parsed)
+    if re.search(r"\((?:fractured|crafted)\)|\{\s*(?:fractured|crafted)", raw, re.I):
+        parsed["other_special"] = True
     if any(tag in raw.lower() for tag in ("(fractured)", "(desecrated)", "(crafted)", "{fractured", "{desecrated")):
         parsed["special_affixes"] = True
     item = pob_engine.item_mods(raw, crafting=True) or {}
@@ -384,8 +387,11 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         replace = craft_replace.eligible(item, parsed, value, space)
         full = space["status"] == "full" and not magic
         special = craft_special.eligible(item, parsed)
-        special_only = special and (space["status"] == "unique" or item.get("type") == "Jewel"
-                                    or parsed.get("special_affixes") or space["status"] == "unknown")
+        abyss = (item.get("rarity") == "RARE" and abyss_preview.bone(item) and item.get("ok")
+                 and space.get("status") != "locked" and parsed.get("item_level")
+                 and not parsed.get("properties", {}).get("unidentified"))
+        special_only = (special or abyss) and (space["status"] == "unique" or item.get("type") == "Jewel"
+                                    or parsed.get("special_affixes") or space["status"] == "unknown" or (full and not replace))
         if not special_only and (space.get("status") in {"unknown", "locked", "unique"} or not parsed.get("item_level")
                 or (full and not replace)
                 or item.get("type") == "Relic"):
@@ -416,9 +422,10 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         market_task = asyncio.create_task(market())
         if not special_only:
             simulation = asyncio.create_task(asyncio.to_thread(craft_simulator.simulate, item, parsed, value, ru))
-        if special:
+        if special or (abyss and parsed.get("abyss_lines")):
             materials = asyncio.create_task(craft_replace.materials(
-                bool(magic or item["special"].get("essences")), craft_special.jewellery(item)))
+                bool(magic or (item.get("special") or {}).get("essences")), craft_special.jewellery(item),
+                **({"abyss": True} if abyss else {})))
         elif replace or (magic and not limited and item.get("mods")):
             materials = asyncio.create_task(craft_replace.materials(True) if magic else craft_replace.materials())
 
@@ -438,6 +445,11 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                 try:
                     quotes = await asyncio.wait_for(materials, timeout=1.5)
                 except TimeoutError:
+                    pass
+            if abyss:
+                try:
+                    card["abyss"] = await asyncio.to_thread(abyss_preview.preview, item, parsed, sale, quotes, ru)
+                except (ValueError, KeyError, TypeError, AttributeError):
                     pass
             try:
                 if simulation:

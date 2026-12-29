@@ -90,18 +90,31 @@ async function readListings(origin, encoded, seller, batch) {
     if (!Array.isArray(search?.result) || !search.id || (!search.result.length && search.total > 0))
       throw new Error("format");
     if (Number.isSafeInteger(search.total) && search.total >= search.result.length) listingTotal = search.total;
-    batch.partial ||= search.total > 20 || search.result.length > 20;
-    for (let offset = 0; offset < Math.min(search.result.length, 20); offset += 10) {
-      const ids = search.result.slice(offset, offset+10);
+    // Fetch every returned ID, ten at a time. Never parallelise authenticated requests.
+    const all = [...new Set(search.result)].slice(0, 250);
+    let incomplete = all.length !== search.result.length || listingTotal > all.length;
+    const deadline = Date.now() + 18000;
+    const seen = new Set();
+    for (let offset = 0; offset < all.length; offset += 10) {
+      // Wait out short rate windows without losing already read pages. Longer locks go to the scheduler.
+      if (cooldown > Date.now() && cooldown < deadline)
+        await new Promise(resolve => setTimeout(resolve, cooldown - Date.now() + 100));
+      const ids = all.slice(offset, offset+10);
       if (!ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) throw new Error("format");
       const data = await (await request(origin, apiPath(origin) + "/fetch/" + ids.join(",") +
         "?query=" + encodeURIComponent(search.id) + (origin === "https://pathofexile2.com" ? "&realm=poe2" : ""))).json();
       if (!Array.isArray(data.result) || data.result.length > ids.length) throw new Error("format");
       const result = readRows(data.result, league, seller);
       if (!result.rows.length) throw new Error("rows");
-      batch.listings.push(...result.rows);
-      batch.partial ||= result.rows.length !== ids.length;
+      for (const row of result.rows) {
+        if (row.id && seen.has(row.id)) { incomplete = true; continue; }
+        seen.add(row.id);
+        batch.listings.push(row);
+      }
+      incomplete ||= result.rows.length !== ids.length;
     }
+    batch.listings_partial = incomplete;
+    batch.partial ||= incomplete;
   } catch (e) {
     // A failed second page must not replace the last usable snapshot with the first ten rows.
     batch.listings = [];
@@ -110,6 +123,7 @@ async function readListings(origin, encoded, seller, batch) {
     return {batch, listingError, wait:remaining(e)};
   }
   batch.listings_checked = true;
+  if (listingTotal != null) batch.listing_total = listingTotal;
   return {batch, listingTotal, wait: remaining()};
 }
 

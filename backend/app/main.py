@@ -67,7 +67,7 @@ from app.item_upgrades import find_upgrades
 from app.item_value import assess_item, price_spec
 from app.passive_respec import MAX_POINTS, passive_respec, remember_for_chat
 from app.mobalytics_parser import MobalyticsBlockedError, fetch_and_parse_mobalytics_build
-from app import merchant, loot, poe2brain
+from app import merchant, loot, poe2brain, price_desk
 from app.merchant import merchant_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
@@ -1589,6 +1589,10 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
             equipment = await asyncio.to_thread(equipment_preview.preview, item, parsed, sale, quotes)
             if equipment:
                 sale["equipment"] = equipment
+            if not craft:
+                desk = price_desk.start(item, parsed, value, sale)
+                if desk:
+                    sale["desk"] = desk
         except Exception:
             logger.warning("Equipment preview unavailable", exc_info=True)
         return sale
@@ -2569,10 +2573,24 @@ async def _watch_filter():
         await asyncio.sleep(300)
 
 
+@app.post("/api/overlay/price-desk", dependencies=[Depends(_same_site_request)])
+async def refine_price(request: Request, choice: price_desk.Refine):
+    merchant.guard_local(request)
+    return await price_desk.refine(choice)
+
+
 @app.get("/api/loot", dependencies=[Depends(_same_site_request)])
 async def loot_dashboard(request: Request):
     merchant.guard_local(request)
     return await asyncio.to_thread(_loot_dashboard)
+
+
+@app.get("/api/loot/rewards", dependencies=[Depends(_same_site_request)])
+async def reward_catalog(request: Request):
+    merchant.guard_local(request)
+    from app.reward_prices import rewards
+    league = await asyncio.to_thread(cached_league)
+    return await rewards(league, ui_language() == "ru") if league else {"items": [], "error":"league"}
 
 
 @app.get("/api/loot/finishing", dependencies=[Depends(_same_site_request)])

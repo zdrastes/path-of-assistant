@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Boxes, FileUp, RefreshCw, ListFilter } from "lucide-react";
+import StashPricing from "./StashPricing";
 import { opportunities, type Finishing } from "@/lib/finishing";
 import { material } from "./CraftCalculator";
 import { API_BASE } from "@/lib/api";
@@ -14,7 +15,7 @@ interface Row extends Price {
   rarity?:string; corrupted?:boolean; level?:number; first_seen?:number; prices?:(Price & {at:number})[];
 }
 interface View {
-  league: string; paired: boolean; at: number | null; items: Row[]; stale: boolean; partial: boolean;
+  total?:number; league: string; paired: boolean; at: number | null; items: Row[]; stale: boolean; partial: boolean;
   installed: boolean; filter_name: string; brain: number; hero?: string; level: number;
   strictness: string; levels: string[]; available: string[]; automatic: boolean;
   modified: number | null; filter_error: string | null;
@@ -238,7 +239,7 @@ export default function LootPanel({revision}: {revision:number}) {
       </div>
       {mode==="live"?<div>
         <p>{view.league} · {view.at?stamp(view.at):t("Пока нет снимка","Waiting for snapshot")}</p>
-        <p className="text-[#c7a781]">{!view.paired?t("Подключите расширение через историю продаж.","Pair the extension under History."):view.stale?t("Нет свежего подтверждения. Вещи могли уже снять с продажи.","Snapshot is stale. Listings may have expired."):view.partial?t("Снимок неполный. До 20 последних объявлений.","Partial snapshot. Up to 20 recent listings."):t("Последняя проверка расширения. До 20 объявлений.","Last extension sync. Up to 20 listings.")}</p>
+        <p className="text-[#c7a781]">{!view.paired?t("Подключите расширение через историю продаж.","Pair the extension under History."):view.stale?t("Нет свежего подтверждения. Вещи могли уже снять с продажи.","Snapshot is stale. Listings may have expired."):view.partial?t("Список неполный.","Partial results."):t("Снимок объявлений получен.","Listings received.")} {view.total!=null && view.items.length+" / "+view.total}</p>
       </div>:<p>{t("Локальный снимок до 2 000 вещей. Не влияет на продажи. Хранится до закрытия вкладки.","Local snapshot up to 2,000 items. Separate from sales and cleared when leaving this tab.")}</p>}
       <details className="text-[11px] text-[#c8af97]"><summary className="cursor-pointer">{t("Как импортировать POE2Stash","How to import POE2Stash")}</summary>
         {t("Сохраните значение ключа poe2trade_account_…_items из Local Storage POE2Stash в JSON. Поддерживаются также массив объявлений и объект с items и price_estimates. Файл разбирается в этом окне.","Save the poe2trade_account_…_items value from POE2Stash Local Storage as JSON. Arrays or items plus price_estimates are also supported. Parsed in this window.")}
@@ -247,6 +248,7 @@ export default function LootPanel({revision}: {revision:number}) {
         <input type="search" value={query} onChange={e=>{search(e.target.value);setPage(1);}} placeholder={t("Предмет, свойство или вкладка","Item, modifier or tab")} className="min-w-0 flex-1 rounded border border-[#553322] bg-[#11090a] p-2"/>
         <label className="flex shrink-0 items-center gap-1"><input type="checkbox" checked={old} onChange={e=>{onlyOld(e.target.checked);setPage(1);}}/> {t("От 24 ч","24h+")}</label>
       </div>
+      <StashPricing key={mode+view.league} items={matches} finishing={finishing} league={view.league} ru={ru} version={version}/>
       <details className="rounded border border-[#67472c] bg-[#19100b] p-2" open={picks.length>0}>
         <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Возможности заработка","Finishing opportunities")} · {failedScan?"—":finishing?picks.length:"…"}</summary>
         <p className="my-1 text-[11px] text-[#cbb5a1]">{failedScan?t("Архив не прочитан","Archive unavailable"):

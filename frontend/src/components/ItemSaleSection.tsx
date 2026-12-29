@@ -3,6 +3,7 @@
 import { Coins, ExternalLink, Hammer, Loader2, RefreshCw } from "lucide-react";
 import { ItemSale, OverlayItemValue, openTradeLink } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import PriceDesk from "./PriceDesk";
 import EquipmentPreview from "./EquipmentPreview";
 import { ModList } from "./ItemValueSection";
 
@@ -177,6 +178,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
           )}
         </div>
       )}
+      {sale.desk && <PriceDesk key={sale.desk.token} data={sale.desk} ru={lang==="ru"} loc={locStat} />}
       {sale.equipment && <EquipmentPreview data={sale.equipment} ru={lang === "ru"} localize={locStat} />}
       <ModList mods={value?.mods ?? []} comparisons={sale.comparisons} locStat={locStat} />
       {craft && (

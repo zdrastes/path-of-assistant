@@ -2,7 +2,7 @@
 
 import { openTradeLink, type EquipmentSummary } from "@/lib/api";
 
-const labels: Record<string, [string, string]> = {
+export const labels: Record<string, [string, string]> = {
   armour: ["Броня", "Armour"], evasion_rating: ["Уклонение", "Evasion"], energy_shield: ["Энерг. щит", "Energy shield"],
   runic_ward: ["Рунический барьер", "Runic ward"], block_chance: ["Блок, %", "Block, %"], spirit: ["Дух", "Spirit"],
   total_dps: ["Урон/с", "DPS"], physical_dps: ["Физ. урон/с", "Physical DPS"], elemental_dps: ["Урон стихий/с", "Elemental DPS"],

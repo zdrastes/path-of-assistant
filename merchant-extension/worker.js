@@ -126,6 +126,7 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
     }
     return deliver(link,signal,{
       batch:{account,league,history,partial:!listingsOnly || !!info.listingsPartial,listings,listings_checked,
+        ...(listings_checked ? {listings_partial:!!info.listingsPartial, listing_total:info.listingTotal} : {}),
         sales:history ? info.sales : []},
       historyError:history || listingsOnly ? null : "receipts", listingError:info.listingError,
       listingTotal:info.listingTotal, wait:info.wait

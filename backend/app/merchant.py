@@ -65,7 +65,9 @@ class Batch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     account: str = Field(pattern="^[a-f0-9]{64}$")
     league: Text = Field(min_length=1)
-    listings: list[Listing] = Field(max_length=20)
+    listings: list[Listing] = Field(max_length=250)
+    listing_total: int | None = Field(default=None, ge=0)
+    listings_partial: bool | None = None
     listings_checked: bool = False
     sales: list[Sale] = Field(max_length=250)
     partial: bool = False
@@ -211,7 +213,9 @@ class MerchantStore:
                     "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}
             if batch.listings or batch.listings_checked or not batch.partial:
                 # Only this batch was seen. Older offers may have expired or been removed.
-                data["stash"] = {"league": batch.league, "at": now, "partial": batch.partial,
+                partial = batch.partial if batch.listings_partial is None else batch.listings_partial
+                data["stash"] = {"league": batch.league, "at": now, "total": batch.listing_total,
+                                 "partial": partial or (batch.listing_total or 0) > len(batch.listings),
                                  "periods": [digest(batch.league + "\n" + r.id) + ":" + str(r.indexed)
                                              for r in batch.listings]}
             if batch.history:

@@ -323,7 +323,13 @@ export interface SpecialCrafts {
   }[];
 }
 
+export interface AbyssInfo {
+  mods:{label:string; side?:string; tier?:number}[]; reset:string[]; uncertain?:boolean; full?:boolean; base?:number;
+  goals:{side:string;level:number;weight:number;label:string}[];
+  routes:{name:string;echo:boolean;floor:number;cost:number|null;weights:number;units:{id:string;price?:number}[]}[];
+}
 export interface CraftResult {
+  abyss?: AbyssInfo;
   league?: string;
   source?: { base: string; level: number; rarity: string; mods: string[] };
   trend?: MarketTrend | null;
@@ -824,7 +830,17 @@ export interface EquipmentSummary {
   forge?: { base: string; changes: Record<string, [number, number]>; url?: string | null };
 }
 
+export interface MarketOffer {
+  base?: string; amount: number; currency: string; listed?: number; ex?: number;
+  values: Record<string,number>; reference?: number; peers?: number;
+}
+export interface PriceDeskData {
+  token: string; base?: string; required: string[]; own: Record<string,number>; rows: MarketOffer[];
+  options: {key?: string; value?: number; line?: string; active: boolean}[];
+}
+
 export interface ItemSale {
+  desk?: PriceDeskData;
   equipment?: EquipmentSummary;
   trend?: MarketTrend | null;
   margin?: number;

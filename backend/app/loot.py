@@ -49,7 +49,7 @@ def listings(data, now):
                            league=league, rarity=profile.get("rarity"), corrupted=profile.get("corrupted"),
                            first_seen=o.get("first_seen"), prices=o.get("prices", []),
                            indexed=o["indexed"], amount=o["amount"], currency=o["currency"]))
-    return dict(league=league, paired=bool(data.get("paired")), at=stamp, items=result,
+    return dict(league=league, paired=bool(data.get("paired")), at=stamp, items=result, total=snapshot.get("total"),
                 stale=not stamp or now-stamp > 1800, partial=snapshot.get("partial", True))
 
 

@@ -37,6 +37,20 @@ def test_stash_snapshot_replaces_only_after_listing_check(pair, monkeypatch):
     assert not c.get(BASE).json()["sales"]
 
 
+def test_complete_listings_independent_of_partial_receipts(pair, monkeypatch):
+    from app import main
+    c, h = pair
+    monkeypatch.setattr(main, "_resolve_active_overlay_session", lambda: None)
+    monkeypatch.setattr(main.overlay_hub.sale_history, "read", lambda: [])
+    rows = [dict(ITEM, indexed=NOW, id=f"item_{i}") for i in range(251)]
+    body = dict(BATCH, listings=rows[:51], partial=True, listings_partial=False,
+                listings_checked=True, listing_total=51, history=True)
+    assert c.post(BASE+"/sync", headers=h, json=body).is_success
+    assert c.post(BASE+"/sync", headers=h, json=dict(body, listings=rows)).status_code == 422
+    view = c.get("/api/loot").json()
+    assert len(view["items"]) == view["total"] == 51 and not view["partial"]
+
+
 def test_link_access_and_revoke(pair):
     c, h = pair
     assert c.post(BASE + "/connect", headers={"Origin": "https://example.com"}).status_code == 403
