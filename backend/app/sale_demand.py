@@ -198,6 +198,9 @@ def reconcile(sale, signals, history, merchant=()):
                       "wins": wins, "trials": n}
         if recorded and outcomes is recorded:
             tiers[key]["merchant"] = True
+        # Beta(1,1) prior keeps small personal samples away from false 0/100% certainty.
+        if n >= 5:
+            tiers[key]["probability"] = round(100 * (wins + 1) / (n + 2))
 
     central = tiers["market"]
     quick = eligible("quick")

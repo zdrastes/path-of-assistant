@@ -85,7 +85,7 @@ export default function ComparisonCard({
   askAIDisabled = false,
 }: ComparisonCardProps) {
   const { lang, t, ts } = useI18n();
-  const vStyle = verdictStyle(comparison.verdict);
+  const vStyle = verdictStyle(comparison.pob_pending ? "sidegrade" : comparison.verdict);
   const num = (value: number) => value.toLocaleString(lang);
   const dpsDelta = comparison.deltas.dps;
   const character = comparison.deltas.character;
@@ -154,7 +154,7 @@ export default function ComparisonCard({
           <span
             className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold tracking-wider ${vStyle.cls}`}
           >
-            {t(vStyle.label).toLocaleUpperCase(lang)}
+            {comparison.pob_pending ? (lang === "ru" ? "Считаю в PoB…" : "PoB…") : t(vStyle.label).toLocaleUpperCase(lang)}
           </span>
           <span className="text-[11px] text-[#a69590]">{t("cmp.versus", { slot: slotLabel })}</span>
         </div>
@@ -279,7 +279,7 @@ export default function ComparisonCard({
       )}
 
       {onAppraise && (
-        <ItemSaleSection protect={comparison.verdict !== "downgrade" || !!comparison.weapon_pending || (comparison.goal_fit?.percent ?? 0) >= 75} sale={comparison.sale} value={comparison.item_value} locStat={locStat} onAppraise={onAppraise} busy={appraising} />
+        <ItemSaleSection protect={comparison.verdict !== "downgrade" || !!comparison.pob_pending || !!comparison.weapon_pending || (comparison.goal_fit?.percent ?? 0) >= 75} sale={comparison.sale} value={comparison.item_value} locStat={locStat} onAppraise={onAppraise} busy={appraising} />
       )}
 
       {/* Character DPS from the user's own PoB2 (exact) */}

@@ -54,7 +54,8 @@ export function QuickVerdict({ data, ru }: { data: OverlayComparisonResult; ru: 
   const price = sale?.market?.plans?.market;
   const npc = sale?.decision === "skip" && quick?.chance === "low" && (outlook?.sample ?? 0) >= 10 &&
     quick.trials >= 3 && !quick.wins && price?.currency === "regal" && price.amount <= 1 && verdict === "downgrade" && !fit;
-  const [label, color] = data.weapon_pending ? [t("Примеряю оружие…","Trying weapon…"),"text-white"]
+  const [label, color] = data.pob_pending ? [t("Считаю в PoB…","Checking PoB…"),"text-white"]
+    : data.weapon_pending ? [t("Примеряю оружие…","Trying weapon…"),"text-white"]
     : verdict === "upgrade" && !data.character_pending ? [t("Надеть","Equip"),"text-emerald-300"]
     : (fit?.percent ?? 0) >= 75 ? [t("Оставить для гайда","Keep for guide"),"text-sky-300"]
     : sale?.pending || data.character_pending ? [t("Сравниваю…","Comparing…"),"text-white"]

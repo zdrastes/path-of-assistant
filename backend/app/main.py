@@ -73,6 +73,7 @@ from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
 from app import weapon_trial
 from app.pob_engine import installed_pob2_stamp, pob_engine
+from app import local_appraisal
 from app.pob_parser import (
     POB_SLOT_MAP,
     cache_build_xml,
@@ -1614,12 +1615,39 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
         if not spec:
             return {"market": {"error": "nothing_to_search"}}
         rates_task = asyncio.create_task(_sale_rates())
+        original = spec
+        if not craft:
+            spec = local_appraisal.weapon_search(spec, item)
         market = await price_check(spec)
+        retried = False
+        if spec != original and (market.get("error") in ("fuzzy_filters", "unresolved_filters")
+                                 or (not market.get("error") and market.get("total") == 0)):
+            spec, retried = original, True
+            market = await price_check(spec)
+            if market.get("price"):
+                market = {**market, "similar": "fewer"}
+        if (not craft and not retried and market.get("price") and market.get("league")
+                and market.get("total", 0) >= local_appraisal.BROAD and not market.get("error")):
+            narrower = local_appraisal.tighten(spec, item, parsed)
+            if narrower and local_appraisal.spare_query():
+                # Show the floor immediately. One optional retry, still behind the shared rate guard.
+                preview({"market": {**estimate(market, {}), "broad": True}, "refining": True})
+                try:
+                    alternate = await price_check({**narrower, "league": market["league"]})
+                    if (alternate.get("league") == market["league"] and not alternate.get("error")
+                            and alternate.get("price") and not (alternate.get("reliability") or {}).get("partial")
+                            and len(alternate.get("observations") or []) >= 5
+                            and alternate.get("total", 0) < market["total"]):
+                        spec, market = narrower, {**alternate, "refined_from": market["total"]}
+                except Exception:
+                    logger.debug("Optional refinement unavailable", exc_info=True)
+        if not craft and market.get("total", 0) >= local_appraisal.BROAD:
+            market = {**market, "broad": True}
         if craft_cache.limited(market):
             league = market.get("league") or await asyncio.to_thread(cached_league)
             market = await asyncio.to_thread(craft_cache.recover, spec, {**market, "league": league})
         # Broader analogues are reference-only. Never use them to price the input to a craft.
-        if not craft and (craft_cache.limited(market) or
+        if not craft and not retried and (craft_cache.limited(market) or
                           (not market.get("error") and market.get("total") == 0 and not market.get("price"))):
             if market.get("observed_at") and market.get("total") == 0:
                 await asyncio.to_thread(craft_cache.remember, spec, market, {})
@@ -1644,7 +1672,10 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
         if rates_task:
             rates_task.cancel()
         return {"market": {"error": "network_error"}}
+    original_market = market
     try:
+        if not craft:
+            market = local_appraisal.nearest(market, spec, item, parsed)
         comparisons = compare_rolls(market, (item or {}).get("explicits") or [], parsed.get("dps") or {})
     except (TypeError, ValueError, AttributeError, KeyError):
         comparisons = []  # An unreadable stat must not hide a valid price.
@@ -1660,7 +1691,7 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
             signals = None if "saved_age" in market or market.get("similar") else evidence(market, result, rates, item, parsed, spec)
         except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
             signals = None  # Older cached responses must not suppress a valid price.
-        return {"market": result, "comparisons": comparisons, "_signals": signals,
+        return {"market": result, "refining": False, "comparisons": comparisons, "_signals": signals,
                 "_basis": (market, rates, item, parsed, spec)}
 
     first = summary({})
@@ -1680,7 +1711,7 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
             preview({**first, "rates_pending": True})
             rates = await rates_for(market["league"])
         if market.get("observed_at"):
-            await asyncio.to_thread(craft_cache.remember, spec, market, rates)
+            await asyncio.to_thread(craft_cache.remember, spec, original_market, rates)
         return {**summary(rates), "rates_pending": False}
     except Exception:
         return {**first, "rates_pending": False}
@@ -1760,8 +1791,34 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 return {}
 
         hint = None
+        async def predict_local(basis=None):
+            if not price_check_enabled():
+                return
+            try:
+                if basis:
+                    spec, league = basis[4], basis[0]["league"]
+                else:
+                    spec = sale_search(item, parsed, value)
+                    league = await asyncio.to_thread(cached_league)
+                model = await asyncio.to_thread(local_appraisal.predict, league, item, parsed, spec)
+                if model:
+                    preview({"_prediction": model})
+            except Exception:
+                logger.debug("Local appraisal unavailable", exc_info=True)
+
+        async def learn_latest(first_prediction, basis):
+            raw = basis[0]
+            if (not raw.get("observed_at") or not raw.get("league") or not raw.get("price")
+                    or raw.get("similar") or raw.get("error") or "saved_age" in raw):
+                return
+            await first_prediction
+            if (overlay_hub.latest_comparison_meta.get("comparison_id") == comparison_id
+                    and not sale.get("_prediction")):
+                await predict_local(basis)
+
         async with asyncio.TaskGroup() as group:
             market = group.create_task(_sale_market(item, parsed, value, preview))
+            first_prediction = group.create_task(predict_local())
             advice = group.create_task(_sale_advice(item, parsed, value, sale["craft"]))
             history = group.create_task(feedback(overlay_hub.sale_history.read))
             receipts = group.create_task(feedback(merchant.store.feedback))
@@ -1770,11 +1827,12 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 sale.update(part)
                 if part.get("_basis"):
                     hint = group.create_task(local_hint(part))
+                    group.create_task(learn_latest(first_prediction, part["_basis"]))
                 if history.done():
                     sale["_history"] = history.result()
                 if receipts.done():
                     sale["_merchant"] = receipts.result()
-                if index == 0:
+                if index == 0 or part.get("market"):
                     overlay_hub.update_sale(comparison_id, sale_snapshot(sale, pending=True))
         sale["_history"] = history.result()
         sale["_merchant"] = receipts.result()
@@ -1882,23 +1940,25 @@ async def _overlay_translated_character_dps(
     build_xml: str,
     raw_text: str,
     stamp: float | None = None,
+    *, prepared: str | None = None,
 ) -> None:
-    """Translate a non-English item, let PoB2 equip it, and update the overlay card."""
+    """Run character PoB in the background. Alt+E supplies already translated text."""
     reason: dict[str, Any] | None = None
     translation: dict[str, Any] | None = None
     pob_calc = None
     try:
-        translated = await _translate_item_shared(raw_text)
+        translated = {"ok": True, "text": prepared} if prepared else await _translate_item_shared(raw_text)
         if translated.get("ok"):
-            translation = _translation_info(translated)
+            translation = ((overlay_hub.latest_comparison or {}).get("translation") if prepared
+                           else _translation_info(translated))
             pob_calc = await asyncio.to_thread(pob_engine.compare_item, build_xml, translated["text"])
             if not pob_calc:
                 reason = _engine_failure_reason()
         else:
             reason = character_unavailable("translation_failed", detail=str(translated.get("error") or ""))
     except Exception as exc:  # never leave the card stuck on "translating"
-        logger.warning("Translated character DPS failed: %s", exc)
-        reason = character_unavailable("translation_failed")
+        logger.warning("Character DPS failed: %s", exc)
+        reason = _engine_failure_reason() if prepared else character_unavailable("translation_failed")
 
     if overlay_hub.latest_comparison_raw != raw_text:
         return  # the player has copied another item since
@@ -1914,11 +1974,17 @@ async def _overlay_translated_character_dps(
     except ValueError:
         return
     _annotate_comparison(comparison, reason, translation)
-    await _add_item_value(comparison, translated["text"] if translation else None)
+    if prepared:
+        previous = overlay_hub.latest_comparison or {}
+        for key in ("item_value", "goal_fit"):
+            if key in previous:
+                comparison[key] = previous[key]
+    else:
+        await _add_item_value(comparison, translated["text"] if translation else None)
     if overlay_hub.latest_comparison_raw != raw_text:
         return
     comparison["session_id"] = overlay_hub.latest_comparison_meta.get("session_id")
-    if translation and comparison["session_id"]:
+    if translation and not prepared and comparison["session_id"]:
         _guide_match(comparison, session_store.get_session(comparison["session_id"], include_messages=False),
                      translated["text"])
     slot = _trial_slot(build_xml, comparison, pob_calc)
@@ -2105,7 +2171,8 @@ async def _compare_item(
                     reason = character_unavailable("translation_failed", detail=recent_failure)
                 else:
                     pending = True
-    if pob_text:
+    parallel = bool(publish and req.source == "appraise" and pob_text)
+    if pob_text and not parallel:
         pob_calc = await asyncio.to_thread(pob_engine.compare_item, build_xml, pob_text)
         if not pob_calc:
             reason = _engine_failure_reason()
@@ -2147,6 +2214,8 @@ async def _compare_item(
         comparison["character_pending_timeout_s"] = int(TRANSLATION_PENDING_TIMEOUT_S)
 
     if publish:
+        if parallel:
+            comparison["pob_pending"] = True
         if req.source == "appraise":
             parsed = parse_single_item(english_text) if english_text else None
             comparison["sale"] = sale_snapshot(_local_sale(item, parsed, comparison.get("item_value")), pending=True)
@@ -2171,10 +2240,11 @@ async def _compare_item(
             ))
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
-    if pending:
+    if pending or parallel:
         task = asyncio.create_task(
             _overlay_translated_character_dps(
-                req, loaded_build, build_xml, req.raw_text, overlay_hub.latest_comparison_at
+                req, loaded_build, build_xml, req.raw_text, overlay_hub.latest_comparison_at,
+                prepared=pob_text if parallel else None,
             )
         )
         _background_tasks.add(task)

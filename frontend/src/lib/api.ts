@@ -765,6 +765,9 @@ export interface OverlayItemValue {
 
 /** Live asking prices of similar items, or `error` with a `message`. */
 export interface ItemPriceResult {
+  screened?: number;
+  refined_from?: number;
+  broad?: boolean;
   error?: string;
   message?: string;
   url?: string;
@@ -852,6 +855,14 @@ export interface PriceDeskData {
 }
 
 export interface ItemSale {
+  refining?: boolean;
+  prediction?: {
+    low: number; median: number; high: number; count: number;
+    sales?: number; trials?: number;
+    confidence: "low" | "medium";
+    effects: { stat: string; delta: number; count: number }[];
+    unknown?: string[];
+  };
   desk?: PriceDeskData;
   equipment?: EquipmentSummary;
   trend?: MarketTrend | null;
@@ -860,6 +871,7 @@ export interface ItemSale {
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
       cheaper: number; stronger: number; wins: number; trials: number;
+      probability?: number;
     }>>;
     pick?: SaleTier | null;
     after?: SaleTier | null;
@@ -931,6 +943,7 @@ export interface OverlayJewelSocket {
 
 export interface OverlayComparisonResult {
   weapon_pending?: boolean;
+  pob_pending?: boolean;
   goal_fit?: { name: string; total: number; matched: number; partial: number; ignored: number; percent: number | null; missing: string[] };
   sale?: ItemSale;
   /** Jewels only: every socket the jewel can go into. */

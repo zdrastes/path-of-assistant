@@ -254,6 +254,37 @@ async def _appraise(text=STAFF_TEXT):
     return main.overlay_hub.latest_comparison["sale"]
 
 
+def test_appraisal_publishes_prices_while_character_is_busy(sale_env, monkeypatch):
+    import threading
+    hub, searches, _ = sale_env
+    monkeypatch.setattr(main, "_resolve_active_overlay_session", lambda _: {"id": "test", "loaded_build": {"title": "Hero"}})
+    monkeypatch.setattr(main, "read_build_xml", lambda _: "<Build/>")
+    monkeypatch.setattr(main, "_guide_match", lambda *_: None)
+    monkeypatch.setattr(pob_engine, "available", lambda: True)
+    release, started = threading.Event(), threading.Event()
+
+    def blocked(*_):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(pob_engine, "compare_item", blocked)
+
+    async def run():
+        try:
+            await main.overlay_compare_item_endpoint(main.OverlayCompareRequest(raw_text=STAFF_TEXT, source="appraise"))
+            async with asyncio.timeout(2):
+                while not started.is_set() or not hub.latest_comparison["sale"].get("market"):
+                    await asyncio.sleep(.01)
+            assert hub.latest_comparison["pob_pending"] and len(searches) == 1
+            assert hub.latest_comparison["sale"]["market"]["price"]["median"] == 5
+        finally:
+            release.set()
+            await asyncio.gather(*list(main._background_tasks))
+        assert not hub.latest_comparison.get("pob_pending") and "market" in hub.latest_comparison["sale"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("first", ["ai", "market"])
 def test_parallel_appraisal_publishes_whichever_result_is_ready(first, sale_env, monkeypatch):
     hub, searches, prompts = sale_env

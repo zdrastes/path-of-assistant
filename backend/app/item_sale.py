@@ -97,13 +97,22 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
     result = {k: v for k, v in sale.items() if not k.startswith("_")}
     result["pending"] = pending
     market = sale.get("market") or {}
+    prediction = sale.get("_prediction")
+    if prediction and (not market.get("league") or prediction["league"] == market["league"]):
+        from app.local_appraisal import personalize
+        if sale.get("_basis") and sale.get("_merchant"):
+            try:
+                prediction = personalize(prediction, sale["_merchant"], *sale["_basis"][2:4])
+            except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+                pass
+        result["prediction"] = {k: v for k, v in prediction.items() if not k.startswith("_")}
     if market.get("error") in ("fuzzy_filters", "unresolved_filters") and ui_language() == "ru":
         rejected = [f.get("requested") for f in market.get("fuzzy") or [] if isinstance(f, dict)]
         rejected = rejected or market.get("unresolved") or []
         details = ", ".join(str(s).removeprefix("stat: ") for s in rejected if s)
         message = "Не удалось точно сопоставить свойства с фильтрами торговли"
         result["market"] = {**market, "message": message + (f" — {details}." if details else ".")}
-    if market.get("similar") or "saved_age" in market:
+    if market.get("similar") or "saved_age" in market or market.get("broad"):
         result["decision"] = "check"
     elif count := market.get("reference_count"):
         # Wide spreads only support reference quotes, never a confident 24-hour forecast.

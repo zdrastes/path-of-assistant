@@ -567,6 +567,13 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
                 "reliability": {"listings": 0, "listings_read": 0, "low_confidence": True, "partial": partial,
                                 "mixed_currency": False, "main_currency_share": None}}
 
+    return _summarize_sample(observations, total, partial, by_currency, comparable_items, first,
+                             cheapest, sum(isinstance(k, str) for k in sellers), duplicates, matched)
+
+
+def _summarize_sample(observations, total, partial, by_currency, comparable_items, first,
+                      cheapest, named, duplicates, matched):
+    read = len(observations)
     main = max(by_currency, key=lambda c: len(by_currency[c]))
     amounts = sorted(by_currency[main])
     # Drop the cheapest 10% when there are enough listings: bait listings that never sell sit there.
@@ -592,7 +599,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         "mixed_currency": share < MAIN_CURRENCY_MIN_SHARE,
         "main_currency_share": round(share, 2),
     }
-    if named := sum(isinstance(k, str) for k in sellers):
+    if named:
         reliability.update(sellers=named, duplicates=duplicates, anonymous=read-named)
     n = len(amounts)
     summary = (

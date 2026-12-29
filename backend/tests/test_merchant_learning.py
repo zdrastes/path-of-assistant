@@ -48,6 +48,13 @@ def appraisal(records, rates=None, spec=None, parsed=None):
                 _basis=(raw, rates, item, parsed, spec), _signals=evidence(raw, market, rates, item, parsed, spec))
 
 
+def test_probability_requires_observed_day_and_smooths_small_samples(ledger):
+    offers = [dict(ITEM, id=str(i), indexed=NOW-90000) for i in range(5)]
+    sync(ledger, listings=offers)
+    tier = sale_snapshot(appraisal(ledger.feedback()), pending=False)["outlook"]["tiers"]["market"]
+    assert tier["trials"] == 5 and tier["wins"] == 0 and tier["probability"] == 14
+
+
 def test_quick_regal_receipts_are_scored_in_the_actual_currency(ledger):
     sync(ledger, listings=rows(indexed=NOW-7200, amount=1, currency="regal"))
     sync(ledger, sales=rows(sold=NOW, amount=1, currency="regal"))

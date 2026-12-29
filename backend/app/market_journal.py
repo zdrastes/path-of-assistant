@@ -17,6 +17,7 @@ def archive(db, league, spec, at, rows, rates):
     db.execute("CREATE TABLE IF NOT EXISTS samples(league TEXT, base TEXT, rarity TEXT, query TEXT,"
                " at REAL, rows TEXT, PRIMARY KEY(league, base, query, at))")
     db.execute("CREATE INDEX IF NOT EXISTS recent_samples ON samples(league,base,at DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS training_samples ON samples(league,rarity,at DESC)")
     grouped = defaultdict(list)
     for row in rows:
         base = row.get("base") or spec.get("base_type")

@@ -9,7 +9,8 @@ import threading
 import time
 
 _LIMIT = 100
-_MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability", "similar", "saved_age")
+_MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability",
+                  "similar", "saved_age", "broad", "refined_from", "screened")
 
 
 class SaleHistory:
@@ -79,7 +80,7 @@ class SaleHistory:
 
     def append(self, started: float, candidate: dict, value: dict | None, sale: dict, *, roll_key=None, base=None) -> None:
         snapshot = {k: sale[k] for k in ("ai", "decision", "craft", "comparisons", "explanation",
-                                         "buyer_fit", "outlook", "trend", "margin") if k in sale}
+                                         "buyer_fit", "outlook", "trend", "margin", "prediction") if k in sale}
         snapshot["pending"] = False
         market = sale.get("market") or {}
         snapshot["market"] = {k: market[k] for k in _MARKET_FIELDS if k in market}

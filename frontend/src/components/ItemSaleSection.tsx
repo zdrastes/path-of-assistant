@@ -33,6 +33,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
 
   const ru = lang === "ru";
   const market = sale.market;
+  const model = sale.prediction;
   const quote = market?.quick_sale;
   const price = market?.price;
   const plans = market?.plans;
@@ -51,6 +52,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
   const tone = { list: "text-emerald-300", skip: "text-rose-300", check: "text-amber-200" }[decision];
   const headline = target && decision !== "skip"
     ? t(decision === "list" ? "sale.list_at" : "sale.reference", { price: amount(target.amount, target.currency) })
+    : model && !target ? (ru ? "Предварительная оценка" : "Preliminary estimate")
     : t(decision === "check" && !sale.pending ? "sale.unpriced" : `sale.${decision}`);
   const unavailable = () => {
     if (market?.error === "price_check_disabled") return t("sale.off");
@@ -70,7 +72,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
         </div>
         {sale.pending || busy ? (
           <span className="inline-flex items-center gap-1 text-[10.5px] text-[#d8bc91]">
-            <Loader2 className="h-3 w-3 animate-spin" />{t(sale.rates_pending ? "sale.rates_pending" : market ? "sale.ai_pending" : "sale.searching")}
+            <Loader2 className="h-3 w-3 animate-spin" />{sale.refining ? (ru ? "Уточняю поиск…" : "Refining…") : t(sale.rates_pending ? "sale.rates_pending" : market ? "sale.ai_pending" : "sale.searching")}
           </span>
         ) : onAppraise ? (
           <button type="button" onClick={onAppraise} title={t("sale.retry")} aria-label={t("sale.retry")} className="rounded p-1 text-[#d8bc91] hover:bg-[#513526]">
@@ -85,8 +87,42 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
         </div>
         {!sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>
+      {model && (
+        <div className="rounded border border-[#584128] bg-black/25 px-2 py-1.5">
+          <div className="flex flex-wrap justify-between gap-1">
+            <span>{ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
+            <strong className="font-mono text-[#ffdb88]">≈ {amount(model.median, "ex")}</strong>
+          </div>
+          <div className="text-[11px] text-[#cbb5a1]">
+            {model.low.toLocaleString(lang)}–{amount(model.high, "ex")} · {ru ? "по архиву объявлений" : "archived asks"} · {ru
+              ? model.confidence === "medium" ? "средняя уверенность" : "низкая уверенность"
+              : model.confidence + " confidence"}
+          </div>
+          {model.sales != null && <p className="text-[11px] text-[#cbb5a1]">
+            {ru ? "Личных продаж" : "Personal sales"} · {model.sales} · {ru ? "С известным исходом за 24 ч" : "Known 24h outcomes"} · {model.trials}
+          </p>}
+          {(model.effects.length > 0 || !!model.unknown?.length) && <details className="mt-1">
+            <summary className="cursor-pointer text-[#dfba78]">{ru ? "Как свойства связаны с ценой" : "Price by modifier"}</summary>
+            {model.effects.map(effect => (
+              <div key={effect.stat} className="mt-1 flex justify-between gap-2">
+                <span>{locStat(effect.stat)}</span>
+                <span className={`shrink-0 font-mono ${effect.delta > 0 ? "text-emerald-300" : effect.delta < 0 ? "text-rose-300" : "text-stone-300"}`}>
+                  {effect.delta > 0 ? "+" : ""}{amount(effect.delta, "ex")}
+                </span>
+              </div>
+            ))}
+            {!!model.unknown?.length && <p className="mt-1 text-[#cbb5a1]">
+              {ru ? "Мало данных" : "Insufficient data"} · {model.unknown.map(locStat).join(" · ")}
+            </p>}
+            {!!model.effects.length && <p className="mt-1 text-[10px] text-[#cbb5a1]">{ru ? "Разница медиан у похожих вещей с таким свойством и без него или со слабым значением. Суммировать нельзя." : "Median differences vs. items with a missing or weaker roll. Not additive."}</p>}
+          </details>}
+        </div>
+      )}
       {market && (
         <div className="space-y-1.5">
+          {market.broad && <p className="text-amber-200">{ru ? "Слишком много совпадений. Цены показывают нижнюю границу рынка." : "Broad search. Prices reflect the market floor."}</p>}
+          {!!market.refined_from && <p>{ru ? "Уточнён поиск" : "Refined search"} · {market.refined_from.toLocaleString(lang)} → {market.total?.toLocaleString(lang)}</p>}
+          {!!market.screened && <p>{ru ? "Близкие по свойствам" : "Similar rolls"} · {market.reliability?.sellers} / {market.screened}</p>}
           {outlook && (
             <div className="text-[11px] font-medium text-[#dfba78]">
               {t("sale.chance24")}{decision === "skip" && ` · ${t("sale.reference_only")}`}
@@ -116,7 +152,11 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
                   {chance && (
                     <span data-chance={chance} className={`mt-auto pt-1 text-[10.5px] font-medium ${{
                       high: "text-emerald-300", medium: "text-amber-200", low: "text-rose-300", unknown: "text-zinc-400",
-                    }[chance]}`}>{t(`sale.chance_${chance}`)}</span>
+                    }[chance]}`}>{t(`sale.chance_${chance}`)}
+                      {outlook?.tiers[key]?.probability != null && <span className="block">
+                        ≈ {outlook.tiers[key]?.probability}% · {outlook.tiers[key]?.wins}/{outlook.tiers[key]?.trials}
+                      </span>}
+                    </span>
                   )}
                 </div>
                 );
@@ -179,7 +219,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
             {market.similar === "fewer" ? (lang === "ru" ? "Ориентир без одного второстепенного свойства" : "Estimate with one less modifier")
               : (lang === "ru" ? "Ориентир по близким значениям свойств" : "Estimate from nearby rolls")}
           </p>}
-          {liquidity && market.saved_age == null && !market.similar && (
+          {liquidity && market.saved_age == null && !market.similar && !market.broad && (
             <div data-liquidity={liquidity.level} className="flex flex-wrap items-baseline justify-between gap-x-1 text-[10.5px]">
               <span>{t("sale.liquidity")} <strong className={liquidity.level === "high" ? "text-emerald-300" : liquidity.level === "low" ? "text-amber-300" : "text-[#d6c9bf]"}>
                 {t(`sale.liq_${liquidity.level}`)}
