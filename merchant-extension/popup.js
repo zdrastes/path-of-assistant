@@ -16,7 +16,7 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
+    "reloaded","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
   $("modern").hidden = !data.link;
@@ -30,6 +30,7 @@ async function render(status) {
   const current = status || data.status;
   $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname),
     current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
+    "Расширение v"+chrome.runtime.getManifest().version+(data.reloaded?" · автообновление "+stamp(data.reloaded):""),
     data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
     data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added : "ещё не загружены")),
     data.link && data.lastHistory && Number.isInteger(data.detailCount) &&

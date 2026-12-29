@@ -16,6 +16,7 @@ function worker() {
       set:async v=>Object.assign(data,v),remove:async keys=>keys.forEach(k=>delete data[k])}},
     alarms:{create(){},onAlarm:event},
     runtime:{onMessage:event,onStartup:event,onInstalled:event,getContexts:async()=>[],
+      getManifest:()=>({version:"1.11.0"}),
       async sendMessage(m){calls.push(m);return {batch:{history:m.history}};}},
     offscreen:{async createDocument(){},async closeDocument(){}}
   };
@@ -127,7 +128,7 @@ test("Alarms follow the next available slot across restart, fallback, and rate l
   const {ctx,data,chrome}=worker();
   let alarm;
   chrome.alarms.create=(name,opts)=>{
-    if (name==="merchant-local") return assert.equal(opts.periodInMinutes,5);
+    if (name==="merchant-local") return assert.equal(opts.periodInMinutes,1);
     assert.equal(name,"merchant");alarm=opts;
   };
   const now=Date.now();
@@ -576,4 +577,66 @@ test("After cooldown a full sync resumes once and a heartbeat cannot initiate si
   assert.equal(delivered,1);
   assert.equal(notifications,4);
   assert(data.lastListings && data.lastHistory);
+});
+
+test("Only a paired newer local package reloads once, retaining a site cooldown",async()=>{
+  const {ctx,data,chrome}=worker();
+  const link=data.link, blocked=data.blocked=Date.now()+10800000;
+  let loads=0, last;
+  const target={version:"1.12.0",revision:"a".repeat(64)};
+  chrome.runtime.reload=()=>{loads++};
+  ctx.fetch=async(url,opts)=>{
+    assert.match(url,/127\.0\.0\.1:8765\/api\/overlay\/merchant\/monitor$/);
+    last=JSON.parse(opts.body);
+    return Response.json({ok:true,extension:target});
+  };
+  await Promise.all([ctx.report(),ctx.report()]);
+  assert.equal(loads,1);
+  assert.equal(last.version,"1.11.0");
+  assert.equal(data.blocked,blocked);
+  assert.deepEqual(data.link,link);
+  const updated=worker();
+  Object.assign(updated.data,data);
+  updated.chrome.runtime.getManifest=()=>({version:"1.12.0"});
+  updated.chrome.runtime.reload=()=>{loads++};
+  updated.ctx.fetch=ctx.fetch;
+  await updated.ctx.installed();
+  assert.equal(last.version,"1.12.0");
+  assert.equal(last.revision,target.revision);
+  assert.equal(loads,1);
+  assert.equal(updated.data.blocked,blocked);
+});
+test("Same-version file changes are picked up but mismatches cannot loop",async()=>{
+  const {ctx,chrome,data}=worker();
+  let loads=0;
+  chrome.runtime.reload=()=>{loads++};
+  const ext={version:"1.11.0",revision:"a".repeat(64)};
+  ctx.fetch=async()=>Response.json({ok:true,extension:ext});
+  await ctx.report();await ctx.report();
+  assert.equal(loads,0);
+  ext.revision="b".repeat(64);
+  await ctx.report();
+  assert.equal(loads,1);
+  const failed=worker();
+  Object.assign(failed.data,data);
+  failed.ctx.fetch=ctx.fetch;
+  failed.chrome.runtime.reload=()=>{loads++};
+  await failed.ctx.report();await failed.ctx.report();
+  assert.equal(loads,1);
+});
+test("No reload on a downgrade, bad reply, rejected key, ongoing sync or unpair",async()=>{
+  for (const reason of ["old","bad","denied","busy","unlink","offline"]) {
+    const {ctx,chrome,data}=worker();
+    let loads=0;
+    chrome.runtime.reload=()=>{loads++};
+    ctx.fetch=async()=>{
+      if(reason==="offline")throw Error("offline");
+      if(reason==="unlink")delete data.link;
+      if(reason==="busy")vm.runInContext("active=new AbortController()",ctx);
+      return Response.json({ok:true,extension:{version:reason==="old"?"1.9.9":"1.12.0",
+        revision:reason==="bad"?"invalid":"a".repeat(64)}},{status:reason==="denied"?403:200});
+    };
+    await ctx.report();
+    assert.equal(loads,0,reason);
+  }
 });

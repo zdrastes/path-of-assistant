@@ -23,33 +23,94 @@ async function schedule() {
   await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
 }
 storage.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
+// No downloaded code or management permission. Chrome rereads this unpacked folder itself.
+// Record the requested package before reload: a stale folder cannot cause a restart loop.
+let reloading=false;
+function newer(target,current) {
+  const local=current.split(".").map(Number), remote=target.split(".").map(Number);
+  for(let i=0;i<4;i++){
+    const diff=(remote[i]||0)-(local[i]||0);
+    if(diff) return diff>0;
+  }
+  return false;
+}
+async function considerReload(link,target) {
+  if (!target || typeof target.version!=="string" || !/^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(target.version)
+      || typeof target.revision!=="string" || !/^[a-f0-9]{64}$/.test(target.revision)) return;
+  const local=chrome.runtime.getManifest().version;
+  const s=await storage.get(["link","loadedPackage","reloadAttempt"]);
+  if (active || reloading || s.link?.key!==link.key || s.link.account!==link.account) return;
+  if (target.version!==local && !newer(target.version,local)) return;
+  const pkg={version:target.version,revision:target.revision};
+  if (target.version===local && (!s.loadedPackage || s.loadedPackage.version!==local)) {
+    await storage.set({loadedPackage:pkg});
+    return;
+  }
+  if (s.loadedPackage?.revision===pkg.revision || s.reloadAttempt?.revision===pkg.revision) return;
+  reloading=true;
+  try {
+    await storage.set({reloadAttempt:pkg});
+    const latest=await storage.get("link");
+    if (latest.link?.key!==link.key || active) {
+      await storage.remove(["reloadAttempt"]);
+      reloading=false;
+      return;
+    }
+    chrome.runtime.reload();
+  } catch {
+    // The persistent attempt prevents retries if Chrome refuses to reload.
+  } finally {
+    reloading=false;
+  }
+}
+
 // A heartbeat goes only to the paired localhost server. It never advances either feed.
 async function report() {
   const s = await storage.get(["link","next","autoPage","retryFeed","pageAt","blocked","listingAt",
-    "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError"]);
+    "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError",
+    "loadedPackage","reloadAttempt","reloaded"]);
   if (!s.link || !code.test(s.link.key)) return;
   const now=Date.now(), due=dueAt(s,now);
-  const fields={status:s.blocked>now?"limit":s.status||"waiting",
+  const version=chrome.runtime.getManifest().version;
+  const fields={status:s.blocked>now?"limit":s.status||"waiting",version,
+    revision:s.loadedPackage?.version===version?s.loadedPackage.revision:null,
+    reload_failed:!!s.reloadAttempt && !reloading,reloaded:s.reloaded||null,
     next:Math.ceil((due>now?due:now+5*minute)/1000),
     blocked:s.blocked>now?Math.ceil(s.blocked/1000):null,
     checked:s.attempted||s.checked?Math.floor((s.attempted||s.checked)/1000):null,
     history_error:s.historyError||null,listing_error:s.listingError||null};
-  await fetch("http://127.0.0.1:"+s.link.key.slice(0,4)+"/api/overlay/merchant/monitor",{
+  const response=await fetch("http://127.0.0.1:"+s.link.key.slice(0,4)+"/api/overlay/merchant/monitor",{
     method:"POST",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(4000),
     headers:{"Content-Type":"application/json","X-Poa-Link":s.link.key,"X-Poa-Account":s.link.account},
     body:JSON.stringify(fields)
-  }).catch(()=>{});
+  }).catch(()=>null);
+  if (!response?.ok) return;
+  const data=await response.json().catch(()=>null);
+  if (data?.ok) await considerReload(s.link,data.extension);
 }
 async function tick() {
   try { await run(); } finally { await report(); }
 }
 async function startSchedule() {
-  await chrome.alarms.create("merchant-local",{periodInMinutes:5});
+  await chrome.alarms.create("merchant-local",{periodInMinutes:1});
   await schedule();
   await tick();
 }
+async function installed() {
+  const {reloadAttempt}=await storage.get("reloadAttempt");
+  if (reloadAttempt?.version===chrome.runtime.getManifest().version) {
+    await storage.set({loadedPackage:reloadAttempt,reloaded:Math.floor(Date.now()/1000)});
+    await storage.remove(["reloadAttempt"]);
+    // The trade schedule was already reserved before reloading. Only acknowledge locally.
+    await chrome.alarms.create("merchant-local",{periodInMinutes:1});
+    await schedule();
+    await report();
+    return;
+  }
+  await startSchedule();
+}
 chrome.runtime.onStartup.addListener(startSchedule);
-chrome.runtime.onInstalled.addListener(startSchedule);
+chrome.runtime.onInstalled.addListener(installed);
 
 async function send({key, account}, signal, batch) {
   if (!code.test(key)) throw new Error("key");
@@ -198,7 +259,7 @@ async function temporaryHistory(link, signal, includeListings = true) {
 
 let active;
 async function run(key, action = "") {
-  if (active) return {status:"busy"};
+  if (active || reloading) return {status:"busy"};
   active = new AbortController();
   const {signal} = active;
   try {

@@ -85,6 +85,13 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
           <strong className={blocked||disconnected?"text-amber-300":"text-[#efce94]"}>{!monitor||disconnected?
             tr("Нет свежего сигнала от расширения","Waiting for extension heartbeat"):blocked?
             tr("Пауза сайта до ","Site cooldown until ")+stamp(monitor.blocked!):reason(monitor.status)}</strong>
+          {monitor?.version && <p className={monitor.current?"text-emerald-300":"text-[#efce94]"}>
+            {tr("Расширение","Extension")} v{monitor.version}
+            {monitor.current ? tr(" · актуально"," · up to date") : !monitor.target ? tr(" · проверка отложена"," · check deferred")
+              : monitor.reload_failed ? tr(" · проверьте папку расширения"," · check extension folder")
+              : monitor.target!==monitor.version ? " → v"+monitor.target : tr(" · сверка файлов"," · checking files")}
+          </p>}
+          {monitor?.reloaded && <p>{tr("Автообновление","Auto-reloaded")} · {stamp(monitor.reloaded)}</p>}
           {monitor?.checked && <p>{tr("Последняя проверка","Last check")} · {stamp(monitor.checked)}</p>}
           {state.listings_at && <p>{tr("Объявления","Listings")} · {stamp(state.listings_at)}</p>}
           {monitor && !disconnected && <p>{tr("Следующая проверка","Next check")} · {monitor.next>now/1000?stamp(monitor.next):tr("ожидание ответа","pending")}</p>}

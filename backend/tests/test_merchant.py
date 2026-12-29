@@ -195,3 +195,35 @@ def test_monitor_auth_and_pause_independent_of_sales(pair):
     assert c.post(BASE+"/monitor",headers=h,json=dict(status,key="unexpected")).status_code==422
     c.delete(BASE)
     assert not c.get(BASE).json().get("monitor")
+
+def test_only_paired_monitor_receives_complete_local_extension(pair, tmp_path, monkeypatch):
+    import json
+    import shutil
+    from app import updater
+    c,h=pair
+    folder=tmp_path/"merchant-extension"
+    shutil.copytree(updater.PROJECT_ROOT/"merchant-extension",folder)
+    monkeypatch.setattr(merchant,"EXTENSION_DIR",folder)
+    assert c.post(BASE+"/sync",headers=h,json=BATCH).is_success
+    h={**h,"X-Poa-Account":ACCOUNT}
+    payload=dict(status="limit",next=NOW+10800,blocked=NOW+10800,version="1.10.0")
+    def check():
+        r=c.post(BASE+"/monitor",headers=h,json=payload)
+        assert r.is_success
+        return r.json()["extension"]
+    first=check()
+    assert first["version"]==json.loads((folder/"manifest.json").read_text(encoding="utf-8"))["version"]
+    assert len(first["revision"])==64
+    status=c.get(BASE).json()["monitor"]
+    assert status["version"]=="1.10.0" and status["target"]==first["version"]
+    assert not status["current"]
+    assert c.post(BASE+"/monitor",headers=h,json=dict(payload,version="http://bad")).status_code==422
+    payload.update(first)
+    assert check()==first and c.get(BASE).json()["monitor"]["current"]
+    (folder/"popup.js").write_text("// replacement",encoding="utf-8")
+    assert check()["revision"]!=first["revision"]
+    monkeypatch.setattr(updater,"update_in_progress",lambda:True)
+    assert check() is None
+    monkeypatch.setattr(updater,"update_in_progress",lambda:False)
+    (folder/"worker.js").unlink()
+    assert check() is None

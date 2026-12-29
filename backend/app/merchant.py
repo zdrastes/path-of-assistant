@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -24,12 +25,49 @@ Stamp = Annotated[int, Field(gt=1600000000, le=4102444800)]
 Status = Annotated[str, Field(pattern=r"^[a-z_]{1,24}$")]
 
 
+EXTENSION_DIR = Path(__file__).resolve().parents[2] / "merchant-extension"
+EXTENSION_FILES = ("manifest.json", "worker.js", "trade.js", "receipts.js", "identify.js",
+                   "sync.html", "popup.html", "popup.js")
+VERSION_PATTERN = r"^[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}$"
+
+
+def extension_package():
+    """Only metadata from this installation. Never serve files or a remote update URL."""
+    from app.updater import update_in_progress
+    if update_in_progress():
+        return None
+    try:
+        fingerprint = hashlib.sha256()
+        for filename in EXTENSION_FILES:
+            path = EXTENSION_DIR / filename
+            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 1024*1024:
+                return None
+            contents = path.read_bytes()
+            if filename == "manifest.json":
+                manifest = json.loads(contents)
+                if (not isinstance(manifest,dict) or manifest.get("manifest_version") != 3
+                        or manifest.get("background") != {"service_worker":"worker.js"}):
+                    return None
+                version = manifest.get("version")
+                if not isinstance(version,str) or not re.fullmatch(VERSION_PATTERN,version):
+                    return None
+            fingerprint.update(hashlib.sha256(contents).digest())
+        if not update_in_progress():
+            return dict(version=version,revision=fingerprint.hexdigest())
+    except (OSError,ValueError):
+        return None
+
+
 class Monitor(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     status: Status
     next: Stamp
     checked: Stamp | None = None
     blocked: Stamp | None = None
+    version: str | None = Field(default=None, pattern=VERSION_PATTERN)
+    revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    reload_failed: bool = False
+    reloaded: Stamp | None = None
     history_error: Status | None = None
     listing_error: Status | None = None
 
@@ -404,11 +442,15 @@ def merchant_router(same_site):
             if (not data.get("paired") or not secrets.compare_digest(data.get("link",""),digest(key))
                     or not data.get("account") or data["account"]!=request.headers.get("x-poa-account")):
                 raise HTTPException(403)
-            store.monitor = dict(state.model_dump(), received=int(time.time()))
+            package = extension_package()
+            store.monitor = dict(state.model_dump(exclude={"revision"}), received=int(time.time()),
+                                 target=package["version"] if package else None,
+                                 current=bool(package and state.version==package["version"]
+                                              and state.revision==package["revision"]))
             league = (data.get("stash") or {}).get("league") or data.get("league")
             if league and time.time()-store.analysis.get("at",0)>900:
                 background.add_task(store.capture,league)
-        return {"ok": True}
+        return {"ok": True, "extension": package}
 
     @router.post("/sync")
     def sync(request: Request, background: BackgroundTasks, batch: Batch | None = None):

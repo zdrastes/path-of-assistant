@@ -816,7 +816,8 @@ export type MerchantReceipt = {
 };
 export type MerchantState = {
   listings_at?:number;
-  monitor?:{status:string;checked?:number;received:number;blocked?:number;next:number;history_error?:string;listing_error?:string};
+  monitor?:{status:string;checked?:number;received:number;blocked?:number;next:number;history_error?:string;listing_error?:string;
+    version?:string;target?:string;current?:boolean;reload_failed?:boolean;reloaded?:number};
   linked: boolean; paired: boolean; synced: number | null; league: string | null; partial: boolean; sales: MerchantReceipt[];
 };
 export async function merchantRequest(action: "read" | "connect" | "unlink" | "erase") {

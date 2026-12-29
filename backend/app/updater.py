@@ -129,6 +129,11 @@ def version_on_disk(root: Path = PROJECT_ROOT) -> str | None:
     return match.group(1) if match else None
 
 
+def update_in_progress() -> bool:
+    """Do not announce a new extension while files are changing or a restart is pending."""
+    return _update_lock.locked() or restart_pending()
+
+
 def restart_pending(root: Path = PROJECT_ROOT) -> bool:
     return (root / RESTART_FLAG).is_file()
 
