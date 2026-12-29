@@ -309,6 +309,40 @@ def _ask(batches, rarity, count, key, low, high):
     return min(prices, default=None)
 
 
+def level_window(item, sim, route, odds):
+    """Sweep verified ilvl breakpoints for a fresh base, holding outcome prices fixed."""
+    if not odds or getattr(odds, "missing", 1) or item.get("rarity") != "NORMAL" or not route.get("outcomes"):
+        return None
+    method = sim["methods"][route["method"]]
+    if len(method["units"]) != 1 or method["units"][0] not in {u for u, _ in _grades("transmute")}:
+        return None
+    prices = {r["goal"]: r["price"] for r in route["outcomes"]}
+    # Marginals for a single draw are normalized tier weights. Removing
+    # unavailable tiers and re-normalizing is exact for this method only.
+    changes = defaultdict(lambda: [0., 0.])
+    for i, goal in enumerate(sim["goals"]):
+        probability = dict(goal["paths"]).get(route["method"])
+        if probability:
+            level = goal["level"]
+            changes[level][0] += probability
+            changes[level][1] += probability * prices.get(i, 0)
+    if not changes or not math.isclose(sum(row[0] for row in changes.values()), 1., abs_tol=1e-6):
+        return None
+    levels = sorted(changes)
+    best = revenue = weight = 0.
+    window = None
+    for level, end in zip(levels, levels[1:] + [sim["item_level"] + 1]):
+        weight += changes[level][0]
+        revenue += changes[level][1]
+        score = revenue / weight - route["investment"]
+        if window and window["high"]+1 == level and math.isclose(score, best):
+            window["high"] = end-1
+        elif score > best and 1 <= level < end <= 101:
+            window = dict(low=level, high=end-1, estimated=bool(route.get("estimated")))
+            best = score
+    return window
+
+
 def finish(sim, card, item, sale, quotes, odds=None):
     if not sim:
         return
@@ -332,11 +366,14 @@ def finish(sim, card, item, sale, quotes, odds=None):
         card["focus"] = dict(error=data.get("error"), count=len(data.get("observations") or []))
     best = None
     batches = live_samples(item, sale, rates)
-    ranked = {r["method"]: r for r in market_routes(sim, item, odds, batches, rates, base)
-              if not ("alch" in sim["methods"][r["method"]]["units"] and
-                      any(row.get("unit") == "alch" and "ev" in row for row in card.get("routes", [])))}
+    ranked = {r["method"]: r for r in market_routes(sim, item, odds, batches, rates, base)}
+    standard_prices = {}
+    top = next(iter(card.get("routes", [])), {})
+    prices = {(key, lo, hi): price for key, lo, hi, price in top.pop("priced_tiers", [])}
     for i, goal in enumerate(sim["goals"]):
         line = _line(goal.pop("mod"))
+        if line in prices:
+            standard_prices[i] = prices[line]
         if not line or not base or not (samples or peers):
             continue
         key, low, high = line
@@ -373,20 +410,28 @@ def finish(sim, card, item, sale, quotes, odds=None):
                 result.update(goal=i, method=index, probability=probability, estimated=not method["complete"])
                 if "wins" in result and result["ev"] > 0 and (not best or result["ev"] > best["ev"]):
                     best = result
-                if index not in ranked or result["ev"] > ranked[index]["ev"] or (
-                        ranked[index]["goal"] == i and ranked[index].get("other") is None):
+                if index not in ranked or ("wins" in result and result["ev"] > ranked[index]["ev"]) or (
+                        not ranked[index].get("outcomes") and result["ev"] > ranked[index]["ev"]):
                     ranked[index] = result
     if best:
         sim["opportunity"] = best
     sim["ranked"] = sorted(ranked.values(), key=lambda row: row["ev"], reverse=True)[:3]
     standard = max([0] + [r.get("ev", 0) for r in card.get("routes", [])]) if estimated or card.get("complete") else 0
-    if sim["ranked"] and sim["ranked"][0]["ev"] > standard:
+    if sim["ranked"] and sim["ranked"][0]["ev"] > 0 and sim["ranked"][0]["ev"] >= standard:
         sim["preferred"] = sim["ranked"][0]
+        if window := level_window(item, sim, sim["preferred"], odds):
+            sim["window"] = window
         if sim["preferred"].get("age", 0) > 300:
             card["archive_age"] = sim["preferred"]["age"]
         card["action"] = "craft"
     elif standard > 0 and base:
         card["action"] = "craft"
+        transmute = next((i for i, m in enumerate(sim["methods"]) if m["units"] == ["transmute"]), None)
+        if standard_prices and transmute is not None and top.get("cost"):
+            route = dict(outcomes=[dict(goal=i, price=v) for i, v in standard_prices.items()],
+                         method=transmute, investment=base+top["cost"], estimated=estimated)
+            if window := level_window(item, sim, route, odds):
+                sim["window"] = window
     card["simulator"] = sim
 
 

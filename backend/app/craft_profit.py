@@ -138,6 +138,7 @@ def _price_rolls(options, pool, odds, unit, base, cost, floor):
     hit = sum(r["chance"] for r in priced)
     revenue = sum(r["chance"] * r["after"] for r in priced)
     return {**priced[0], "unit": unit, "alternatives": priced[1:3], "hit": hit,
+            "profit_chance": min(1., sum(r["chance"] for r in priced if r["net"] > 0)),
             "ev": expected_return(hit, revenue / hit, base, cost),
             "preserved": expected_return(hit, revenue / hit, base, cost, base)}
 

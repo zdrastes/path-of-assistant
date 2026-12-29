@@ -87,7 +87,13 @@ def limited(result):
 def recover(spec, limit):
     """Use one sample, never concatenate overlapping searches or assume the league."""
     league = limit.get("league") or spec.get("league")
-    if not limited(limit) or not league or (spec.get("league") or league) != league:
+    if not limited(limit):
+        return limit
+    return lookup(spec, league, limit)
+
+
+def lookup(spec, league, limit):
+    if not league or (spec.get("league") or league) != league:
         return limit
     try:
         path = _path()

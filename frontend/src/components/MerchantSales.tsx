@@ -81,7 +81,14 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
               </div>
               {s.base && s.name && s.name !== s.base && <div>{s.base}</div>}
               <div className="text-[#bca693]">{stamp(s.sold)} · {s.league}</div>
-              <div>{duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+              <div>{s.elapsed == null && s.approximate_elapsed != null
+                ? tr("Возможное совпадение · ", "Possible match · ") + duration(s.approximate_elapsed)
+                : duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+              {s.first_seen != null && <div className="text-[#bca693]">{tr("Впервые замечено", "First seen")} · {stamp(s.first_seen)}</div>}
+              {s.prices && s.prices.length > 1 && <details>
+                <summary className="cursor-pointer text-[#edc580]">{tr("История цены", "Price history")}</summary>
+                {s.prices.map((p,j) => <div key={j}>{stamp(p.at)} · {p.amount} {p.currency}</div>)}
+              </details>}
             </div>)}
           {state.sales.length > limit && <button className={button} onClick={() => setLimit(limit+20)}>{tr("Ещё", "More")}</button>}
         </div>}

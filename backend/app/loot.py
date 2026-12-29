@@ -46,6 +46,8 @@ def listings(data, now):
         profile = o.get("profile") or {}
         result.append(dict(name=o.get("name") or profile.get("unique") or "",
                            base=o.get("base") or profile.get("base") or "", mods=o.get("mods") or [],
+                           league=league, rarity=profile.get("rarity"), corrupted=profile.get("corrupted"),
+                           first_seen=o.get("first_seen"), prices=o.get("prices", []),
                            indexed=o["indexed"], amount=o["amount"], currency=o["currency"]))
     return dict(league=league, paired=bool(data.get("paired")), at=stamp, items=result,
                 stale=not stamp or now-stamp > 1800, partial=snapshot.get("partial", True))
@@ -128,7 +130,10 @@ def highlights(build, guide, data, history, league, now):
                 prices[base] = signal[0]
                 if signal[1]:
                     liquid.add(base)
-    return dict(craft=sorted(craft)[:12], liquid=sorted(liquid)[:12],
+    windows = {r["base"]: r["window"] for r in market_journal.recipes(league, now)
+               if r.get("window") and r["base"] in craft and r.get("rarity") == "normal"}
+    return dict(**({"windows": windows} if windows else {}),
+                craft=sorted(craft)[:12], liquid=sorted(liquid)[:12],
                 sold=[name for name,n in sold.most_common(12) if n >= 2],
                 market=sorted(prices, key=prices.get, reverse=True)[:12],
                 guide=sorted(targets)[:24], hero=sorted(hero)[:24])
@@ -145,6 +150,15 @@ def render_filter(groups, strictness="Semi-Strict", level=0):
         raise ValueError("Unexpected filter version")
     lines = [f"# Path of Assistant | NeverSink {strictness} | local highlights"]
     seen = set()
+    for base, window in groups.get("windows", {}).items():
+        low, high = window["low"], window["high"]
+        if (base not in poe2brain.bases() or not BASE.fullmatch(base)
+                or type(low) is not int or type(high) is not int or not 1 <= low <= high <= 100):
+            raise ValueError("Invalid craft window")
+        lines.extend(["", "Show # optimal craft level", '    BaseType == "' + base + '"',
+                      "    Rarity Normal", "    Corrupted False",
+                      f"    ItemLevel >= {low}", f"    ItemLevel <= {high}",
+                      "    SetBorderColor 100 255 245 255", "    SetFontSize 45"])
     for key, rgb in COLORS.items():
         for base in groups.get(key, []):
             if base not in poe2brain.bases() or not BASE.fullmatch(base):

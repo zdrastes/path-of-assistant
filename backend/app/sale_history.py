@@ -9,7 +9,7 @@ import threading
 import time
 
 _LIMIT = 100
-_MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability")
+_MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability", "similar", "saved_age")
 
 
 class SaleHistory:

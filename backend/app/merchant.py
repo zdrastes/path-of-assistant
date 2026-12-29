@@ -76,6 +76,48 @@ def digest(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def receipt_history(data):
+    """Project tentative links for display only. Never consume a listing or train on a guess."""
+    from collections import defaultdict
+    def key(row):
+        name = " ".join((row.get("name", "") + " " + row.get("base", "")).casefold().split())
+        return row["league"], name, row["currency"], row["amount"]
+
+    offers = defaultdict(list)
+    for period, row in data.get("offers", {}).items():
+        if row.get("base"):
+            offers[key(row)].append((period, row))
+    sales = list(data.get("sales", {}).values())
+    possible = defaultdict(list)
+    for i, row in enumerate(sales):
+        if row.get("elapsed") is not None:
+            continue
+        candidates = [(k, o) for k, o in offers.get(key(row), ())
+                      if o["indexed"] <= row["sold"] and o["seen"] <= row["sold"] + 60
+                      and o.get("first_seen", o["seen"]) <= row["sold"]
+                      and (not row.get("profile") or not o.get("profile") or o["profile"] == row["profile"])]
+        for k, o in candidates:
+            possible[k].append((i, o, len(candidates)))
+    projected = [{k: v for k, v in row.items() if k != "profile"} for row in sales]
+    for matches in possible.values():
+        i, offer, count = matches[0]
+        if len(matches) == count == 1:
+            projected[i].update(approximate_elapsed=sales[i]["sold"] - offer["indexed"],
+                                first_seen=offer.get("first_seen", offer["seen"]),
+                                prices=offer.get("prices", []), changed=bool(offer.get("changed")))
+    return projected
+
+
+def price_history(previous, row, now):
+    previous = previous or {}
+    points = list(previous.get("prices", []))
+    if previous and not points:
+        points.append(dict(at=previous["seen"], amount=previous["amount"], currency=previous["currency"]))
+    if not points or (points[-1]["amount"], points[-1]["currency"]) != (row.amount, row.currency):
+        points.append(dict(at=now, amount=row.amount, currency=row.currency))
+    return points[-12:]
+
+
 class MerchantStore:
     def __init__(self, path: Path):
         self.path = path
@@ -148,13 +190,20 @@ class MerchantStore:
                                   "profile": profile,
                                   "changed": bool(offer and (offer.get("changed") or
                                                    (offer["amount"], offer["currency"]) != (row.amount, row.currency))),
+                                  **(dict(first_seen=offer.get("first_seen", offer["seen"]),
+                                          prices=price_history(offer, row, row.sold)) if offer else {}),
                                   "elapsed": row.sold - start if start is not None else None}
                 added += int(match is None)
             for row in batch.listings:
                 ref = digest(batch.league + "\n" + row.id)
                 period = ref + ":" + str(row.indexed)
                 previous = offers.get(period)
+                earlier = max((o for _, o in by_item.get(ref, []) if o["indexed"] < row.indexed),
+                              key=lambda o: o["indexed"], default=None)
+                prior = previous or earlier
                 offers[period] = {
+                    "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
+                    "prices": price_history(prior, row, now),
                     "name": row.name, "base": row.base, "mods": row.details.mods if row.details else [],
                     "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
                     "changed": bool(previous and (previous.get("changed") or
@@ -191,8 +240,7 @@ def merchant_router(same_site):
             return {"linked": bool(data.get("link")), "paired": data.get("paired", False),
                     "synced": data.get("synced"),
                     "league": data.get("league"), "partial": data.get("partial", False),
-                    "sales": [{k: v for k, v in row.items() if k != "profile"}
-                              for row in data.get("sales", {}).values()]}
+                    "sales": receipt_history(data)}
 
     @router.post("/connect", dependencies=local)
     def connect(request: Request):

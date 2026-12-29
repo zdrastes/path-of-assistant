@@ -56,7 +56,7 @@ from app import craft_cache
 from app import market_journal, craft_market
 from app.craft_plan import CraftSpec, craft_prompt, quick_plan
 from app.item_ratings import rate_equipped_items
-from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot
+from app.item_sale import ai_advice, craft_potential, local_decision, sale_search, sale_snapshot, similar_searches
 from app.item_translate import (
     TRANSLATE_TIMEOUT_S,
     is_english_item,
@@ -1575,9 +1575,31 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
             return {"market": {"error": "nothing_to_search"}}
         rates_task = asyncio.create_task(_sale_rates())
         market = await price_check(spec)
-        if craft and craft_cache.limited(market):
+        if craft_cache.limited(market):
             league = market.get("league") or await asyncio.to_thread(cached_league)
             market = await asyncio.to_thread(craft_cache.recover, spec, {**market, "league": league})
+        # Broader analogues are reference-only. Never use them to price the input to a craft.
+        if not craft and (craft_cache.limited(market) or
+                          (not market.get("error") and market.get("total") == 0 and not market.get("price"))):
+            if market.get("observed_at") and market.get("total") == 0:
+                await asyncio.to_thread(craft_cache.remember, spec, market, {})
+            league = market.get("league")
+            variants = similar_searches(spec) if league else []
+            for index, variant in enumerate(variants):
+                # Search the local archive first. Allow one guarded live query on an empty result only.
+                alternate = await asyncio.to_thread(craft_cache.lookup, variant, league, {
+                    "retry_after_seconds": market.get("retry_after_seconds", 0)})
+                if not alternate.get("price") and index == len(variants)-1 and not craft_cache.limited(market):
+                    alternate = await price_check({**variant, "league": league})
+                    if alternate.get("observed_at") and not alternate.get("price"):
+                        await asyncio.to_thread(craft_cache.remember, variant, alternate, {})
+                if alternate.get("price") and alternate.get("league") == league:
+                    dropped = len(variant["stats"]) < len(spec["stats"])
+                    market = {**alternate, "similar": "fewer" if dropped else "range"}
+                    spec = variant
+                    break
+                if alternate.get("error"):
+                    market = alternate
     except Exception:
         if rates_task:
             rates_task.cancel()
@@ -1595,7 +1617,7 @@ async def _sale_market(item: dict | None, parsed: dict, value: dict | None, prev
         if using_saved:
             result["saved_rates"] = True
         try:
-            signals = None if "saved_age" in market else evidence(market, result, rates, item, parsed, spec)
+            signals = None if "saved_age" in market or market.get("similar") else evidence(market, result, rates, item, parsed, spec)
         except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
             signals = None  # Older cached responses must not suppress a valid price.
         return {"market": result, "comparisons": comparisons, "_signals": signals,
@@ -2519,6 +2541,15 @@ async def _watch_filter():
 async def loot_dashboard(request: Request):
     merchant.guard_local(request)
     return await asyncio.to_thread(_loot_dashboard)
+
+
+@app.get("/api/loot/finishing", dependencies=[Depends(_same_site_request)])
+async def finishing_samples(request: Request, league: str = Query(min_length=1, max_length=180)):
+    merchant.guard_local(request)
+    now = time.time()
+    recipes, samples = await asyncio.gather(asyncio.to_thread(market_journal.recipes, league, now),
+                                            asyncio.to_thread(market_journal.finishing_samples, league, now))
+    return dict(recipes=recipes, samples=samples)
 
 
 class FilterOptions(BaseModel):

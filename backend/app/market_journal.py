@@ -75,7 +75,37 @@ def remember_margin(card):
     with closing(sqlite3.connect(craft_cache._path(), timeout=.05)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS profitable(league TEXT, base TEXT, at REAL, PRIMARY KEY(league,base))")
         db.execute("DELETE FROM profitable WHERE at<?", (time.time()-21600,))
-        db.execute("INSERT OR REPLACE INTO profitable VALUES(?,?,?)", (league, base, time.time()))
+        now = time.time()
+        db.execute("INSERT OR REPLACE INTO profitable VALUES(?,?,?)", (league, base, now))
+        sim = card.get("simulator") or {}
+        if preferred:
+            units = sim["methods"][preferred["method"]]["units"]
+            label = sim["goals"][preferred["goal"]]["label"]
+        else:
+            top = max(card.get("routes", []), key=lambda r: r.get("ev") or 0)
+            units, label = [top.get("unit")], top.get("target")
+        if not source.get("rarity") or not units[0]:
+            return
+        recipe = dict(base=base, rarity=source["rarity"].lower(), mods=sorted(source.get("mods") or []),
+                      level=source.get("level"), units=units, target=label, margin=margin,
+                      window=sim.get("window"), estimated=bool(card.get("estimated")))
+        db.execute("CREATE TABLE IF NOT EXISTS recipes(league TEXT, base TEXT, rarity TEXT, at REAL,"
+                   " data TEXT, PRIMARY KEY(league,base,rarity))")
+        db.execute("DELETE FROM recipes WHERE at<?", (now-21600,))
+        db.execute("INSERT OR REPLACE INTO recipes VALUES(?,?,?,?,?)",
+                   (league, base, recipe["rarity"], now, json.dumps(recipe, allow_nan=False)))
+
+
+def recipes(league, now):
+    if not league or not craft_cache._path().is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(craft_cache._path(), timeout=.05)) as db:
+            return [json.loads(r[0]) for r in db.execute(
+                "SELECT data FROM recipes WHERE league=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 100",
+                (league, now-21600, now))]
+    except (sqlite3.Error, ValueError):
+        return []
 
 
 def profitable_bases(league, now):
@@ -87,6 +117,31 @@ def profitable_bases(league, now):
             return [r[0] for r in db.execute("SELECT base FROM profitable WHERE league=? AND at BETWEEN ? AND ?",
                                             (league, now-21600, now))]
     except sqlite3.Error:
+        return []
+
+
+def finishing_samples(league, now):
+    """Bounded public comparables for the stash. Imports never leave the browser."""
+    if not league or not craft_cache._path().is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(craft_cache._path(), timeout=.08)) as db:
+            rows = db.execute("SELECT base, rarity, query, rows FROM samples WHERE league=? AND at BETWEEN ? AND ? "
+                              "AND rarity IN ('magic','rare') ORDER BY at DESC LIMIT 200", (league, now-21600, now))
+            seen, result = set(), []
+            for base, rarity, query, encoded in rows:
+                if (base, query) in seen:
+                    continue
+                seen.add((base, query))
+                offers = []
+                for row in json.loads(encoded):
+                    rolls = {k: v for k, v in (row.get("rolls") or {}).items() if "#" in k and k != "has # charm slot"}
+                    if rolls and len(rolls) == row.get("explicit_lines") and 0 < row.get("ex", 0):
+                        offers.append(dict(rolls=rolls, ex=row["ex"]))
+                if len(offers) >= 3:
+                    result.append(dict(base=base, rarity=rarity, offers=offers))
+            return result
+    except (sqlite3.Error, ValueError, TypeError):
         return []
 
 

@@ -118,7 +118,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
       tr("при успехе", "on hit") + " · " + suggested.peers + (suggested.wins ? tr(" продаж", " sales") : tr(" объявл.", " listings")) :
     craft ? tr("Лучший из оценённых вариантов", "Best priced option") + " · " + orbs[best.unit][ru ? 0 : 1]
       + (best.target ? " · " + best.target : "") + (best.count ? " · " + best.count + tr(" объявл.", " listings") : "") :
-    sim?.ranked?.length && sim.ranked[0].ev <= 0 ? tr("По проверенным ценам затраты не окупаются с учётом промахов.", "Priced routes do not cover costs including misses.") :
+    sim?.ranked?.length && sim.ranked[0].ev <= 0 ? tr("По оценённым исходам окупаемость не подтверждена.", "Priced outcomes do not establish a profit.") :
     !list && result.focus?.error ? (seconds > 0 ? tr("Лимит торговли. Сохранённых цен недостаточно.", "Trade limit. Too few cached prices.") : tr("Не удалось проверить цену после крафта.", "Could not check the crafted price.")) :
     !list && result.focus && result.price ? tr("Проверено объявлений по цели", "Listings checked for target") + " · " + result.focus.count +
       tr(". Для расчёта нужны три сопоставимые цены, веса и курс материалов.", ". Need three comparable prices, weights and material costs.") :
@@ -135,7 +135,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     tr("Снова нажмите Alt+Q для пересчёта.", "Press Alt+Q again to reassess."),
   ] : projected && suggested ? [
     ...projected.methods[suggested.method].units.slice(0, projected.methods[suggested.method].units.findIndex(u => !u.startsWith("omen-")) + 1).map(unit => (unit.startsWith("omen-") ? tr("Активируйте", "Activate") : tr("Примените один раз", "Use once")) + " · " + material(unit, ru)),
-    tr("Проверьте результат через Alt+E. Перед следующей тратой пересчитайте крафт через Alt+Q.", "Reprice with Alt+E and recalculate with Alt+Q before spending again."),
+    tr("После первого шага остановитесь и нажмите Alt+Q. Продолжайте только при положительной прибавке с учётом следующей траты.", "Stop after step one and press Alt+Q. Continue only if the next step adds value after costs."),
   ] : craft ? [
     tr("Примените один раз", "Use once") + " · " + orbs[best.unit][ru ? 0 : 1],
     tr("Оцените результат через Alt+E. Перед следующей тратой нажмите Alt+Q.", "Reprice with Alt+E. Press Alt+Q before spending again."),
@@ -178,6 +178,9 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </p>}
           {result.estimated && !replace && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Часть весов оценочная. Расчёт предварительный.", "Estimated weights. Provisional calculation.")}</p>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
+          {!replace && (suggested?.profit_chance ?? best?.profit_chance) != null &&
+            <p className="mt-1 text-[11px] text-[#a8cef2]">{tr("Шанс выйти в плюс по оценённым исходам", "Chance of gain on priced outcomes")} ≈ {num((suggested?.profit_chance ?? best?.profit_chance ?? 0)*100)}%</p>}
+          {sim?.window && <p className="text-[11px] text-[#64fff5]">{tr("Белая база для этого пути", "Normal base for this route")} · ilvl {sim.window.low}–{sim.window.high}</p>}
           <Trend data={result.trend} ru={ru} />
           {!!result.archive_age && <p className="text-amber-300">{tr("Цены результата из архива, минут назад", "Outcome prices from archive, minutes ago")} · {Math.ceil(result.archive_age/60)}</p>}
           {result.demand && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Спрос за 24 часа", "24h demand")} · {ru ? ({ high: "высокий", medium: "средний", low: "низкий", unknown: "мало данных" })[result.demand] : result.demand}</p>}
@@ -199,15 +202,24 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </details>}
         </div>
       </section>
-      {sim && !!sim.ranked?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b] text-[11px]">
+      {sim && !!sim.ranked?.length && <section className="space-y-1 text-[11px]">
         <h4 className="px-3 py-1.5 text-[#edc580]">{tr("Маршруты · в среднем за попытку", "Routes · average per attempt")}</h4>
-        {sim.ranked.map(r => <div key={r.method} className="px-3 py-2">
-          <div className="flex items-start justify-between gap-2 font-semibold text-[#ffe0a6]">
-            <span>{sim.methods[r.method].units.map(unit => material(unit, ru)).join(" → ")}</span>
-            <span className={r.ev > 0 ? "shrink-0 text-emerald-300" : "shrink-0 text-rose-300"}>{signed(r.ev)}</span>
-          </div>
-          <p className="text-[#decebb]">{sim.goals[r.goal].label}{r.other != null && " + " + sim.goals[r.other].label} · {num(r.probability * 100)}% · ≈ {num(r.price)} ex {tr("при успехе", "on hit")}</p>
-        </div>)}
+        {sim.ranked.map((row,i) => <details key={row.method} open={i===0 && !!row.outcomes?.length} className="rounded border border-[#57402a] bg-[#140e0b] px-2 py-1.5">
+          <summary className="cursor-pointer text-[#edc580]">
+            <span className={row.ev>0?"float-right text-emerald-300":"float-right text-amber-200"}>{signed(row.ev)}</span>
+            {sim.methods[row.method].units.map(u=>material(u,ru)).join(" → ")}
+          </summary>
+          <p>{tr("Расход на путь", "Route cost")} ≈ {num(sim.methods[row.method].cost ?? 0)} ex</p>
+          {row.profit_chance != null && row.coverage != null && <>
+            <p className="text-[#a8cef2]">{tr("Шанс выйти в плюс по ценам объявлений", "Chance of gain at asking prices")} ≈ {num(row.profit_chance*100)}%</p>
+            <p>{tr("Оценено исходов по вероятности", "Priced probability mass")} · {num(row.coverage*100)}%</p>
+            {row.outcomes?.slice(0,6).map(o=><p key={o.goal+"-"+o.other} className="mt-1 leading-snug">
+              {sim.goals[o.goal].label}{o.other!=null && " + "+sim.goals[o.other].label} · {num(o.probability*100)}% · ≈ {num(o.price)} ex
+            </p>)}
+            {row.coverage<.99999 && <p className="mt-1 text-[#cbb5a1]">{tr("Остальные исходы учтены с нулевой выручкой. Шанс продажи за сутки рассчитывается отдельно.", "Unpriced outcomes count as zero. A 24h sale is a separate estimate.")}</p>}
+          </>}
+          {!row.outcomes && <p>{sim.goals[row.goal].label}{row.other!=null && " + "+sim.goals[row.other].label} · {num(row.probability*100)}% · ≈ {num(row.price)} ex</p>}
+        </details>)}
       </section>}
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}
       {result.special && <SpecialCraftPanel data={result.special} ru={ru} />}
@@ -263,6 +275,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
               {row.target}{row.chance != null && <span className="whitespace-nowrap text-[#9dc9fc]"> · {num(row.chance * 100)}%</span>}
             </p>}
             <div className="flex flex-wrap gap-x-3 text-[11px] text-[#c6ab91]">
+              {row.profit_chance!=null && <span>{tr("Шанс плюса по ценам объявлений", "Gain at asking prices")} ≈ {num(row.profit_chance*100)}%</span>}
               {row.cost != null && <span>{tr("Сфера", "Orb")} ≈ {num(row.cost)} ex</span>}
               {row.net != null && <span>{tr("При успехе", "On hit")} {signed(row.net)}</span>}
             </div>

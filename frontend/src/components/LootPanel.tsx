@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Boxes, FileUp, RefreshCw, ListFilter } from "lucide-react";
+import { opportunities, type Finishing } from "@/lib/finishing";
+import { material } from "./CraftCalculator";
 import { API_BASE } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
@@ -9,13 +11,14 @@ interface Price { amount: number; currency: string }
 interface Row extends Price {
   name: string; base: string; indexed: number; mods: string[];
   tab?: string; estimate?: Price; league?: string;
+  rarity?:string; corrupted?:boolean; level?:number; first_seen?:number; prices?:(Price & {at:number})[];
 }
 interface View {
   league: string; paired: boolean; at: number | null; items: Row[]; stale: boolean; partial: boolean;
   installed: boolean; filter_name: string; brain: number; hero?: string; level: number;
   strictness: string; levels: string[]; available: string[]; automatic: boolean;
   modified: number | null; filter_error: string | null;
-  groups: Record<"craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]>;
+  groups: Record<"craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]> & {windows?:Record<string,{low:number; high:number; estimated:boolean}>};
 }
 
 // Examples refer to the pinned NeverSink PoE 2 1.0.3b templates.
@@ -67,14 +70,16 @@ export function stashRows(raw: string): Row[] {
   const estimates = Number(blob.price_estimates_expiry) < Date.now() ? {} : decode(blob.price_estimates ?? blob.estimates ?? {});
   const seen = new Set<string>();
   const items: Row[] = [];
-  for (const row of records as Array<{id?:string; item?:{id?:string; league?:string; name?:string; baseType?:string; typeLine?:string; explicitMods?:string[]}; listing?:{indexed?:string; price?:Price; stash?:{name?:string}}}>) {
+  for (const row of records as Array<{id?:string; item?:{id?:string; league?:string; name?:string; baseType?:string; typeLine?:string; explicitMods?:string[]; ilvl?:number; rarity?:string; frameType?:number; corrupted?:boolean; mirrored?:boolean; identified?:boolean; fracturedMods?:string[]}; listing?:{indexed?:string; price?:Price; stash?:{name?:string}}}>) {
     const item = row?.item, listing = row?.listing;
     const id = clean(row?.id || item?.id);
     const ask = price(listing?.price);
     if (!item || !id || seen.has(id) || !ask || !clean(item.baseType || item.typeLine)) continue;
     seen.add(id);
     items.push({ ...ask, name:clean(item.name), base:clean(item.baseType || item.typeLine),
-      league:clean(item.league), tab:clean(listing?.stash?.name),
+      league:clean(item.league), tab:clean(listing?.stash?.name), level:item.ilvl,
+      rarity:["normal","magic","rare","unique"][item.frameType??-1] ?? clean(item.rarity).toLowerCase(),
+      corrupted:!!(item.corrupted || item.mirrored || item.identified===false || item.fracturedMods?.length),
       indexed:Date.parse(listing?.indexed || "")/1000 || 0,
       mods:Array.isArray(item.explicitMods) ? item.explicitMods.slice(0,20).map(clean).filter(Boolean) : [],
       estimate:price(estimates?.[id]?.price) ?? undefined });
@@ -119,8 +124,22 @@ export default function LootPanel({revision}: {revision:number}) {
     return () => window.clearInterval(id);
   }, [view?.automatic]);
   const rows = mode === "file" ? imported : view?.items;
+  const [finishing,setFinishing] = useState<Finishing>();
+  const [failedScan,failScan] = useState(false);
+  useEffect(()=>{
+    setFinishing(undefined);
+    failScan(false);
+    if (!view?.league) return;
+    const ctl=new AbortController();
+    fetch(API_BASE+"/api/loot/finishing?league="+encodeURIComponent(view.league),{signal:ctl.signal,cache:"no-store"})
+      .then(r=>{if(!r.ok) throw Error();return r.json();})
+      .then(v=>{if(!ctl.signal.aborted)setFinishing(v);})
+      .catch(()=>{if(!ctl.signal.aborted)failScan(true);});
+    return ()=>ctl.abort();
+  },[view]);
   const matches = useMemo(() => (rows || []).filter(r => (!old || r.indexed && Date.now()/1000-r.indexed>=86400)
     && [r.base,r.name,r.tab,r.league,...r.mods].join(" ").toLowerCase().includes(query.trim().toLowerCase())),[rows,query,old]);
+  const picks=useMemo(()=>finishing && view?.league ? opportunities(matches,finishing,view.league):[],[finishing,matches,view?.league]);
   const sums = new Map<string,number>();
   for (const r of matches) {
     const key = (mode === "file" && r.league ? r.league+" · " : "") + r.currency;
@@ -197,6 +216,10 @@ export default function LootPanel({revision}: {revision:number}) {
             <p><kbd className="font-mono text-[#ffdb92]">Alt+F</kbd> · {t("После уведомления перезагрузите активный фильтр в игре. Нажимайте при закрытом чате.","Reload the active filter in game after the notification. Keep chat closed when pressing this shortcut.")}</p>
           </div>}
           <p>{view.hero} · poe2brain · {view.brain} {t("баз","bases")}</p>
+          {view.groups.windows && <div className="text-[#64fff5]">
+            <strong>{t("Белые базы · лучший диапазон из проверенных","Normal bases · best tested range")}</strong>
+            {Object.entries(view.groups.windows).map(([base,w])=><p key={base}>{base} · ilvl {w.low}–{w.high}{w.estimated?" ≈":""}</p>)}
+          </div>}
           {(["craft","liquid","sold","market","guide","hero"] as const).map((key,i)=><div key={key}>
             <strong className={["text-purple-300","text-emerald-300","text-amber-300","text-orange-300","text-pink-300","text-sky-300"][i]}>
               {[t("Выгодный крафт · 6 ч","Positive craft EV · 6h"),t("Высокий спрос за 24 ч","High 24h demand"),
@@ -224,12 +247,27 @@ export default function LootPanel({revision}: {revision:number}) {
         <input type="search" value={query} onChange={e=>{search(e.target.value);setPage(1);}} placeholder={t("Предмет, свойство или вкладка","Item, modifier or tab")} className="min-w-0 flex-1 rounded border border-[#553322] bg-[#11090a] p-2"/>
         <label className="flex shrink-0 items-center gap-1"><input type="checkbox" checked={old} onChange={e=>{onlyOld(e.target.checked);setPage(1);}}/> {t("От 24 ч","24h+")}</label>
       </div>
+      <details className="rounded border border-[#67472c] bg-[#19100b] p-2" open={picks.length>0}>
+        <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Возможности заработка","Finishing opportunities")} · {failedScan?"—":finishing?picks.length:"…"}</summary>
+        <p className="my-1 text-[11px] text-[#cbb5a1]">{failedScan?t("Архив не прочитан","Archive unavailable"):
+          t("Архив за 6 часов · совпадения базы и свойств в этой лиге. Цена аналога не учитывает затраты. Перед крафтом проверьте вещь через Alt+Q.","6h archive · matching base and rolls in this league. Asking prices exclude costs. Check each item with Alt+Q first.")}</p>
+        {finishing && !picks.length && <p>{t("Нет проверенных путей или трёх сопоставимых объявлений. Пополняйте архив через Alt+Q.","No known routes or three comparable offers. Use Alt+Q to collect samples.")}</p>}
+        {picks.slice(0,page*10).map(({item,option},i)=><div key={i} className="border-t border-[#493022] py-1.5">
+          <strong>{item.name||item.base}</strong> · {item.amount} {item.currency}
+          {option.recipe?<p className="text-[#c5e4ff]">{option.recipe.units.map(u=>material(u,ru)).join(" → ")} · {option.recipe.target}
+            <br/>{t("Для проверенной вещи","For the checked item")} ilvl {option.recipe.level} · ≈ +{format(option.recipe.margin)} ex</p>
+            :<p className="text-[#c5e4ff]">{t("Аналог с дополнительными свойствами","Comparable with extra rolls")} · ≈ {format(option.ask!)} ex · {option.extra}</p>}
+        </div>)}
+        {picks.length>page*10 && <button className={button} onClick={()=>setPage(n=>n+1)}>{t("Ещё","More")}</button>}
+      </details>
       <p className="break-words text-[#edc580]">{t("Выставлено","Listed")} · {matches.length} · {Array.from(sums).map(([k,v])=>format(v)+" "+k).join(" / ") || "—"}</p>
       <section className="divide-y divide-[#4d3323]">
         {matches.slice(0,page*40).map((r,i)=><details key={mode+i+r.indexed} className="py-2">
           <summary className="cursor-pointer"><span className="float-right ml-2 font-mono text-emerald-300">{format(r.amount)} {r.currency}</span><strong className="break-words text-[#ffe0a6]">{r.name||r.base||t("Без названия","Unnamed")}</strong>
             <div className="break-words text-[#c6ab94]">{[r.name&&r.base,r.tab,r.league,r.indexed?stamp(r.indexed):""].filter(Boolean).join(" · ")}</div>
           </summary>
+          {r.first_seen && <p>{t("Впервые замечено","First seen")} · {stamp(r.first_seen)}</p>}
+          {r.prices && r.prices.length>1 && r.prices.map((p,j)=><p key={j}>{stamp(p.at)} · {p.amount} {p.currency}</p>)}
           {r.estimate && <p className="text-amber-200">POE2Stash ≈ {format(r.estimate.amount)} {r.estimate.currency}</p>}
           {r.mods.length?r.mods.map((m,j)=><p key={j} className="break-words text-[#aebff5]">{m}</p>):t("Свойства не переданы","No modifiers available")}
         </details>)}

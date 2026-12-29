@@ -201,7 +201,12 @@ async def base_report(sale, goals, check, ru, odds=None, previewed=False, card=N
         if odds:
             hit, revenue = priced_outcomes(odds, goals, unit, offers)
             ev = revenue - base - cost
-            row.update(ev=ev, hit=hit)
+            profitable = [o for o in offers if o[0] > base + cost]
+            positive, _ = priced_outcomes(odds, goals, unit, profitable)
+            row.update(ev=ev, hit=hit, profit_chance=positive)
+            if unit == "transmute" and ev > 0:
+                row["priced_tiers"] = [(key, lo, hi, price) for price, _, (key,) in offers
+                                       for lo, hi in goals[key]]
             text += tr(f" При таком результате {net:+.3g} ex.", f" On this hit {net:+.3g} ex.")
             if len(offers) > 1:
                 text += tr(f" Шанс любого из оценённых исходов {percent(hit)}.",

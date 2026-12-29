@@ -57,7 +57,9 @@ def test_limit_recovers_both_legs_and_recalculates_ev(monkeypatch, tmp_path, pri
     assert card["retry"] == 21 and 900 <= card["saved_age"] < 920
     assert card["saved_rates"]
     assert calls == ["normal"]  # no secondary requests on cooldown
-    assert asyncio.run(main._sale_market(*facts()[:3], lambda _: None))["market"]["error"] == "rate_limited"
+    saved = asyncio.run(main._sale_market(*facts()[:3], lambda _: None))
+    assert saved["market"]["saved_age"] >= 900 and not saved["_signals"]
+    assert saved["market"]["price"]["median"] == 1
 
 
 def test_recovery_requires_current_league_same_filters_and_recent_complete_quotes(monkeypatch, tmp_path):

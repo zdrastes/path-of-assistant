@@ -22,9 +22,20 @@ def _strength(item, parsed, spec):
             and not any(word in k for word in ("reduced", "taken", "cost", "lose", "duration", "less "))}
 
 
+def _resistances(values):
+    keys = ("+#% to fire resistance", "+#% to cold resistance", "+#% to lightning resistance")
+    return sum(values.get(k, 0) for k in keys) + 3 * values.get("+#% to all elemental resistances", 0)
+
+
 def _compare(own, rolls):
     if not own:
         return None
+    elemental = {k for k in own if _resistances({k: own[k]})}
+    if len(elemental) >= 2 and _resistances(rolls) > 0:
+        own = {k: v for k, v in own.items() if k not in elemental} | {"resistances": _resistances(own)}
+        rolls = {**rolls, "resistances": _resistances(rolls)}
+        if len(own) == 1:
+            return rolls["resistances"] / own["resistances"]
     if not own.keys() <= rolls.keys():
         return None
     if len(own) == 1:

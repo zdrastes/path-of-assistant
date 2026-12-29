@@ -130,6 +130,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               <div>{t("sale.cheaper", { n: info.cheaper, total: outlook.sample })}
                 {outlook.compared > 0 && ` · ${t("sale.stronger", { n: info.stronger, total: outlook.compared })}`}</div>
               {outlook.dated > 0 && <div>{t("sale.older", { n: outlook.old, total: outlook.dated })}</div>}
+              {!info.trials && <div>{lang==="ru"?"Спрос рассчитан по объявлениям. Сроков похожих продаж пока нет.":"Listing-based demand. No matching sale times yet."}</div>}
               {info.trials > 0 && <div>{t("sale.personal", { n: info.wins, total: info.trials })}</div>}
               {fallback && <div className="text-[#f4d18a]">{t("sale.after24", { price: amount(fallback.amount, fallback.currency) })}</div>}
             </div>
@@ -153,7 +154,19 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               )}
             </div>
           )}
-          {liquidity && (
+          {market.reliability?.sellers != null && <p className="text-[11px] text-[#cbb5a1]">
+            {lang === "ru" ? "Продавцов" : "Sellers"} · {market.reliability.sellers}
+            {!!market.reliability.anonymous && ` + ${market.reliability.anonymous} ${lang === "ru" ? "без имени" : "anonymous"}`}
+            {!!market.reliability.duplicates && ` · ${lang === "ru" ? "исключено повторов" : "duplicates removed"} ${market.reliability.duplicates}`}
+          </p>}
+          {market.saved_age != null && <p className="text-[11px] text-amber-200">
+            {lang === "ru" ? "Архив цен · минут назад" : "Cached prices · minutes ago"} {Math.ceil(market.saved_age / 60)}
+          </p>}
+          {market.similar && <p className="text-[11px] text-amber-200">
+            {market.similar === "fewer" ? (lang === "ru" ? "Ориентир без одного второстепенного свойства" : "Estimate with one less modifier")
+              : (lang === "ru" ? "Ориентир по близким значениям свойств" : "Estimate from nearby rolls")}
+          </p>}
+          {liquidity && market.saved_age == null && !market.similar && (
             <div data-liquidity={liquidity.level} className="flex flex-wrap items-baseline justify-between gap-x-1 text-[10.5px]">
               <span>{t("sale.liquidity")} <strong className={liquidity.level === "high" ? "text-emerald-300" : liquidity.level === "low" ? "text-amber-300" : "text-[#d6c9bf]"}>
                 {t(`sale.liq_${liquidity.level}`)}

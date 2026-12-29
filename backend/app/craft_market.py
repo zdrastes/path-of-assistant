@@ -55,6 +55,30 @@ def pair_chance(pool, first, second, units):
     return chance or None
 
 
+def combine_outcomes(options, investment, *, four=False):
+    """Price disjoint outcomes once. For four draws a pair can overlap another
+    pair, so keep only demonstrably incompatible pairs (different tiers of
+    the same exclusive family). Unknown results contribute no revenue.
+    """
+    chosen = []
+    for row in sorted(options, key=lambda r: r["price"] * r["probability"], reverse=True):
+        if four and not all(any(k in old["_families"] and old["_families"][k] != v
+                                for k, v in row["_families"].items()) for old in chosen):
+            continue
+        chosen.append(row)
+    covered = sum(r["probability"] for r in chosen)
+    if covered > 1 + 1e-8:
+        # Inconsistent metadata cannot support aggregation.
+        chosen, covered = chosen[:1], chosen[0]["probability"]
+    revenue = sum(r["price"] * r["probability"] for r in chosen)
+    profitable = sum(r["probability"] for r in chosen if r["price"] > investment)
+    details = [{k: r[k] for k in ("goal", "other", "price", "probability", "peers")} for r in chosen]
+    result = {k: v for k, v in chosen[0].items() if not k.startswith("_")}
+    result.update(ev=revenue-investment, coverage=min(1., covered), profit_chance=min(1., profitable),
+                  outcomes=details, investment=investment, age=max(r["age"] for r in chosen))
+    return result
+
+
 def market_routes(sim, item, odds, samples, rates, base, *, scouting=False):
     """One recent sample per search. Avoid counting repeated ads as independent evidence."""
     from app.craft_simulator import _line
@@ -66,7 +90,7 @@ def market_routes(sim, item, odds, samples, rates, base, *, scouting=False):
         if line and line[1] > 0:
             lookup[line[0]].append((i, *line[1:]))
     methods = sim["methods"]
-    results, seen, probabilities, queries = {}, set(), {}, set()
+    outcomes, seen, probabilities, queries = defaultdict(list), set(), {}, set()
     for rarity, query, at, offers in samples:
         age = max(0, int(time.time()-at))
         if rarity not in ("magic", "rare") or age > (7*86400 if scouting else 21600):
@@ -129,12 +153,15 @@ def market_routes(sim, item, odds, samples, rates, base, *, scouting=False):
                     if not probability:
                         continue
                 cost = sum(rates[u] for u in units)
-                ev = probability * price - base - cost
-                if index not in results or ev > results[index]["ev"]:
-                    results[index] = dict(goal=goals[0], other=goals[1] if len(goals) > 1 else None,
-                                          method=index, price=price, peers=len(asks), probability=probability,
-                                          ev=ev, estimated=not method["complete"], age=age, rarity=rarity)
-    return sorted(results.values(), key=lambda row: -row["ev"])
+                families = {sim["goals"][g]["mod"].get("group"): g for g in goals
+                            if sim["goals"][g]["mod"].get("group")}
+                outcomes[index].append(dict(goal=goals[0], other=goals[1] if len(goals) > 1 else None,
+                                            method=index, price=price, peers=len(asks), probability=probability,
+                                            estimated=not method["complete"], age=age, rarity=rarity,
+                                            _families=families, _investment=base+cost, _four=count == 4))
+    results = [combine_outcomes(rows, rows[0]["_investment"], four=rows[0]["_four"])
+               for rows in outcomes.values()]
+    return sorted(results, key=lambda row: -row["ev"])
 
 
 def live_samples(item, sale, rates):
@@ -184,7 +211,7 @@ def hint(item, parsed, value, sale):
     plan = (market.get("plans") or {}).get("market") or {}
     rates = {**fx, "exalted": 1}
     base = plan.get("amount", 0)*rates.get(plan.get("currency"), 0)
-    if not base or not item or market.get("reference_count"):
+    if not base or not item or market.get("reference_count") or market.get("similar"):
         return {}
     samples = market_journal.load(raw.get("league"), item.get("base_name"))
     result = {"trend": market_journal.trend(samples, spec)}

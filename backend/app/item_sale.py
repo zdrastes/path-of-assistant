@@ -43,6 +43,12 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
             return None
         item = {"rarity": "UNIQUE"}
     spec = price_spec(item, parsed, value)
+    if spec and parsed.get("item_class") == "Traps" and any(k in spec for k in ("min_pdps", "min_dps", "min_edps")):
+        from app.item_value import _loosened
+        important = [_loosened(s) for s in item.get("explicits") or [] if re.search(
+            r"level of all .*trap|increased attack speed|elemental damage with attacks", s, re.I)]
+        if important:
+            spec = {**spec, "required_stats": important[:3]}
     if not spec:
         return None
     has_defence = any(spec.get(key) for key in ("min_armour", "min_evasion", "min_energy_shield"))
@@ -52,6 +58,31 @@ def sale_search(item: dict | None, parsed: dict, value: dict | None = None) -> d
     if (rarity == "unique") != bool(spec.get("item_name")):
         return None
     return {**spec, "rarity": rarity, "corrupted": bool(props.get("corrupted"))}
+
+
+def similar_searches(spec):
+    """Keep identity, skill levels and slots. Only relax positive rolls on ordinary gear."""
+    from app.item_value import _loosened
+    stats = spec.get("stats") or []
+    if (spec.get("rarity") not in {"rare", "magic"} or not stats or spec.get("min_matches")
+            or not all(isinstance(s, str) for s in stats)):
+        return []
+    def protected(line):
+        return re.search(r"level|charm slot|maximum .*resistance|attack speed|critical hit chance", line, re.I)
+
+    def widen(line):
+        if protected(line) or re.search(r"reduced|less |cost|taken|lose|duration|-\d", line, re.I):
+            return line
+        return _loosened(line)
+
+    broad = [widen(line) for line in stats]
+    variants = [dict(spec, stats=broad)] if broad != stats else []
+    # Keep the highest ranked mod plus every essential condition.
+    if len(stats) >= 3:
+        drop = next((i for i in reversed(range(1, len(stats))) if not protected(stats[i])), None)
+        if drop is not None:
+            variants.append(dict(spec, stats=broad[:drop]+broad[drop+1:]))
+    return variants
 
 
 def local_decision(value: dict | None) -> str:
@@ -70,7 +101,9 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         details = ", ".join(str(s).removeprefix("stat: ") for s in rejected if s)
         message = "Не удалось точно сопоставить свойства с фильтрами торговли"
         result["market"] = {**market, "message": message + (f" — {details}." if details else ".")}
-    if count := market.get("reference_count"):
+    if market.get("similar") or "saved_age" in market:
+        result["decision"] = "check"
+    elif count := market.get("reference_count"):
         # Wide spreads only support reference quotes, never a confident 24-hour forecast.
         result["decision"] = "check"
         notice = (f"Большой разброс цен. Ориентир по группе из {count} недорогих аналогов."

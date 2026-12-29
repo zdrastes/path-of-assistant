@@ -496,6 +496,8 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
     cheapest = []
     first: tuple[float, str] | None = None
     read = 0
+    sellers = {}
+    duplicates = 0
     for it in items:
         if not isinstance(it, dict):
             continue
@@ -507,6 +509,24 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
             continue
         if not isinstance(currency, str) or not currency or not math.isfinite(amount) or amount <= 0:
             continue
+        # The trade endpoint sorts across currencies. Keep the first valid offer
+        # per account, correcting unsorted prices within the same currency.
+        account = it["listing"].get("account")
+        name = account.get("name") if isinstance(account, dict) else None
+        if isinstance(name, str) and name.strip():
+            key = name.strip().casefold()
+            if key in sellers:
+                duplicates += 1
+                old = sellers[key]["listing"]["price"]
+                if old["currency"] == currency and float(old["amount"]) > amount:
+                    sellers[key] = it
+                continue
+        else:
+            key = len(sellers)  # anonymous offers are not a single seller
+        sellers[key] = it
+    for it in sellers.values():
+        price = it["listing"]["price"]
+        amount, currency = float(price["amount"]), price["currency"]
         read += 1
         if first is None:
             first = (amount, currency)
@@ -570,6 +590,8 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         "mixed_currency": share < MAIN_CURRENCY_MIN_SHARE,
         "main_currency_share": round(share, 2),
     }
+    if named := sum(isinstance(k, str) for k in sellers):
+        reliability.update(sellers=named, duplicates=duplicates, anonymous=read-named)
     n = len(amounts)
     summary = (
         f"Cheapest listing: {cheapest_price['amount']} {cheapest_price['currency']}. "

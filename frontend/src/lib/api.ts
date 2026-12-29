@@ -284,6 +284,8 @@ export interface AttachedBuildElement {
 }
 
 export interface PricedCraft {
+  coverage?: number; profit_chance?: number; investment?: number;
+  outcomes?: {goal: number; other?: number | null; price: number; probability: number; peers: number}[];
   other?: number | null;
   age?: number;
   goal: number; method: number; probability: number; price: number; peers: number; ev: number;
@@ -291,6 +293,7 @@ export interface PricedCraft {
 }
 
 export interface CraftSimulation {
+  window?: {low: number; high: number; estimated: boolean};
   brain_checked?: number;
   example?: { goal: number; method: number; probability: number | null };
   item_level: number;
@@ -364,6 +367,8 @@ export interface CraftResult {
     target?: string;
     cost?: number | null;
     chance?: number | null;
+    profit_chance?: number;
+    hit?: number;
     price?: number;
     count?: number;
     issue?: string;
@@ -763,7 +768,10 @@ export interface ItemPriceResult {
   total?: number;
   price?: { currency: string; min?: number; median: number; max?: number; listings: number } | null;
   cheapest_price?: { amount: number; currency: string } | null;
-  reliability?: { low_confidence: boolean; partial: boolean; mixed_currency: boolean };
+  saved_age?: number;
+  similar?: "range" | "fewer";
+  reliability?: { low_confidence: boolean; partial: boolean; mixed_currency: boolean;
+    sellers?: number; duplicates?: number; anonymous?: number };
 }
 
 export interface RollComparison {
@@ -777,6 +785,8 @@ export type SaleTier = "quick" | "market" | "patient";
 export type MerchantReceipt = {
   name: string; base: string; league: string; sold: number; elapsed: number | null;
   amount: number; currency: string; changed: boolean;
+  approximate_elapsed?: number; first_seen?: number;
+  prices?: { at: number; amount: number; currency: string }[];
 };
 export type MerchantState = {
   linked: boolean; paired: boolean; synced: number | null; league: string | null; partial: boolean; sales: MerchantReceipt[];

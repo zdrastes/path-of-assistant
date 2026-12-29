@@ -41,6 +41,9 @@ function StepReview({ attempt, card, ru, done }: { attempt: Attempt; card: Craft
     {added.map((s,i) => <p key={"a"+i} className="text-emerald-300">+ {s}</p>)}
     {lost.map((s,i) => <p key={"l"+i} className="text-rose-300">− {s}</p>)}
     <p>{card.action === "craft" ? t("Есть следующий шаг. Проверьте расчёт ниже.","Next step available. Check the estimate below.") : t("Остановитесь. Продолжение пока не окупается или не оценено.","Stop. Further profit is negative or unknown.")}</p>
+    {before.simulator?.base != null && card.simulator?.base != null && ex>0 && <p className="text-[#edc580]">
+      {t("Изменение оценки за вычетом расхода","Estimated change after cost")} · {(card.simulator.base-before.simulator.base-ex).toLocaleString(ru?"ru-RU":"en",{maximumFractionDigits:3,signDisplay:"always"})} ex
+    </p>}
     {attempt.saved ? <p className="text-emerald-300">{t("Расход учтён","Expense saved")}</p> :
       <div className="flex flex-wrap items-center gap-1">
         <select className="max-w-full rounded bg-[#342117] p-1" aria-label={t("Материал","Material")} value={chosen}
@@ -139,6 +142,7 @@ export function useCraftPlan(profile: string) {
                 const lost = a.mods.filter(s => !b.mods.includes(s));
                 if (added.length || lost.length || a.rarity !== b.rarity)
                   setAttempt({ id: crypto.randomUUID(), before, added, lost });
+                else setAttempt(null);
               } else setAttempt(null);
               previous.current = card;
             }
