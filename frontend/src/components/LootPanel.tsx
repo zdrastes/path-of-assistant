@@ -10,7 +10,7 @@ import { useI18n } from "@/lib/i18n";
 
 interface Price { amount: number; currency: string }
 interface Row extends Price {
-  name: string; base: string; indexed: number; mods: string[];
+  name: string; base: string; indexed: number; mods: string[]; marketBase?:string; marketMods?:string[];
   tab?: string; estimate?: Price; league?: string;
   rarity?:string; corrupted?:boolean; level?:number; first_seen?:number; prices?:(Price & {at:number})[];
 }
@@ -140,7 +140,8 @@ export default function LootPanel({revision}: {revision:number}) {
   },[view]);
   const matches = useMemo(() => (rows || []).filter(r => (!old || r.indexed && Date.now()/1000-r.indexed>=86400)
     && [r.base,r.name,r.tab,r.league,...r.mods].join(" ").toLowerCase().includes(query.trim().toLowerCase())),[rows,query,old]);
-  const picks=useMemo(()=>finishing && view?.league ? opportunities(matches,finishing,view.league):[],[finishing,matches,view?.league]);
+  const marketItems=useMemo(()=>matches.map(r=>({...r,base:r.marketBase||r.base,mods:r.marketMods??r.mods})),[matches]);
+  const picks=useMemo(()=>finishing && view?.league ? opportunities(marketItems,finishing,view.league):[],[finishing,marketItems,view?.league]);
   const sums = new Map<string,number>();
   for (const r of matches) {
     const key = (mode === "file" && r.league ? r.league+" · " : "") + r.currency;
@@ -248,7 +249,7 @@ export default function LootPanel({revision}: {revision:number}) {
         <input type="search" value={query} onChange={e=>{search(e.target.value);setPage(1);}} placeholder={t("Предмет, свойство или вкладка","Item, modifier or tab")} className="min-w-0 flex-1 rounded border border-[#553322] bg-[#11090a] p-2"/>
         <label className="flex shrink-0 items-center gap-1"><input type="checkbox" checked={old} onChange={e=>{onlyOld(e.target.checked);setPage(1);}}/> {t("От 24 ч","24h+")}</label>
       </div>
-      <StashPricing key={mode+view.league} items={matches} finishing={finishing} league={view.league} ru={ru} version={version}/>
+      <StashPricing key={mode+view.league} items={marketItems} finishing={finishing} league={view.league} ru={ru} version={version}/>
       <details className="rounded border border-[#67472c] bg-[#19100b] p-2" open={picks.length>0}>
         <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Возможности заработка","Finishing opportunities")} · {failedScan?"—":finishing?picks.length:"…"}</summary>
         <p className="my-1 text-[11px] text-[#cbb5a1]">{failedScan?t("Архив не прочитан","Archive unavailable"):

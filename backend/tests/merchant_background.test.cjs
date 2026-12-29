@@ -89,6 +89,26 @@ test("All 51 active offers load serially, with one final short page",async()=>{
   assert.equal(batch.partial,false);
 });
 
+test("A capped 50 of 52 search uses the opposite window only for the two missing IDs",async()=>{
+  const sizes=[];
+  const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+    readRows:rows=>({rows}),fetch:async(url,opts)=>{
+      if(opts.method==="POST"){
+        const asc=JSON.parse(opts.body).sort.indexed==="asc";
+        return Response.json({id:asc?"older":"recent",total:52,result:Array.from({length:50},(_,i)=>String(asc?51-i:i))});
+      }
+      const ids=url.split("/fetch/")[1].split("?")[0].split(",");
+      sizes.push(ids.length);
+      if(ids.includes("51"))assert(url.includes("query=older"));
+      return Response.json({result:ids.map(id=>({id}))});
+    }});
+  vm.runInContext(source("trade.js"),ctx);
+  const {batch}=await ctx.readListings("https://pathofexile2.com","Test","seller",{league:"Test",listings:[]});
+  assert.deepEqual(sizes,[10,10,10,10,10,2]);
+  assert.equal(batch.listings.length,52);
+  assert.equal(batch.listings_partial,false);
+});
+
 test("A failed second page cannot replace the last usable snapshot with only ten items",async()=>{
   const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
     readRows:rows=>({rows,skipped:0}),fetch:async(url,opts)=>{

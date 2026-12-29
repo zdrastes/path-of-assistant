@@ -71,6 +71,18 @@ def test_desecration_costs_and_locked_item(monkeypatch):
     assert abyss.preview(item, parsed, sale, ("L",rates), False) is None
 
 
+def test_localised_listing_matches_english_archive(monkeypatch):
+    from app import item_text_table, merchant_learning
+    from types import SimpleNamespace
+    table = SimpleNamespace(base_types={"кольцо":"Ring"},
+                            mod_line=lambda line: {"+83 к броне":"+83 to Armour"}.get(line))
+    monkeypatch.setattr(item_text_table, "load_table", lambda lang:table)
+    merchant_learning.market_text.cache_clear()
+    assert merchant_learning.market_text("Кольцо") == "Ring"
+    assert merchant_learning.market_text("+83 к [Armour|броне]", True) == "+83 to Armour"
+    merchant_learning.market_text.cache_clear()
+
+
 def test_disabled_and_expired(monkeypatch):
     monkeypatch.setattr(reward_prices, "price_check_enabled", lambda:False)
     assert asyncio.run(reward_prices.rewards("L", True))["error"] == "disabled"

@@ -1,23 +1,36 @@
 """Private, local calibration of trade estimates. No merchant data goes to the CLI."""
 from __future__ import annotations
 
+from functools import lru_cache
 from statistics import median
 
 from app.item_equipment import offer_measures
 from app.sale_demand import evidence
 from app.sale_market import _listing_options
 from app.tools.trade import translate_game_mod, translate_game_name
-from app.tools.trade_price import _DPS, _offer_rolls
+from app.tools.trade_price import _DPS, _TRADE_TAG, _offer_rolls
 
 DAY = 86400
 MIN_SAMPLE = 3
 _DEFENCES = {"ar": "armour", "ev": "evasion_rating", "es": "energy_shield"}
 
 
+@lru_cache(maxsize=2048)
+def market_text(text, mod=False):
+    if mod and text:
+        text = _TRADE_TAG.sub(r"\1", text)
+    if not text or text.isascii():
+        return text
+    if any("А" <= c <= "я" or c in "Ёё" for c in text):
+        from app.item_text_table import load_table
+        table = load_table("russian")
+        if table:
+            return (table.mod_line(text) if mod else table.base_types.get(text.lower())) or text
+    return (translate_game_mod(text) if mod else translate_game_name(text, "item")) or text
+
+
 def _name(text):
-    if not text.isascii():
-        text = translate_game_name(text, "item") or text
-    return text.strip().casefold()
+    return market_text(text).strip().casefold()
 
 
 def item_profile(row, previous=None):
@@ -25,7 +38,7 @@ def item_profile(row, previous=None):
     data = row.details
     if not data or not row.base:
         return previous
-    lines = [s if s.isascii() else translate_game_mod(s) or s for s in data.mods]
+    lines = [market_text(s, True) for s in data.mods]
     rolls = _offer_rolls({"explicitMods": lines, "extended": data.stats})
     rolls.update(offer_measures({"explicitMods": lines, "extended": data.stats}))
     if "Immune to Curses" in lines:

@@ -31,6 +31,7 @@ def game_folder():
 
 def listings(data, now):
     """Project only one snapshot. Do not treat unseen items as sold or mix leagues."""
+    from app.merchant_learning import market_text
     snapshot = data.get("stash") or {}
     league = snapshot.get("league") or data.get("league")
     offers = data.get("offers", {})
@@ -45,6 +46,8 @@ def listings(data, now):
             continue
         profile = o.get("profile") or {}
         result.append(dict(name=o.get("name") or profile.get("unique") or "",
+                           marketBase=market_text(o.get("base") or ""),
+                           marketMods=[market_text(s, True) for s in o.get("mods") or []],
                            base=o.get("base") or profile.get("base") or "", mods=o.get("mods") or [],
                            league=league, rarity=profile.get("rarity"), corrupted=profile.get("corrupted"),
                            first_seen=o.get("first_seen"), prices=o.get("prices", []),

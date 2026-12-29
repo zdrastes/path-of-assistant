@@ -90,29 +90,44 @@ async function readListings(origin, encoded, seller, batch) {
     if (!Array.isArray(search?.result) || !search.id || (!search.result.length && search.total > 0))
       throw new Error("format");
     if (Number.isSafeInteger(search.total) && search.total >= search.result.length) listingTotal = search.total;
-    // Fetch every returned ID, ten at a time. Never parallelise authenticated requests.
+    // The site can cap the first result window at 50 IDs. Request only unseen IDs from the other end.
     const all = [...new Set(search.result)].slice(0, 250);
-    let incomplete = all.length !== search.result.length || listingTotal > all.length;
+    let incomplete = all.length !== search.result.length;
     const deadline = Date.now() + 18000;
     const seen = new Set();
-    for (let offset = 0; offset < all.length; offset += 10) {
-      // Wait out short rate windows without losing already read pages. Longer locks go to the scheduler.
+    async function pages(all, queryId) {
+      for (let offset = 0; offset < all.length; offset += 10) {
+        // Wait out short rate windows without losing already read pages. Longer locks go to the scheduler.
+        if (cooldown > Date.now() && cooldown < deadline)
+          await new Promise(resolve => setTimeout(resolve, cooldown - Date.now() + 100));
+        const ids = all.slice(offset, offset+10);
+        if (!ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) throw new Error("format");
+        const data = await (await request(origin, apiPath(origin) + "/fetch/" + ids.join(",") +
+          "?query=" + encodeURIComponent(queryId) + (origin === "https://pathofexile2.com" ? "&realm=poe2" : ""))).json();
+        if (!Array.isArray(data.result) || data.result.length > ids.length) throw new Error("format");
+        const result = readRows(data.result, league, seller);
+        if (!result.rows.length) throw new Error("rows");
+        for (const row of result.rows) {
+          if (row.id && seen.has(row.id)) { incomplete = true; continue; }
+          seen.add(row.id);
+          batch.listings.push(row);
+        }
+        incomplete ||= result.rows.length !== ids.length;
+      }
+    }
+    await pages(all, search.id);
+    if (listingTotal > all.length && all.length >= 50 && all.length < 250) {
       if (cooldown > Date.now() && cooldown < deadline)
         await new Promise(resolve => setTimeout(resolve, cooldown - Date.now() + 100));
-      const ids = all.slice(offset, offset+10);
-      if (!ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) throw new Error("format");
-      const data = await (await request(origin, apiPath(origin) + "/fetch/" + ids.join(",") +
-        "?query=" + encodeURIComponent(search.id) + (origin === "https://pathofexile2.com" ? "&realm=poe2" : ""))).json();
-      if (!Array.isArray(data.result) || data.result.length > ids.length) throw new Error("format");
-      const result = readRows(data.result, league, seller);
-      if (!result.rows.length) throw new Error("rows");
-      for (const row of result.rows) {
-        if (row.id && seen.has(row.id)) { incomplete = true; continue; }
-        seen.add(row.id);
-        batch.listings.push(row);
-      }
-      incomplete ||= result.rows.length !== ids.length;
+      const tail = await (await request(origin, apiPath(origin) + "/search/poe2/" + encoded,
+        {...query, sort:{indexed:"asc"}})).json();
+      if (!Array.isArray(tail?.result) || !tail.id) throw new Error("format");
+      const requested = new Set(all);
+      const extra = [...new Set(tail.result)].filter(id => !requested.has(id)).slice(0, 250-all.length);
+      await pages(extra, tail.id);
+      if (tail.total !== listingTotal) incomplete = true;
     }
+    incomplete ||= listingTotal > batch.listings.length;
     batch.listings_partial = incomplete;
     batch.partial ||= incomplete;
   } catch (e) {
