@@ -1536,6 +1536,15 @@ def _engine_failure_reason() -> dict[str, Any]:
     return character_unavailable("pob2_item_unreadable", detail=detail)
 
 
+def _translation_problem(result: dict[str, Any]) -> str:
+    """Expose the first unmatched item line on the local card, never in the sales archive."""
+    unknown = result.get("unknown") or []
+    if unknown:
+        line = str(unknown[0]).strip()[:160]
+        return f"Не удалось перевести строку «{line}»." if ui_language()=="ru" else f"Untranslated item line: {line}"
+    return str(result.get("error") or "")
+
+
 def _translation_info(result: dict[str, Any]) -> dict[str, Any]:
     """Where the English text PoB2 read came from, for the card: the game's own table or the AI CLI."""
     source = "game_data" if result.get("source") == "game data" else "ai_cli"
@@ -1774,7 +1783,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             # Appraisal must never send a clipboard copy to the model for translation.
             translated = translate_item_offline(raw)
             if not (translated or {}).get("ok"):
-                sale["market"] = {"error": "translation_failed"}
+                sale["market"] = {"error": "translation_failed", "message": _translation_problem(translated or {})}
                 return
             text = translated["text"]
             item = await asyncio.to_thread(pob_engine.item_mods, text)
@@ -2185,7 +2194,7 @@ async def _compare_item(
                 if req.source == "appraise" or offline.get("cli_can_help") is False:
                     # e.g. the table names the base exactly and it does not give the damage shown:
                     # the AI CLI would fail the same check, so it is not started.
-                    reason = character_unavailable("translation_failed", detail=str(offline.get("error") or ""))
+                    reason = character_unavailable("translation_failed", detail=_translation_problem(offline))
                 elif recent_failure:
                     reason = character_unavailable("translation_failed", detail=recent_failure)
                 else:

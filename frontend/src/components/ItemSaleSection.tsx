@@ -57,7 +57,11 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
     : t(decision === "check" && !sale.pending ? "sale.unpriced" : `sale.${decision}`);
   const unavailable = () => {
     if (market?.error === "price_check_disabled") return t("sale.off");
-    if (market?.error === "nothing_to_search" || market?.error === "translation_failed") return t("sale.no_match");
+    if (market?.error === "translation_failed") {
+      const note = ru ? "Поиск цены остановлен из-за перевода предмета." : "Price lookup stopped because the item translation failed.";
+      return market.message ? note + " " + ts(market.message) : note;
+    }
+    if (market?.error === "nothing_to_search") return t("sale.no_match");
     if (market?.error) return market.message ? ts(market.message) : t("value.price_failed");
     if (!price) return t("value.price_none");
     if (market?.reliability?.partial) return t("sale.partial");

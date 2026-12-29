@@ -261,11 +261,13 @@ class ItemTextTable:
                 )
             elif label in ("Grants Skill", "Grants Skill if in off hand"):
                 grant = re.fullmatch(r"(.+?)\s+(\d+)\s+уровня", value.strip(), re.IGNORECASE)
+                # Innate actions (Raise Shield, Spear Throw) have no level in the copy.
+                gems = load_gem_table("ru")
+                key = (grant[1] if grant else value).strip().casefold()
+                if gems and key in gems.english_names:
+                    name = gems.english_names[key]
+                    return f"Level {grant[2]} {name}" if name and grant else name
                 if grant:
-                    gems = load_gem_table("ru")
-                    names = [en for en, ru in gems.names.items() if ru.casefold() == grant[1].casefold()] if gems else []
-                    if len(names) == 1:
-                        return f"Level {grant[2]} {names[0]}"
                     return None
         return self.words_in(value)
 
@@ -716,6 +718,11 @@ class GemLocalizationTable:
     ):
         self.names = names
         self.names_lower = {k.lower(): v for k, v in names.items()}
+        self.english_names: dict[str, str | None] = {}
+        for english, local in names.items():
+            key = local.strip().casefold()
+            # Duplicate translations cannot identify a specific skill.
+            self.english_names[key] = None if key in self.english_names else english
         self.descriptions = descriptions
         self.descriptions_lower = {k.strip().lower(): v for k, v in descriptions.items()}
         self.templates = [

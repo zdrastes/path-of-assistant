@@ -68,3 +68,61 @@ def test_mixed_floor_requires_repeated_real_quotes_and_no_forecast():
     assert not estimate(_offers(prices,True),rates)["plans"]
     assert not estimate(raw,{})["plans"]
     assert not estimate(raw,{**rates,"regal":100})["plans"]
+
+def test_russian_crest_shield_grant_without_level():
+    from app.item_translate import translate_item_offline
+    raw = """Класс предмета: Гербовые щиты
+Редкость: Редкий
+Проверочный щит
+Неуступчивый гербовый щит
+--------
+Шанс блока: 28% (augmented)
+Броня: 117 (augmented)
+Энергетический щит: 46 (augmented)
+--------
+Требуется: Уровень 45, 27 (augmented) Сила, 27 (augmented) Инт
+--------
+Уровень предмета: 58
+--------
+Дарует умение: Поднять щит
+--------
++17 к броне
++15 к максимуму энергетического щита
+21% повышение брони и энергетического щита
++30 к порогу оглушения
+15% увеличение шанса блока
+25% снижение требований к характеристикам
++24% брони также применяется к получаемому урону от стихий
++20% к сопротивлению огню"""
+    out = translate_item_offline(raw)
+    assert out["ok"], out
+    assert "Grants Skill: Raise Shield\n" in out["text"]
+    parsed = parse_single_item(out["text"])
+    assert parsed["base_type"] == "Wayward Crest Shield"
+    item = dict(ok=True, rarity="RARE", type="Crest Shield", base_implicit="Grants Skill: Raise Shield",
+                explicits=["15% increased Block chance","+20% to Fire Resistance"])
+    spec = sale_search(item, parsed)
+    assert spec["category"] == "Crest Shields"
+    assert (spec["min_armour"],spec["min_energy_shield"],spec["min_block"]) == (105,41,25)
+    assert not spec.get("required_stats")
+    unknown = translate_item_offline(raw.replace("Поднять щит","Неизвестный навык"))
+    assert not unknown["ok"] and unknown["unknown"] == ["Дарует умение: Неизвестный навык"]
+
+
+def test_granted_skills_use_unambiguous_names_without_inventing_level():
+    from app.item_text_table import load_table
+    table = load_table("russian")
+    assert table._property_value("Grants Skill", "Бросок копья") == "Spear Throw"
+    assert table._property_value("Grants Skill if in off hand", "поднять щит") == "Raise Shield"
+    assert table._property_value("Grants Skill", "Ловушка со шрапнелью") == "Shrapnel Trap"
+    assert table._property_value("Grants Skill", "Спасение от огня 13 уровня") == "Level 13 Purity of Fire"
+
+def test_ambiguous_grants_and_translation_problem(monkeypatch):
+    from app import item_text_table, main
+    gems = item_text_table.GemLocalizationTable(names={"A":"Умение","B":"умение"},descriptions={},stats=[],fallback=None)
+    monkeypatch.setattr(item_text_table,"load_gem_table",lambda _: gems)
+    assert item_text_table.load_table("russian")._property_value("Grants Skill","Умение") is None
+    monkeypatch.setattr(main,"ui_language",lambda:"ru")
+    reason = main._translation_problem({"unknown":["Незнакомая строка","Другой мод"]})
+    assert "Незнакомая строка" in reason and "Другой мод" not in reason
+    assert main._translation_problem({"error":"numbers changed"})=="numbers changed"
