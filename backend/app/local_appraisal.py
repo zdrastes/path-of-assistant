@@ -7,7 +7,7 @@ import sqlite3
 from statistics import median
 import time
 
-from app import craft_cache
+from app import craft_cache, functional_peers
 from app.item_equipment import measures
 from app.item_value import _loosened
 from app.tools import trade_price
@@ -94,7 +94,7 @@ def target(item, parsed, spec):
 
 
 def _weight(key):
-    if key in _DPS.values() or "level of all" in key:
+    if key in _DPS.values() or "level of all" in key or key == "attacks_per_second":
         return 4
     if key in ("armour", "energy_shield", "evasion_rating", "elemental_res", "chaos_res", "sockets") or _PRIORITY.search(key):
         return 2
@@ -137,10 +137,13 @@ def personalize(prediction, records, item, parsed):
     identity = dict(base=base.casefold(), rarity=parsed.get("rarity","").lower(),
                     unique="", corrupted=False, rolls=own)
     center = prediction["median"]
+    tags = functional_peers.signature(item, parsed)
     sold, outcomes = [], []
     now = time.time()
     for row in records:
         profile = row["profile"]
+        if not functional_peers.receipt_matches(tags, profile):
+            continue
         if (row["league"] != prediction["league"] or profile["corrupted"]
                 or profile["rarity"] != identity["rarity"] or profile.get("unique")):
             continue
@@ -176,28 +179,73 @@ def nearest(raw, spec, item, parsed):
     """Re-price a subset of deduplicated sellers, leaving the full cache intact."""
     offers = raw.get("observations") or []
     flags = raw.get("reliability") or {}
-    if (spec.get("rarity") not in ("rare", "magic") or len(offers) < 8
-            or flags.get("partial") or flags.get("sellers") != len(offers)
-            or raw.get("error") or raw.get("similar") or "saved_age" in raw):
+    if (spec.get("rarity") not in ("rare", "magic") or not offers or raw.get("error")):
         return raw
+    tags = functional_peers.signature(item, parsed)
+    base = (item or {}).get("base_name") or parsed.get("base_type")
     own, _ = target(item, parsed, spec)
-    if len(own) < 2:
+    eligible, features = [], []
+    for offer in offers:
+        if not functional_peers.compatible(tags, offer.get("traits"), bool(base and base == offer.get("base")),
+                                           spec.get("required_stats") or []):
+            continue
+        other = _features(offer.get("rolls"), offer.get("equipment"), offer.get("ranges"))
+        if functional_peers.close_enough(own, other, allow_missing=True):
+            eligible.append(offer)
+            features.append(other)
+    if not eligible:
+        return {**raw, "observations": [], "price": None, "targets": None, "quick_sale": None,
+                "cheapest_price": None, "cheapest": [], "roll_medians": {}, "similar": "fewer",
+                "incompatible": len(offers)}
+    comparable = [o for o, other in zip(eligible, features) if functional_peers.close_enough(own, other)]
+    if len(eligible) == len(offers) and (len(own) < 2 or len(offers) < MIN_PEERS
+            or flags.get("partial") or flags.get("sellers") != len(offers)
+            or raw.get("similar") or "saved_age" in raw) and len(comparable) in (0, len(offers)):
         return raw
-    scores = [similarity(own, _features(o.get("rolls"), o.get("equipment"), o.get("ranges"))) for o in offers]
+    scores = [similarity(own, other) for other in features]
     best = max(scores)
     cutoff = max(.5, best - .22)
-    peers = [o for o, score in zip(offers, scores) if score >= cutoff]
-    if len(peers) < MIN_PEERS or len(peers) == len(offers):
+    peers = [o for o, score, other in zip(eligible, scores, features)
+             if score >= cutoff and functional_peers.close_enough(own, other)]
+    if len(peers) < MIN_PEERS:
+        peers = comparable or eligible
+        if not comparable:
+            raw = {**raw, "similar": "range"}
+    if len(peers) == len(offers):
         return raw
     amounts, rolls = {}, {}
     for row in peers:
         amounts.setdefault(row["currency"], []).append(row["amount"])
         rolls.setdefault(row["currency"], []).append(row.get("rolls") or {})
     first = peers[0]
-    total = raw["total"]
-    subset = _summarize_sample(peers, total, False, amounts, rolls, (first["amount"], first["currency"]),
-                                [], len(peers), flags.get("duplicates", 0), str(total))
-    return {**raw, **subset, "screened": len(offers)}
+    total = raw.get("total", len(offers))
+    named = len(peers) if flags.get("sellers") == len(offers) else 0
+    subset = _summarize_sample(peers, total, bool(flags.get("partial")), amounts, rolls,
+                                (first["amount"], first["currency"]), [], named, flags.get("duplicates", 0), str(total))
+    return {**raw, **subset, "screened": len(offers), "incompatible": len(offers)-len(eligible),
+            "peer_bases": len({o.get("base") for o in peers if o.get("base")})}
+
+
+def archived_quote(league, item, parsed, spec):
+    """Fast fallback for exact searches, including bases with no explicit rolls."""
+    if not spec or not league or spec.get("rarity") == "unique":
+        return
+    raw = craft_cache.lookup(spec, league, {})
+    if not raw.get("price"):
+        return
+    result = nearest(raw, spec, item, parsed)
+    rates = {**(raw.get("rates") or {}), "exalted": 1}
+    prices = sorted(o["amount"] * rates[o["currency"]] for o in result.get("observations", [])
+                    if rates.get(o["currency"]))
+    if len(prices) < 3 or len(prices) != len(result.get("observations", [])):
+        return
+    low, high = prices[len(prices)//5], prices[-1-len(prices)//5]
+    if not 0 < low <= high <= low*8:
+        return
+    sellers = (result.get("reliability") or {}).get("sellers", 0)
+    return dict(league=league, count=len(prices), low=low, median=median(prices), high=high,
+                age=raw["saved_age"], confidence="medium" if sellers>=8 and high<=2*low else "low",
+                effects=[], exact_cache=True)
 
 
 def _effects(rows, own, labels):
@@ -231,14 +279,20 @@ def predict(league, item, parsed, spec, now=None):
     base = (item or {}).get("base_name") or parsed.get("base_type") or spec.get("base_type")
     category = spec.get("category")
     own, labels = target(item, parsed, spec)
-    if not base or not own or spec.get("rarity") not in ("rare", "magic"):
+    rarity = spec.get("rarity")
+    fixed = rarity in ("normal", "unique")
+    if not base or (not own and not fixed) or rarity not in ("rare", "magic", "normal", "unique"):
         return None
     now = now or time.time()
+    tags = functional_peers.signature(item, parsed)
+    controls = []
+    premium = "Immune to Curses (implicit)"
     required = set(spec.get("required_stats") or [])
     rows, seen, ranked = [], set(), []
     from app import training_data
     def candidates():
-        yield from training_data.samples(league, now, category, spec["rarity"], base)
+        if not fixed:
+            yield from training_data.samples(league, now, category, spec["rarity"], base)
         if not path.exists():
             return
         with closing(sqlite3.connect(path, timeout=.05)) as db:
@@ -247,40 +301,76 @@ def predict(league, item, parsed, spec, now=None):
             yield from db.execute("SELECT base,query,at,rows FROM samples WHERE league=? AND rarity=? "
                             "AND at BETWEEN ? AND ? AND (base=? OR json_extract(query,'$.category')=?) "
                             "ORDER BY at DESC LIMIT 200", (league, spec["rarity"], now-30*DAY, now, base, category))
-    for peer, query, stamp, batch in candidates():
+    for peer, query, stamp, batch in sorted(candidates(), key=lambda c: -c[2]):
         q = json.loads(query)
-        if q.get("corrupted") is not False or not required.issubset(q.get("required_stats") or []):
+        if q.get("corrupted") is not False or not now-30*DAY <= stamp <= now:
+            continue
+        if fixed and (base != peer or (rarity == "unique" and
+                (not spec.get("item_name") or spec["item_name"] != q.get("item_name")))):
+            continue
+        if category and q.get("category") and q["category"] != category:
+            continue
+        filters = q.get("required_stats") or []
+        if not (required - {premium}).issubset(filters):
             continue
         for row in json.loads(batch):
             other = _features(row.get("rolls"), row.get("equipment"), row.get("ranges"))
-            identity = (peer, tuple(sorted(other.items())), row.get("item_level"))
-            if not other or identity in seen or not 0 < row.get("ex", 0) < 1e12:
+            if not fixed and not functional_peers.close_enough(own, other, allow_missing=True):
                 continue
-            seen.add(identity)
+            traits = row.get("traits")
+            immune = traits is not None and "curse_immunity" in traits
+            if premium in required and premium not in filters and not immune and traits is None:
+                continue
+            identity = (peer, tuple(sorted(other.items())), row.get("item_level"), tuple(traits or []))
+            if (not other and not fixed) or identity in seen or not 0 < row.get("ex", 0) < 1e12:
+                continue
+            if rarity == "normal" and (not row.get("item_level") or
+                    abs(row["item_level"] - (parsed.get("item_level") or 0)) > 4):
+                continue
             if other.get("sockets", 0) < own.get("sockets", 0):
                 continue
             if any(other.get(k, 0) < v * .75 for k, v in own.items() if k in _DPS.values() or "level of all" in k):
                 continue
             weight = (.5 ** ((now-stamp)/(2*DAY))) * (1 if peer == base else .8)
-            score = similarity(own, other)
+            score = similarity(own, other) if own and rarity != "normal" else 1
+            if rarity == "unique" and (not own or score < .75):
+                continue
+            if not functional_peers.compatible(tags, traits, peer == base, filters):
+                if (tags == ["curse_immunity"] and traits == [] and score >= .6
+                        and functional_peers.close_enough(own, other)):
+                    controls.append((row["ex"], weight * score**3))
+                    seen.add(identity)
+                continue
+            seen.add(identity)
             rows.append((other, row["ex"], weight))
-            if score >= .5 and (sum(k in other for k in own) >= 2 or any(k in own for k in _DPS.values())):
-                ranked.append((score**3 * weight, row["ex"], score))
+            if score >= .5 and (fixed or sum(k in other for k in own) >= 2 or any(k in own for k in _DPS.values())):
+                close = rarity == "normal" or functional_peers.close_enough(own, other)
+                ranked.append((score**3 * weight * (1 if close else .35), row["ex"], score, stamp, close, peer))
+    exact = [r for r in ranked if r[4]]
+    if len(exact) >= MIN_PEERS:
+        ranked = exact
     best = sorted(ranked, reverse=True)[:25]
-    if len(best) < MIN_PEERS:
+    if len(best) < MIN_PEERS and (len(best) < 2 or any(r[2] < .75 or not r[4] for r in best)):
         return None
-    peers = [(price, w) for w, price, _ in best]
+    peers = [(r[1], r[0]) for r in best]
     lo, middle, hi = (_quantile(peers, f) for f in (.2, .5, .8))
     if lo < .001 or hi > lo * 8:
         return None
-    effects = _effects(rows[:400], own, labels)
+    effects = [] if fixed else _effects(rows[:400], own, labels)
+    if "curse_immunity" in tags and min(len(controls),len(exact)) >= 5:
+        effects.insert(0, dict(stat="Immune to Curses", delta=round(middle-_quantile(controls, .5), 3),
+                               count=min(len(controls), len(exact))))
     assessed = {e["stat"] for e in effects}
     unknown = [line for line in (item or {}).get("explicits") or [] if line not in assessed]
+    if "curse_immunity" in tags and "Immune to Curses" not in assessed:
+        unknown.append("Immune to Curses")
+    age = int(now - _quantile([(r[3], r[0]) for r in best], .5))
     prediction = dict(league=league, _features=own, count=len(peers), low=round(lo, 3), median=round(middle, 3),
-                high=round(hi, 3), confidence="medium" if len(best) >= 12 and hi <= lo*2
-                and sum(score for _, _, score in best)/len(best) >= .7 else "low",
+                age=age, bases=len({r[5] for r in best}), relaxed=any(not r[4] for r in best),
+                high=round(hi, 3), confidence="medium" if len(best) >= 12 and hi <= lo*2 and age <= 2*DAY
+                and all(r[4] for r in best) and sum(r[2] for r in best)/len(best) >= .7 else "low",
                 effects=effects, unknown=unknown)
-    if required:
+    if required or fixed or tags or len(best) < MIN_PEERS:
         return prediction
     from app.price_training import adjust
     return adjust(prediction, category, spec["rarity"], base, now)

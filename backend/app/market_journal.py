@@ -24,7 +24,7 @@ def archive(db, league, spec, at, rows, rates):
         unit = row.get("currency")
         price = row.get("amount", 0) * (1 if unit == "exalted" else rates.get(unit, 0))
         if base and 0 < price < 1e12:
-            grouped[base].append({k: row.get(k) for k in ("explicit_lines", "rolls", "ranges", "item_level", "equipment")}
+            grouped[base].append({k: row.get(k) for k in ("explicit_lines", "rolls", "ranges", "item_level", "equipment", "traits")}
                                  | {"ex": price})
     for base, offers in grouped.items():
         db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?)",

@@ -3,13 +3,27 @@
 import { useEffect, useRef } from "react";
 import type { ItemSale } from "./api";
 
+/** The native HTTP response and SSE events may arrive in either order. */
+export function newerCard<T extends {sale?: ItemSale | null}>(current: T | null, incoming: T, update = false): T {
+  const before = current?.sale;
+  const next = incoming.sale;
+  if (current && before?.journal_id && next?.journal_id) {
+    if (before.journal_id === next.journal_id) {
+      if ((before.revision ?? 0) > (next.revision ?? 0)) return current;
+    } else if (update || (before.timing?.started_ms ?? 0) > (next.timing?.started_ms ?? Infinity)) {
+      return current;
+    }
+  }
+  return incoming;
+}
+
 export function priceForDisplay(sale: ItemSale, ru: boolean) {
   const market = sale.market;
   const plan = market?.plans?.[sale.outlook?.pick ?? "market"] ?? market?.plans?.market;
   const quote = plan ?? market?.quick_sale ?? (market?.price && {
     amount: market.price.median, currency: market.price.currency,
   });
-  if (quote && Number.isFinite(quote.amount) && quote.amount > 0 && quote.currency?.trim()) {
+  if (!sale.price_reason?.local && quote && Number.isFinite(quote.amount) && quote.amount > 0 && quote.currency?.trim()) {
     const source = market?.saved_age != null ? (ru ? "Архив объявлений" : "Saved listings")
       : market?.broad ? (ru ? "Широкая выборка" : "Broad listings")
       : market?.similar ? (ru ? "Похожие объявления" : "Similar listings")
@@ -17,7 +31,8 @@ export function priceForDisplay(sale: ItemSale, ru: boolean) {
     return {...quote, source, refined: !sale.refining && !sale.rates_pending};
   }
   if (sale.prediction && Number.isFinite(sale.prediction.median) && sale.prediction.median > 0)
-    return {amount: sale.prediction.median, currency: "ex", source: ru ? "Локальный прогноз" : "Local estimate", refined: false};
+    return {amount: sale.prediction.median, currency: "ex", source: sale.prediction.exact_cache
+      ? (ru ? "Архив объявлений" : "Saved listings") : (ru ? "Локальный прогноз" : "Local estimate"), refined: false};
   if (sale.scout && Number.isFinite(sale.scout.ex) && sale.scout.ex > 0)
     return {amount: sale.scout.ex, currency: "ex", source: "POE2 Scout", refined: false};
 }

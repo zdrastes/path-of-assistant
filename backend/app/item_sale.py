@@ -141,6 +141,10 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
     plans = (sale.get("market") or {}).get("plans") or {}
     if result["decision"] == "list" and not plans.get("market"):
         result["decision"] = "check"
+    from app.price_reason import explain
+    reason = explain(result, sale.get("_basis"), sale.get("_first_price"))
+    if reason:
+        result["price_reason"] = reason
     if sale.get("ai"):
         # Model only advises a destination. Require market evidence before suggesting an NPC.
         result["destination"] = "check"

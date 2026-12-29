@@ -21,9 +21,11 @@ def snapshot(run, started, observed, profile, sale, rates):
     quote = (market.get("plans") or {}).get(pick)
     league = market.get("league") or model.get("league") or scout.get("league")
     source = "market"
-    if not quote and model.get("median"):
+    if (not quote and not price.get("median") or (sale.get("price_reason") or {}).get("local")) and model.get("median"):
         quote, source = dict(amount=model["median"], currency="exalted"), "prediction"
-    elif not quote and scout.get("ex"):
+        if model.get("exact_cache"):
+            source = "saved"
+    elif not quote and not price.get("median") and scout.get("ex"):
         quote, source = dict(amount=scout["ex"], currency="exalted"), "scout"
     elif not quote and price.get("median"):
         quote, source = dict(amount=price["median"], currency=price["currency"]), "reference"

@@ -149,9 +149,11 @@ def calibrate(market, signals, records, basis):
     rate = 1 if unit == "exalted" else rates.get(unit)
     center = signals["tiers"]["market"]["price"]
     own = {**profile, **identity, "rolls": {**profile["rolls"], **wanted}}
+    from app.functional_peers import signature, receipt_matches
+    tags = signature(item, parsed)
     now = time.time()
     for row in records:
-        if row["league"] != market["league"]:
+        if row["league"] != market["league"] or not receipt_matches(tags, row["profile"]):
             continue
         score = 1 if _matches(row["profile"], identity, wanted) else rm.similarity(row["profile"],identity,wanted)
         if not score:

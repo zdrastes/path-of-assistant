@@ -124,7 +124,12 @@ async def run():
             continue
         job["due"] = now+1200
         try:
-            raw = await trade_price.price_check(job["spec"])
+            from app.trade_queue import background
+            token = background.set(True)
+            try:
+                raw = await trade_price.price_check(job["spec"])
+            finally:
+                background.reset(token)
             job["error"] = raw.get("error") or ("partial" if raw.get("partial_limit") else None)
             if raw.get("url") and not job["error"]:
                 job["url"] = raw["url"]

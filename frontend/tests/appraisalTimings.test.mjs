@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {afterVisiblePaint, priceForDisplay, recordTiming, timingStart} from "../src/lib/appraisalTimings.ts";
+import {afterVisiblePaint, newerCard, priceForDisplay, recordTiming, timingStart} from "../src/lib/appraisalTimings.ts";
+
+test("archive revision cannot overwrite a market result or a later copy", () => {
+  const first = {sale:{journal_id:"a",revision:1,prediction:{median:5}}};
+  const live = {sale:{journal_id:"a",revision:2,market:{plans:{market:{amount:12,currency:"exalted"}}}}};
+  assert.equal(newerCard(live, first), live);
+  assert.equal(newerCard(first, live), live);
+  const next = {sale:{journal_id:"b"}};
+  assert.equal(newerCard(next, live, true), next);
+  assert.equal(priceForDisplay({...first.sale,price_reason:{local:true},market:{price:{median:99,currency:"exalted"}}},true).amount,5);
+});
 
 test("a useful price always has a positive amount, currency and source", () => {
   const market = {plans:{market:{amount:4,currency:"divine"}}};

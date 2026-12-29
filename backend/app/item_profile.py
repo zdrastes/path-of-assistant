@@ -76,6 +76,14 @@ def measures(parsed):
 def offer_measures(item):
     extended = item.get("extended")
     values = {k: extended.get(v) for k, v in _PROPERTIES.items()} if isinstance(extended, dict) else {}
+    if not values.get("attacks_per_second") and isinstance(item.get("properties"), list):
+        for prop in item["properties"]:
+            if isinstance(prop, dict) and prop.get("name") in ("Attacks per Second", "Атак в секунду"):
+                try:
+                    values["attacks_per_second"] = float(prop["values"][0][0])
+                except (TypeError, KeyError, IndexError, ValueError):
+                    pass
+                break
     lines = []
     for field in ("explicitMods", "implicitMods", "fracturedMods", "craftedMods", "desecratedMods",
                   "runeMods", "enchantMods"):

@@ -743,6 +743,7 @@ class OverlayController:
         # stalls the clipboard / focus / topmost poll loop.
         self._clip_compare_queue: queue.Queue[tuple[str, str] | tuple[str, str, dict]] = queue.Queue()
         self._timing_events: queue.Queue[dict] = queue.Queue(maxsize=64)
+        self._dismiss_queue: queue.SimpleQueue[dict] = queue.SimpleQueue()
         self._timing_lock = threading.RLock()
         self._timing_seen: set[str] = set()
         self._timing_active: dict | None = None
@@ -1369,6 +1370,11 @@ class OverlayController:
     def _timing_loop(self) -> None:
         """A stalled local metrics write must never delay the next item copy."""
         while not self._stop_event.is_set():
+            while not self._dismiss_queue.empty():
+                control = self._dismiss_queue.get_nowait()
+                for _ in range(2):
+                    if _http_post_json(f"{self.base_url}/api/overlay/timings/dismiss", control, timeout=.5):
+                        break
             try:
                 event = self._timing_events.get(timeout=.5)
             except queue.Empty:
@@ -1386,6 +1392,8 @@ class OverlayController:
     def _end_timing(self, stage: str) -> None:
         with self._timing_lock:
             if self._timing_active:
+                if stage == "cancelled" and self._timing_active["key"] == "alt_e":
+                    self._dismiss_queue.put(self._timing_active)
                 self._timing_event(self._timing_active, stage)
                 self._timing_active = None
 

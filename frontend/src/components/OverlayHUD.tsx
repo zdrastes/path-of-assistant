@@ -2,6 +2,7 @@
 
 import { Wallet, Boxes } from "lucide-react";
 import LootPanel from "./LootPanel";
+import { newerCard } from "@/lib/appraisalTimings";
 import { Economy, SyncStamp } from "./Economy";
 import { LocalProfilePicker, ProfileSummary } from "./ComparisonProfile";
 import TrainingPanel from "./TrainingPanel";
@@ -212,7 +213,8 @@ export default function OverlayHUD() {
       setCustomLogPath((prev) => prev || data.client_log.log_path || "");
       setPrefs(data.preferences);
       if (data.latest_comparison && (data.latest_comparison.session_id || "") === selectedSessionIdRef.current) {
-        setComparison(data.latest_comparison);
+        const latest = data.latest_comparison;
+        setComparison(prev => newerCard(prev, latest));
         setComparisonRaw(data.latest_comparison_raw || "");
       } else {
         setComparison(null);
@@ -379,7 +381,7 @@ export default function OverlayHUD() {
         const id = (payload.comparison as OverlayComparisonResult).session_id;
         if (prefsRef.current.comparison_session_id && id && id !== selectedSessionIdRef.current) return;
         if (id && id !== selectedSessionIdRef.current) void loadState();
-        setComparison(payload.comparison as OverlayComparisonResult);
+        setComparison(prev => newerCard(prev, payload.comparison as OverlayComparisonResult));
         setComparisonRaw(payload.item);
         setCompareSeq(n => n + 1);
         setCompareError("");
@@ -407,7 +409,7 @@ export default function OverlayHUD() {
       const raw = data.latest_comparison_raw || "";
       if (request !== stateRequest.current || !latest || (latest.session_id || "") !== selectedSessionIdRef.current) return;
       setComparisonRaw((prevRaw) => {
-        if (prevRaw && prevRaw === raw) setComparison(latest);
+        if (prevRaw && prevRaw === raw) setComparison(prev => newerCard(prev, latest, true));
         return prevRaw;
       });
     } catch {
@@ -486,12 +488,12 @@ export default function OverlayHUD() {
           // while it still shows the same item, without reopening a popup the player closed.
           const raw = msg.payload.raw_text || "";
           setComparisonRaw((prevRaw) => {
-            if (prevRaw === raw) setComparison(msg.payload.comparison as OverlayComparisonResult);
+            if (prevRaw === raw) setComparison(prev => newerCard(prev, msg.payload.comparison as OverlayComparisonResult, true));
             return prevRaw;
           });
         } else if (msg.type === "item_compared" && msg.payload?.comparison) {
           if (msg.payload.comparison.session_id !== selectedSessionIdRef.current) void loadState();
-          setComparison(msg.payload.comparison as OverlayComparisonResult);
+          setComparison(prev => newerCard(prev, msg.payload.comparison as OverlayComparisonResult));
           setComparisonRaw(msg.payload.raw_text || "");
           setCompareSeq((n) => n + 1);
           setCompareError("");

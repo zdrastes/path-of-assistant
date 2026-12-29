@@ -49,6 +49,14 @@ def _connect():
     return db
 
 
+@router.post("/dismiss")
+async def dismiss(event: TimingStart, request: Request):
+    notify = getattr(request.app.state, "dismiss_appraisal", None)
+    if notify and event.key == "alt_e":
+        notify(event.id)
+    return {"ok": True}
+
+
 @router.post("")
 def record(event: TimingEvent):
     # A resumed WebView can replay an old comparison. Never record that as a fresh sample.

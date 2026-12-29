@@ -491,6 +491,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
     The API returns listings sorted by value across currencies, so the first priced one is the cheapest.
     """
     from app.item_equipment import offer_measures
+    from app.functional_peers import listing
     by_currency: dict[str, list[float]] = {}
     comparable_items: dict[str, list[dict]] = {}
     observations = []
@@ -545,7 +546,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         explicit = item.get("explicitMods")
         lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
         observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
-                             "item_level": item.get("ilvl"),
+                             "item_level": item.get("ilvl"), "traits": listing(item),
                              **({"equipment": totals} if (totals := offer_measures(item)) else {}),
                              **({"ranges": pairs} if (pairs := range_rolls(explicit)) else {}),
                              "explicit_lines": lines, "base": item.get("baseType") or item.get("typeLine")})
@@ -794,6 +795,13 @@ async def price_check(
     data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Price-check the search a trade link would open. Never waits on a rate limit: it refuses instead."""
+    from app.trade_queue import shared
+    if not price_check_enabled():
+        return _disabled(spec, data or _memory_trade_data())
+    return await shared(spec, guard, client, data, lambda: _search(spec, client, guard, data))
+
+
+async def _search(spec, client, guard, data):
     data = data or _memory_trade_data()
     if not price_check_enabled():
         return _disabled(spec, data)
@@ -850,6 +858,9 @@ async def _request(
     guard: RateGuard, policy: str, send: Callable[[], Awaitable[httpx.Response]], link: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Send one counted request. Returns (JSON object, None) or (None, structured error)."""
+    from app.trade_queue import abandoned
+    if abandoned():
+        return None, {"error": "cancelled"}
     guard.record_sent(policy)
     if not guard.save():  # the count must be on disk before the request leaves
         return None, _state_unavailable(guard, link)
@@ -964,6 +975,8 @@ async def _locked_price_check(
             fetch_url = FETCH_URL.format(ids=",".join(ids[start:start + FETCH_BATCH]), query_id=quote(str(found.get("id", ""))))
             got, error = await _request(guard, "fetch", lambda: client.get(fetch_url), link)
             if error:
+                if error.get("error") == "cancelled":
+                    return {**base, **error}
                 if items:
                     partial = True
                     if error.get("error") == "rate_limited":

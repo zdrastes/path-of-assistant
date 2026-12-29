@@ -767,6 +767,8 @@ export interface OverlayItemValue {
 
 /** Live asking prices of similar items, or `error` with a `message`. */
 export interface ItemPriceResult {
+  incompatible?: number;
+  retry_after_seconds?: number;
   screened?: number;
   refined_from?: number;
   broad?: boolean;
@@ -865,12 +867,17 @@ export interface PriceDeskData {
 }
 
 export interface ItemSale {
+  archive_status?: "empty" | "league" | "unavailable";
+  price_reason?: {local: boolean; sellers: number; count: number; alternatives: number;
+    sales: number; wide: boolean; age?: number | null; weak: boolean; ex?: number | null; previous_ex?: number | null};
   timing?: import("./appraisalTimings").TimingStart;
   journal_id?: string;
+  revision?: number;
   scout?: { ex: number; at: number; league: string };
   refining?: boolean;
   prediction?: {
     low: number; median: number; high: number; count: number;
+    age?: number; bases?: number; relaxed?: boolean; exact_cache?: boolean; from_live?: boolean;
     sales?: number; trials?: number;
     catboost?: boolean;
     confidence: "low" | "medium";

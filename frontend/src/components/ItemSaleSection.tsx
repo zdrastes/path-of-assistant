@@ -17,11 +17,18 @@ interface Props {
   protect?: boolean;
 }
 
+function ageLabel(seconds: number, ru: boolean) {
+  if (seconds < 60) return ru ? "меньше минуты" : "under a minute";
+  if (seconds < 3600) return Math.floor(seconds/60) + (ru ? " мин" : " min");
+  if (seconds < 86400) return Math.floor(seconds/3600) + (ru ? " ч" : " h");
+  return Math.floor(seconds/86400) + (ru ? " дн." : " d");
+}
+
 /** Above the fold even when the equipment comparison pushes the sale panel out of view. */
 export function VisiblePrice({sale, ru}: {sale: ItemSale; ru: boolean}) {
   const price = priceForDisplay(sale, ru);
   const market = sale.market;
-  const limited = market?.error === "rate_limited" || market?.saved_age != null ||
+  const limited = market?.error === "rate_limited" || market?.error === "trade_site_blocked" || market?.saved_age != null ||
     (market && "partial_limit" in market && market.partial_limit === true);
   const reason = market?.error === "translation_failed" ? "translation_failed" : limited ? "market_limit" : undefined;
   const ref = usePaintTiming<HTMLParagraphElement>(sale.timing, !!price, !!price?.refined,
@@ -55,6 +62,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
   const ru = lang === "ru";
   const market = sale.market;
   const model = sale.prediction;
+  const reason = sale.price_reason;
   const quote = market?.quick_sale;
   const price = market?.price;
   const plans = market?.plans;
@@ -74,6 +82,8 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
   const tone = { list: "text-emerald-300", skip: "text-rose-300", check: "text-amber-200" }[decision];
   const headline = target && decision !== "skip"
     ? t(decision === "list" ? "sale.list_at" : "sale.reference", { price: amount(target.amount, target.currency) })
+    : reason?.local && model ? (ru ? "Ориентир ≈ " : "Estimate ≈ ") + amount(model.median, "ex")
+    : !target && price ? (ru ? "По объявлениям ≈ " : "Listings ≈ ") + amount(price.median, price.currency)
     : model && !target ? (ru ? "Предварительная оценка" : "Preliminary estimate")
     : t(decision === "check" && !sale.pending ? "sale.unpriced" : `sale.${decision}`);
   const unavailable = () => {
@@ -113,11 +123,42 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
         </div>
         {!sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>
+      {reason && !!reason.previous_ex && !!reason.ex && (
+        <p className="rounded border border-[#67472c] bg-[#2b1d0f] px-2 py-1 text-[#ffdb88]">
+          <strong>{amount(reason.previous_ex,"ex")} → {amount(reason.ex,"ex")}</strong>{" · "}
+          {reason.local ? (ru ? "Уточнение по архиву" : "Archive revision") :
+            reason.sales ? (ru ? "Учтены ваши продажи" : "Personal sales included") :
+            market?.screened ? (ru ? "Отобраны близкие по свойствам вещи" : "Closer matches selected") :
+            (ru ? "Уточнение по объявлениям" : "Updated from listings")}
+        </p>
+      )}
+      {reason && !!reason.count && <p className="text-[11px] text-[#cbb5a1]">
+        {ru ? "Объявлений" : "Listings"} · {reason.count}
+        {!!reason.sellers && <> · {ru ? "продавцов" : "sellers"} {reason.sellers}</>}
+        {!!reason.alternatives && <> · {ru ? "других баз" : "other bases"} {reason.alternatives}</>}
+        {!!reason.sales && <> · {ru ? "своих продаж" : "own sales"} {reason.sales}</>}
+        {reason.age != null && <> · {ageLabel(reason.age,ru)} {ru ? "назад" : "ago"}</>}
+        {reason.wide && <span className="block text-amber-200">{ru ? "Большой разброс цен" : "Wide price spread"}</span>}
+        {reason.weak && !reason.local && <span className="block text-amber-200">{ru ? "Мало надёжных аналогов. Считайте цену ориентиром." : "Limited evidence. Treat the price as an estimate."}</span>}
+        {reason.local && <span className="block">{ru ? "Рынок пока даёт меньше надёжных данных, чем архив." : "Less reliable market evidence than in the archive."}</span>}
+      </p>}
+      {!!market?.incompatible && <p>{ru ? "Исключено из-за отличий умений или характеристик" : "Different skill or stats excluded"} · {market.incompatible}</p>}
+      {!!market?.retry_after_seconds && <p className="text-amber-200">{ru ? "Пауза торговли на момент запроса" : "Trade cooldown at request time"} · {Math.ceil(market.retry_after_seconds/60)} {ru ? "мин" : "min"}</p>}
+      {!model && !price && !sale.scout && sale.archive_status && <p className="text-[#cbb5a1]">
+        {sale.archive_status === "league" ? (ru ? "Лига пока неизвестна. Цены разных лиг не смешиваются." : "League unknown. Prices from different leagues stay separate.") :
+          sale.archive_status === "unavailable" ? (ru ? "Не удалось прочитать архив." : "Could not read the archive.") :
+          (ru ? "В архиве недостаточно похожих объявлений." : "Not enough comparable listings in the archive.")}
+      </p>}
       {sale.scout && <p className="text-[#ffdb88]">
         POE2 Scout · ≈ {amount(sale.scout.ex, "ex")} · {new Date(sale.scout.at*1000).toLocaleString(lang)}
         <span className="block text-[#cbb5a1]">{ru ? "Ориентир для уникального предмета без поправки на значения свойств." : "Unique price before roll adjustments."}</span>
       </p>}
-      {model && (
+      {model && <details open={!price || reason?.local} className="group/archive">
+        <summary className="cursor-pointer text-[#dfba78]">
+          {ru ? "Архив объявлений" : "Listing archive"} · {model.count}
+          {model.age != null && <> · {ageLabel(model.age,ru)} {ru ? "назад" : "ago"}</>}
+          {model.relaxed && (ru ? " · приблизительно" : " · approximate")}
+        </summary>
         <div className="rounded border border-[#584128] bg-black/25 px-2 py-1.5">
           <div className="flex flex-wrap justify-between gap-1">
             <span>{model.catboost ? "CatBoost" : ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
@@ -147,12 +188,12 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
             {!!model.effects.length && <p className="mt-1 text-[10px] text-[#cbb5a1]">{ru ? "Разница медиан у похожих вещей с таким свойством и без него или со слабым значением. Суммировать нельзя." : "Median differences vs. items with a missing or weaker roll. Not additive."}</p>}
           </details>}
         </div>
-      )}
+      </details>}
       {market && (
         <div className="space-y-1.5">
           {market.broad && <p className="text-amber-200">{ru ? "Слишком много совпадений. Цены показывают нижнюю границу рынка." : "Broad search. Prices reflect the market floor."}</p>}
           {!!market.refined_from && <p>{ru ? "Уточнён поиск" : "Refined search"} · {market.refined_from.toLocaleString(lang)} → {market.total?.toLocaleString(lang)}</p>}
-          {!!market.screened && <p>{ru ? "Близкие по свойствам" : "Similar rolls"} · {market.reliability?.sellers} / {market.screened}</p>}
+          {!!market.screened && <p>{ru ? "Близкие по свойствам" : "Similar rolls"} · {market.reliability?.sellers ?? price?.listings ?? 0} / {market.screened}</p>}
           {outlook && (
             <div className="text-[11px] font-medium text-[#dfba78]">
               {t("sale.chance24")}{decision === "skip" && ` · ${t("sale.reference_only")}`}

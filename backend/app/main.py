@@ -1468,6 +1468,22 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
 
 
 _background_tasks: set[asyncio.Task] = set()
+_appraisals = {}
+_dismissed = {}
+_comparison_ticket = 0
+
+
+def _dismiss_appraisal(timing_id=None):
+    if timing_id:
+        _dismissed[timing_id] = True
+        if len(_dismissed) > 256:
+            _dismissed.pop(next(iter(_dismissed)))
+    for task, key in list(_appraisals.items()):
+        if not task.done() and (not timing_id or timing_id == key):
+            task.cancel()
+
+
+app.state.dismiss_appraisal = _dismiss_appraisal
 
 # One AI CLI translation per item text at a time: copying the same item again or toggling the
 # ring slot joins the running translation instead of starting another CLI process.
@@ -1658,7 +1674,11 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
                 market = {**market, "similar": "fewer"}
         if (not craft and not retried and market.get("price") and market.get("league")
                 and market.get("total", 0) >= local_appraisal.BROAD and not market.get("error")):
-            narrower = local_appraisal.tighten(spec, item, parsed)
+            # Use an already downloaded cross-base cohort before spending another search.
+            screened = local_appraisal.nearest(market, spec, item, parsed)
+            sufficient = (screened.get("peer_bases", 0) >= 2 and screened.get("targets")
+                          and (screened.get("reliability") or {}).get("sellers", 0) >= 5)
+            narrower = None if sufficient else local_appraisal.tighten(spec, item, parsed)
             if narrower and local_appraisal.spare_query():
                 # Show the floor immediately. One optional retry, still behind the shared rate guard.
                 preview({"market": {**estimate(market, {}), "broad": True}, "refining": True})
@@ -1698,6 +1718,10 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
                     break
                 if alternate.get("error"):
                     market = alternate
+    except asyncio.CancelledError:
+        if rates_task:
+            rates_task.cancel()
+        raise
     except Exception:
         if rates_task:
             rates_task.cancel()
@@ -1792,10 +1816,13 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
 
     def publish_price(card, translated_value=None):
         card["journal_id"] = run
+        card["revision"] = len(published) + 1
         if initial.get("timing"):
             card["timing"] = initial["timing"]
         if overlay_hub.update_sale(comparison_id, card, translated_value):
             basis = sale.get("_basis")
+            if (card.get("price_reason") or {}).get("ex"):
+                sale.setdefault("_first_price", card["price_reason"])
             published.append((time.time(), card, basis[1] if basis else {}))
 
     def preview(part: dict) -> None:
@@ -1833,8 +1860,6 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
 
         hint = None
         async def predict_local(basis=None):
-            if not price_check_enabled():
-                return
             try:
                 if basis:
                     spec, league = basis[4], basis[0]["league"]
@@ -1843,13 +1868,22 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                     league = await asyncio.to_thread(cached_league)
                 if spec and spec.get("rarity") == "unique" and spec.get("item_name"):
                     quote = await asyncio.to_thread(market_sources.cached, league, spec["item_name"], parsed.get("base_type"))
-                    if quote:
+                    if quote and not spec.get("corrupted"):
                         preview({"scout": quote})
-                    return
+                        return
+                if not basis and spec and league:
+                    cached = await asyncio.to_thread(local_appraisal.archived_quote, league, item, parsed, spec)
+                    if cached:
+                        preview({"_prediction": cached})
                 model = await asyncio.to_thread(local_appraisal.predict, league, item, parsed, spec)
-                if model:
-                    preview({"_prediction": model})
+                cached = sale.get("_prediction") or {}
+                if model and (not cached or model.get("age", 0) <= cached.get("age", 0)):
+                    sale.pop("archive_status", None)
+                    preview({"_prediction": {**model, "from_live": bool(basis)}})
+                elif not cached:
+                    sale["archive_status"] = "empty" if league else "league"
             except Exception:
+                sale["archive_status"] = "unavailable"
                 logger.debug("Local appraisal unavailable", exc_info=True)
 
         async def learn_latest(first_prediction, basis):
@@ -1894,9 +1928,18 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
         sale.setdefault("market", {"error": "nothing_to_search"})
         logger.warning("Item appraisal incomplete", exc_info=True)
     finally:
+        cancelled = asyncio.current_task().cancelling()
         final = sale_snapshot(sale, pending=False)
-        publish_price(final)
-        if "market" in final or final.get("ai") or published:
+        if not cancelled:
+            publish_price(final)
+        else:
+            final = {**(published[-1][1] if published else initial), "pending": False}
+            final["revision"] = len(published) + 1
+            # Clear the spinner without publishing a new comparison on Esc.
+            if (overlay_hub.latest_comparison_meta.get("comparison_id") == comparison_id
+                    and overlay_hub.latest_comparison):
+                overlay_hub.latest_comparison["sale"] = final
+        if published or (not cancelled and ("market" in final or final.get("ai"))):
             try:
                 def persist():
                     profile = overlay_profile(item, parsed)
@@ -2185,6 +2228,13 @@ async def _compare_item(
     if req.session_id and not session_store.get_session(req.session_id, include_messages=False, include_build=False):
         # Never compare against some other session's build without saying so
         raise HTTPException(status_code=404, detail="That session does not exist.")
+    global _comparison_ticket
+    if publish:
+        if req.timing and req.timing.id in _dismissed:
+            raise HTTPException(409, "Dismissed comparison.")
+        _comparison_ticket += 1
+        ticket = _comparison_ticket
+        _dismiss_appraisal()
     initial_pin = overlay_hub.preferences.get("comparison_session_id")
     active_session = None if req.without_build else _resolve_active_overlay_session(req.session_id)
     loaded_build = active_session.get("loaded_build") if active_session else None
@@ -2270,6 +2320,8 @@ async def _compare_item(
         comparison["character_pending_timeout_s"] = int(TRANSLATION_PENDING_TIMEOUT_S)
 
     if publish:
+        if ticket != _comparison_ticket or (req.timing and req.timing.id in _dismissed):
+            raise HTTPException(409, "Superseded comparison.")
         # A profile switch or a new XML (including its weapon set) invalidates in-flight work.
         if not req.without_build:
             active_now = _resolve_active_overlay_session(req.session_id)
@@ -2306,6 +2358,8 @@ async def _compare_item(
             ))
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
+            _appraisals[task] = req.timing.id if req.timing else None
+            task.add_done_callback(_appraisals.pop)
     if pending or parallel:
         task = asyncio.create_task(
             _overlay_translated_character_dps(
@@ -2965,6 +3019,9 @@ async def clear_sale_history_endpoint():
 
 @app.post("/api/overlay/clear-comparison", dependencies=[Depends(_same_site_request)])
 async def overlay_clear_comparison_endpoint():
+    global _comparison_ticket
+    _comparison_ticket += 1
+    _dismiss_appraisal()
     overlay_hub.clear_comparison()
     return {"cleared": True}
 
