@@ -992,6 +992,8 @@ def _trade_tool(name: str, title: str, description: str, runner: Any, *, weighte
         max_spirit: Annotated[float | None, Field(description="Maximum spirit.")] = None,
         min_rune_sockets: Annotated[float | None, Field(description="Minimum number of rune sockets.")] = None,
         max_rune_sockets: Annotated[float | None, Field(description="Maximum number of rune sockets.")] = None,
+        min_total_augment_sockets: Annotated[float | None, Field(description="Minimum total augment sockets, occupied or empty.")] = None,
+        max_total_augment_sockets: Annotated[float | None, Field(description="Maximum total augment sockets, occupied or empty.")] = None,
         max_level: Annotated[int | None, Field(description="Maximum required character level (use the player's level to only show equippable items).")] = None,
         min_item_level: Annotated[int | None, Field(description="Minimum item level.")] = None,
         corrupted: Annotated[bool | None, Field(description="True = only corrupted, False = exclude corrupted, omit = any.")] = None,

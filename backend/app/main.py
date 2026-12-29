@@ -1566,6 +1566,38 @@ async def _sale_rates() -> tuple[str, dict]:
 
 
 async def _sale_market(item: dict | None, parsed: dict, value: dict | None, preview, *, craft=False) -> dict:
+    from app import craft_replace, equipment_preview
+
+    async def rune_prices():
+        try:
+            league = await asyncio.to_thread(cached_league)
+            return league, await asyncio.to_thread(craft_replace._prices, league, "Runes") if league else {}
+        except Exception:
+            return "", {}
+
+    task = None
+    if parsed.get("empty_sockets") and equipment_preview.slot(item, parsed) and price_check_enabled():
+        task = asyncio.create_task(rune_prices())
+    try:
+        sale = await _sale_market_lookup(item, parsed, value, preview, craft=craft)
+        try:
+            quotes = {}
+            if task and (await asyncio.wait({task}, timeout=.1))[0]:
+                league, table = task.result()
+                if league and league == sale["market"].get("league"):
+                    quotes = table
+            equipment = await asyncio.to_thread(equipment_preview.preview, item, parsed, sale, quotes)
+            if equipment:
+                sale["equipment"] = equipment
+        except Exception:
+            logger.warning("Equipment preview unavailable", exc_info=True)
+        return sale
+    finally:
+        if task and not task.done():
+            task.cancel()
+
+
+async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
     rates_task = None
     try:
         if not price_check_enabled():

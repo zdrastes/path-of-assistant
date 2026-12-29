@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from app.tools.trade_price import _DPS, _rolls
+from app.item_equipment import MINIMUM, ELEMENTS, CHAOS, measures
 
 UNITS = ("exalted", "regal", "divine", "chaos", "alch", "vaal", "aug", "transmute")
 _HOUR = 3600
@@ -13,12 +14,18 @@ def _strength(item, parsed, spec):
     # Never substitute total DPS for the physical or elemental component a buyer filters on.
     dps = parsed.get("dps") or {}
     selected = {label: dps.get(stat) for stat, label in _DPS.items() if spec.get("min_" + label.lower())}
-    if selected:
-        return selected if all(v and v > 0 for v in selected.values()) else {}
+    if any(not v or v <= 0 for v in selected.values()):
+        return {}
+    totals = measures(parsed)
+    selected.update({k:v for k,v in totals.items() if k not in _DPS and spec.get(MINIMUM.get(k))})
+    stats = spec.get("stats") or []
+    for key, label in (("elemental_res", ELEMENTS), ("chaos_res", CHAOS)):
+        if key in totals and any(isinstance(s,str) and s.endswith(label) for s in stats):
+            selected[key] = totals[key]
     own = _rolls(item.get("explicits") or [], {})
-    keys = _rolls(spec.get("stats") or [], {})
+    keys = _rolls(stats, {})
     # Only use positive, higher-is-better stats that actually mattered to this search.
-    return {k: own[k][1] for k in keys if k in own and own[k][1] > 0
+    return selected | {k: own[k][1] for k in keys if k in own and own[k][1] > 0
             and not any(word in k for word in ("reduced", "taken", "cost", "lose", "duration", "less "))}
 
 
@@ -40,7 +47,7 @@ def _compare(own, rolls):
         return None
     if len(own) == 1:
         key = next(iter(own))
-        return rolls[key] / own[key] if key in _DPS.values() else None
+        return rolls[key] / own[key] if key in (*_DPS.values(), *MINIMUM, "elemental_res", "chaos_res") else None
     # Require the same combination. A single high roll cannot offset multiple missing stats.
     ratios = [rolls[key] / value for key, value in own.items()]
     if min(ratios) < .95 and max(ratios) > 1.05:
@@ -62,7 +69,7 @@ def evidence(raw, market, rates, item, parsed, spec):
         price = row["amount"] * (rates[row["currency"]] if market.get("converted") else 1)
         stamp = row.get("listed")
         age = (now - stamp) / _HOUR if stamp and 0 < stamp <= now else None
-        rows.append((round(price, 2), age, _compare(own, row.get("rolls") or {})))
+        rows.append((round(price, 2), age, _compare(own, {**(row.get("rolls") or {}), **(row.get("equipment") or {})})))
     if len(rows) < 5:
         return None
     tiers = {}
@@ -79,7 +86,10 @@ def evidence(raw, market, rates, item, parsed, spec):
                           price=price)
     ages = [a for _, a, _ in rows if a is not None]
     ratios = [r for _, _, r in rows if r is not None]
-    profile = {**own, **{k: spec[k] for k in ("min_armour", "min_evasion", "min_energy_shield") if spec.get(k)}}
+    profile = {**own, **{k: spec[k] for k in ("min_total_augment_sockets",) if spec.get(k)}}
+    for line in spec.get("required_stats") or []:
+        if isinstance(line, str) and line.endswith(" (implicit)"):
+            profile[line] = 1
     group = [parsed.get("item_class"), parsed.get("rarity"), spec.get("item_name") or "",
              bool(spec.get("corrupted")), sorted(profile)]
     return dict(tiers=tiers, sample=len(rows), dated=len(ages), old=sum(a >= 24 for a in ages),

@@ -537,7 +537,7 @@ class PobEngine:
                 return None
         # A basic copy can omit "(implicit)". On rolled items, never discard
         # a line that could also be an explicit, including a hybrid component.
-        implicit = result.pop("base_implicit", None)
+        implicit = result.get("base_implicit")
         if result.get("type") == "Belt" and isinstance(implicit, str) and "Has (1-3) Charm Slot" in implicit:
             # Keep the built-in slot count for trade even when PoB parsed the implicit separately.
             slots = [line.strip().removesuffix(" (implicit)") for line in item_text.splitlines()]

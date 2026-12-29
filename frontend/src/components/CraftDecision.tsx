@@ -1,5 +1,6 @@
 "use client";
 
+import EquipmentPreview from "./EquipmentPreview";
 import { Trend } from "./Economy";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -221,6 +222,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           {!row.outcomes && <p>{sim.goals[row.goal].label}{row.other!=null && " + "+sim.goals[row.other].label} · {num(row.probability*100)}% · ≈ {num(row.price)} ex</p>}
         </details>)}
       </section>}
+      {result.equipment && <EquipmentPreview data={result.equipment} ru={ru} craft />}
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}
       {result.special && <SpecialCraftPanel data={result.special} ru={ru} />}
       {result.slots && !!result.replacements?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b]">

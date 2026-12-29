@@ -135,6 +135,8 @@ DEFENCE_PREFIX_MAP = {
     "Runic Ward:": "runic_ward",
     "Rünik Koruma:": "runic_ward",
     "Block chance:": "block_chance",
+    "Block Chance:": "block_chance",
+    "Chance to Block:": "block_chance",
     "Blok Şansı:": "block_chance",
     "Spirit:": "spirit",
     "Ruh:": "spirit",
@@ -463,6 +465,8 @@ def parse_single_item(raw_text: str) -> dict[str, Any]:
     rune_mods: list[str] = []
 
     for mod in result["mods"]:
+        if mod.lower().endswith(" (implicit)"):
+            result.setdefault("implicits", []).append(mod[:-11].strip())
         if re.search(r"\((?:rune|r[uü]n)\)\s*$", mod, re.IGNORECASE):
             cleaned_rune = re.sub(r"\s*\((?:rune|r[uü]n)\)\s*$", "", mod, flags=re.IGNORECASE).strip()
             if cleaned_rune:

@@ -264,6 +264,11 @@ def _ordinary_gear_filters(kind: str, parsed: dict, mods: list[dict]) -> dict:
 
 
 def price_spec(item: dict[str, Any], parsed: dict[str, Any], value: dict | None = None) -> dict[str, Any] | None:
+    from app.item_equipment import equipment_search
+    return equipment_search(_mod_spec(item, parsed, value), item, parsed)
+
+
+def _mod_spec(item: dict[str, Any], parsed: dict[str, Any], value: dict | None = None) -> dict[str, Any] | None:
     """A trade search for items like this one: the mods that suit its best build, or an attack weapon's DPS.
 
     ``parsed`` is the item parser's result for the same (English) text.

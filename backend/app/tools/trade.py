@@ -107,6 +107,7 @@ EQUIPMENT_FILTERS = {
     "spirit": "spirit",
     "block": "block",
     "rune_sockets": "rune_sockets",
+    "total_augment_sockets": "total_augment_sockets",
 }
 
 STATUS_OPTIONS = {"available", "securable", "onlineleague", "online", "any"}

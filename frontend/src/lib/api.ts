@@ -333,6 +333,7 @@ export interface CraftResult {
   saved_age?: number;
   saved_rates?: boolean;
   preview?: { label: string; tier: number; unit: string; probability: number | null; complete: boolean };
+  equipment?: EquipmentSummary;
   special?: SpecialCrafts | null;
   simulator?: CraftSimulation;
   demand?: "low" | "medium" | "high" | "unknown";
@@ -811,7 +812,20 @@ export interface MarketTrend {
   at: number; median: number; changes: Record<string, number>; samples: number;
 }
 
+export interface EquipmentSummary {
+  own: Record<string, number>;
+  minimum: Record<string, number>;
+  medians: Record<string, number>;
+  implicit: string[];
+  empty?: number | null;
+  alternative?: { base: string; price: number };
+  rune?: { name: string; effect: string; level: number; cost?: number | null; target?: number;
+    median?: number; count?: number; margin?: number; break_even?: number; url?: string | null } | null;
+  forge?: { base: string; changes: Record<string, [number, number]>; url?: string | null };
+}
+
 export interface ItemSale {
+  equipment?: EquipmentSummary;
   trend?: MarketTrend | null;
   margin?: number;
   outlook?: {

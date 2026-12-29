@@ -490,6 +490,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
 
     The API returns listings sorted by value across currencies, so the first priced one is the cheapest.
     """
+    from app.item_equipment import offer_measures
     by_currency: dict[str, list[float]] = {}
     comparable_items: dict[str, list[dict]] = {}
     observations = []
@@ -545,6 +546,7 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
         observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
                              "item_level": item.get("ilvl"),
+                             **({"equipment": totals} if (totals := offer_measures(item)) else {}),
                              **({"ranges": pairs} if (pairs := range_rolls(explicit)) else {}),
                              "explicit_lines": lines, "base": item.get("baseType") or item.get("typeLine")})
         comparable_items.setdefault(currency, []).append(rolls)

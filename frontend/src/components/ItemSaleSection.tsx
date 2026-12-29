@@ -3,6 +3,7 @@
 import { Coins, ExternalLink, Hammer, Loader2, RefreshCw } from "lucide-react";
 import { ItemSale, OverlayItemValue, openTradeLink } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import EquipmentPreview from "./EquipmentPreview";
 import { ModList } from "./ItemValueSection";
 
 interface Props {
@@ -176,6 +177,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
           )}
         </div>
       )}
+      {sale.equipment && <EquipmentPreview data={sale.equipment} ru={lang === "ru"} localize={locStat} />}
       <ModList mods={value?.mods ?? []} comparisons={sale.comparisons} locStat={locStat} />
       {craft && (
         <div data-craft={craft.status} className="border-t border-[#624329]/60 pt-1.5">

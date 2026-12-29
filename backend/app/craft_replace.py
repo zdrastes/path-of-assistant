@@ -17,7 +17,7 @@ _OMENS = {"Prefix": "omen-of-sinistral-erasure", "Suffix": "omen-of-dextral-eras
 _SIM_OMENS = {f"omen-of-{side}-{kind}" for side in ("sinistral", "dextral")
               for kind in ("annulment", "exaltation", "coronation", "crystallisation")} | {"omen-of-greater-exaltation"}
 _cache = {}
-_locks = {k: threading.Lock() for k in ("Ritual", "Essences", "Breach")}
+_locks = {k: threading.Lock() for k in ("Ritual", "Essences", "Breach", "Runes")}
 
 
 def _prices(league, category):
@@ -37,7 +37,7 @@ def _prices(league, category):
                 if not isinstance(unit, str) or not isinstance(primary, str):
                     continue
                 if (unit not in _OMENS.values() and unit not in _SIM_OMENS
-                        and "essence-" not in unit and not unit.endswith("-catalyst")):
+                        and "essence-" not in unit and not unit.endswith(("-catalyst", "-rune"))):
                     continue
                 if type(price) in (float, int) and 0 < price < 1e12:
                     data[unit] = (primary, price)

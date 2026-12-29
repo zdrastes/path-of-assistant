@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from statistics import median
 
+from app.item_equipment import offer_measures
 from app.sale_demand import evidence
 from app.sale_market import _listing_options
 from app.tools.trade import translate_game_mod, translate_game_name
@@ -26,7 +27,9 @@ def item_profile(row, previous=None):
         return previous
     lines = [s if s.isascii() else translate_game_mod(s) or s for s in data.mods]
     rolls = _offer_rolls({"explicitMods": lines, "extended": data.stats})
-    rolls.update({key: data.stats[k] for k, key in _DEFENCES.items() if k in data.stats})
+    rolls.update(offer_measures({"explicitMods": lines, "extended": data.stats}))
+    if "Immune to Curses" in lines:
+        rolls["Immune to Curses (implicit)"] = 1
     profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
                    unique=_name(row.name) if data.rarity == "unique" else "")
     if previous and all(previous.get(k) == v for k, v in profile.items()):
@@ -115,7 +118,7 @@ def _adjust(market, signals, amounts, outcomes, rates):
 def calibrate(market, signals, records, basis):
     raw, rates, item, parsed, spec = basis
     rarity = spec["rarity"]
-    base = spec.get("base_type") or ((item or {}).get("name") if rarity == "magic" else parsed.get("base_type"))
+    base = spec.get("base_type") or ((item or {}).get("base_name") or (item or {}).get("name") if rarity == "magic" else parsed.get("base_type"))
     if not base or not market.get("league") or not market.get("targets") or market.get("reference_count"):
         return market, signals, [], 0
     identity = dict(base=base.strip().casefold(), rarity=rarity, corrupted=bool(spec.get("corrupted")),

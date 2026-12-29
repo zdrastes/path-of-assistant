@@ -196,7 +196,8 @@ def test_localized_fractured_chest_prices_defence_life_and_elemental_mitigation(
     spec = sale_search(item, parsed, {"fits": [], "mods": mods})
     assert spec["category"] == "Body Armours" and spec["min_armour"] == 1117
     assert not spec["corrupted"]
-    assert set(spec["stats"]) == {"+94 to maximum Life", "+15% to Fire Resistance",
+    assert spec["min_total_augment_sockets"] == 2
+    assert set(spec["stats"]) == {"+94 to maximum Life", "+31% total Elemental Resistance",
                                   "+27% of Armour also applies to Elemental Damage"}
     assert "Corrupted" in translate_item_offline(text.replace("Расколотый предмет", "Осквернено"))["text"]
 
@@ -524,7 +525,7 @@ def test_translated_russian_appraisal_uses_english_mods_and_survives_character_u
     monkeypatch.setattr(pob_engine, "item_mods", ring)
     sale = asyncio.run(_appraise(raw))
     assert searches[0]["category"] == "Rings"
-    assert "+31% to Cold Resistance" in searches[0]["stats"]
+    assert "+31% total Elemental Resistance" in searches[0]["stats"]
     hub.record_comparison(raw, {"verdict": "upgrade"}, update=True)
     assert hub.latest_comparison["sale"] == sale
 

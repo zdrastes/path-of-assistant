@@ -424,6 +424,8 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
 
         async def enrich(card, sale, odds=None):
             craft_cache.annotate(card, sale)
+            if sale.get("equipment"):
+                card["equipment"] = sale["equipment"]
             card["trend"] = sale.get("_trend")
             # A rate-limit error can strip the league from the displayed estimate.
             # Keep the query's actual league so the user can still confirm the previous step.
