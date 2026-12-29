@@ -5,7 +5,7 @@ import { Trend } from "./Economy";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Coins, Hammer, PauseCircle, RefreshCw } from "lucide-react";
 import type { CraftResult } from "@/lib/api";
-import CraftCalculator, { material } from "./CraftCalculator";
+import CraftCalculator, { hitFrequency, material } from "./CraftCalculator";
 import SpecialCraftPanel from "./SpecialCraftPanel";
 
 const orbs = {
@@ -71,19 +71,26 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     probability: sample.probability,
   }));
   const cost = sim && sample && sim.methods[sample.method].cost;
+  const transmute = example && (example.unit === "transmute" || example.unit.endsWith("-orb-of-transmutation"));
+  const probability = example ? example.probability : null;
   const target = example && (
     <div className="space-y-1 rounded border border-[#67472c] bg-[#100b0b] px-2.5 py-2" data-craft-example>
       <div className="flex items-center justify-between gap-2 font-semibold text-[#ffe0a6]">
         <span>1 × {material(example.unit, ru)}</span>
-        {cost != null && <span className="shrink-0 font-mono">≈ {num(cost)} ex</span>}
+        {cost != null && <span className="shrink-0 font-mono">{tr("Расход", "Cost")} ≈ {num(cost)} ex</span>}
       </div>
-      <div className="leading-snug text-[#f6ead9]">T{example.tier} · {example.label}</div>
+      <p className="text-[11px] leading-snug text-[#d3b99a]">{transmute
+        ? tr("Одна сфера превращает один белый предмет в синий с одним случайным свойством. Для повтора нужен другой такой же белый предмет.", "One orb turns one normal item into a magic item with one random modifier. Repeating requires another equivalent normal item.")
+        : tr("Одна попытка — одно применение указанного материала к предмету в его текущем состоянии.", "One attempt uses this material once on the item in its current state.")}</p>
+      <div className="leading-snug text-[#f6ead9]">{tr("Цель","Target")} · T{example.tier} · {example.label}</div>
       <div className="text-[11px] text-[#edc580]">
         {example.probability == null ? tr("Шанс неизвестен", "Unknown chance")
-          : tr("Шанс за попытку", "Chance per attempt") + " · " + num(example.probability * 100) + "%"}
+          : tr("Шанс этого тира", "Chance of this tier") + " · " + num(example.probability * 100) + "%"}
         {!example.complete && (result.estimated ? tr(" · оценочные веса", " · estimated weights") : tr(" · неполные веса", " · incomplete weights"))}
       </div>
-      {sim?.base && cost != null && (example.complete || result.estimated) && example.probability != null && example.probability > 0 &&
+      {probability != null && probability > 0 && probability <= .5 && (example.complete || result.estimated) &&
+        <p className="text-[11px] text-[#cbb8a4]">{hitFrequency(probability, ru)}. {tr("Гарантии нет. Не повторяйте до успеха.", "Success is not guaranteed. Do not chase the roll.")}</p>}
+      {!!sim?.base && cost != null && (example.complete || result.estimated) && example.probability != null && example.probability > 0 &&
         <div className="text-[11px] text-[#cbb8a4]">
           {tr("Для окупаемости при нулевой цене промаха", "Break-even if misses are worthless")} ≈ {num((sim.base + cost) / example.probability)} ex
         </div>}
@@ -91,7 +98,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   );
   if (result.preview) return (
     <section className="space-y-2 rounded-lg border border-[#76552f] bg-[#1a100b] p-3" role="status">
-      <h3 className="font-serif text-[15px] text-[#ffe0a6]">{tr("Вариант крафта", "Craft option")}</h3>
+      <h3 className="font-serif text-[15px] text-[#ffe0a6]">{tr("Пример расчёта · пока не тратьте валюту", "Example only · hold off on spending")}</h3>
       {target}
       <p className="text-xs text-[#decebb]">{busy ? tr("Проверяю цены и окупаемость…", "Checking prices and profit…")
         : tr("Цены недоступны. Прибыль не подтверждена.", "Prices unavailable. Profit unverified.")}</p>
@@ -104,7 +111,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     replace ? tr("Рассмотрите замену", "Consider replacement") :
     projected ? tr("Лучший крафт для продажи", "Best craft for resale") :
     craft ? tr("Попробуйте одну сферу", "Try one orb") :
-    list ? tr("Выставить без крафта", "List as is") : tr("Прибыль не подтверждена", "Profit unconfirmed");
+    list ? tr("Выставить без крафта", "List as is") : tr("Пока не крафтить", "Hold off on crafting");
   const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
     replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
     projected && suggested ? projected.goals[suggested.goal].label + (suggested.other == null ? "" : " + " + projected.goals[suggested.other].label) + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " +
@@ -116,7 +123,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     !list && result.focus && result.price ? tr("Проверено объявлений по цели", "Listings checked for target") + " · " + result.focus.count +
       tr(". Для расчёта нужны три сопоставимые цены, веса и курс материалов.", ". Need three comparable prices, weights and material costs.") :
     !list && result.demand === "low" ? tr("Низкий спрос за сутки. Проверьте цену и свойства перед продажей.", "Low 24h demand. Recheck price and rolls before selling.") :
-    !list && example ? tr("Прибыль не подтверждена. Пока не тратьте валюту.", "Profit unverified. Hold off on spending.") :
+    !list && example ? tr("Пока нет данных, что продажа покроет стоимость предмета, материалов и неудач.", "No evidence yet that sales cover the starting item, materials and misses.") :
     !list ? tr("Надёжной цены продажи нет. Не тратьте валюту.", "No reliable listing price. Save your currency.") :
     !result.complete ? tr("Часть весов неизвестна или оценочная. Выгода не подтверждена.", "Incomplete or estimated weights. Profit unconfirmed.") :
     best?.ev != null && best.ev <= 0 ? tr("По доступным ценам крафт не окупается с учётом промахов.", "At available prices, crafting does not cover misses.") :
@@ -128,16 +135,18 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     tr("Снова нажмите Alt+Q для пересчёта.", "Press Alt+Q again to reassess."),
   ] : projected && suggested ? [
     ...projected.methods[suggested.method].units.slice(0, projected.methods[suggested.method].units.findIndex(u => !u.startsWith("omen-")) + 1).map(unit => (unit.startsWith("omen-") ? tr("Активируйте", "Activate") : tr("Примените один раз", "Use once")) + " · " + material(unit, ru)),
-    tr("Снова нажмите Alt+Q перед следующим шагом. При промахе", "Press Alt+Q before the next step. Assumed miss value") + " ≈ " + num(suggested.miss ?? 0) + " ex.",
+    tr("Проверьте результат через Alt+E. Перед следующей тратой пересчитайте крафт через Alt+Q.", "Reprice with Alt+E and recalculate with Alt+Q before spending again."),
   ] : craft ? [
     tr("Примените один раз", "Use once") + " · " + orbs[best.unit][ru ? 0 : 1],
-    tr("Снова нажмите Alt+Q перед следующим шагом.", "Recheck with Alt+Q before spending more."),
+    tr("Оцените результат через Alt+E. Перед следующей тратой нажмите Alt+Q.", "Reprice with Alt+E. Press Alt+Q before spending again."),
   ] : list ? [
     tr("Оставьте предмет у торговца в убежище.", "Place the item with your hideout merchant."),
     tr("Назначьте цену", "Set the price") + " · " + result.price,
-  ] : example ? [seconds > 0 ? tr("Лимит торговли. Обновите цены после отсчёта.", "Trade limit. Refresh prices after the countdown.")
-      : tr("Сравните цены в калькуляторе свойств ниже. После одной попытки проверьте вещь через Alt+E.", "Compare prices in the calculator below. After one roll, reprice with Alt+E.")]
-    : [tr("Проверьте цену через Alt+E, когда торговля станет доступна.", "Check Alt+E when trade is available.")];
+  ] : [
+    tr("Оставьте предмет как есть. Наведите на него курсор и нажмите Alt+E для оценки продажи.", "Keep the item unchanged. Hover it and press Alt+E to check its sale price."),
+    seconds > 0 ? tr("Дождитесь окончания лимита и нажмите «Обновить цены».", "Wait for the cooldown and refresh quotes.")
+      : tr("Чтобы ещё раз проверить выгоду, нажмите «Обновить цены». Валюта не расходуется.", "Refresh quotes to check profitability again. This consumes no currency."),
+  ];
 
   return (
     <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
@@ -156,11 +165,16 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
               {replace ? signed(replace.ev) : suggested ? signed(suggested.ev) : craft ? signed(best.ev!) : tr("Как есть · ", "As is · ") + result.price}
             </span>}
           </div>
-          {target && <div className="mt-2">{list && <p className="mb-1 text-[11px] text-[#edc580]">{tr("Возможная альтернатива", "Alternative craft")}</p>}{target}</div>}
+          {!list && !vendor && !craft && !projected && !replace &&
+            <p className="mt-1 text-[11px] font-semibold text-[#ffce79]">{tr("Расход сейчас · 0 сфер", "Spend now · 0 orbs")}</p>}
           {(replace || projected || craft) && <p className="mt-1 text-[11px] text-[#edc580]">
             {tr("Средняя прибыль за попытку с учётом промахов", "Average profit per attempt including misses")}
             {result.price && <> · {tr("без крафта", "as is")} {result.price}</>}
             {projected && suggested && <> · {tr("материалы", "materials")} ≈ {num(projected.methods[suggested.method].cost!)} ex</>}
+          </p>}
+          {projected && suggested && <p className="text-[11px] text-[#d7bea2]">
+            {tr("В расчёте один проход", "One full attempt")} · {projected.methods[suggested.method].units.map(unit=>material(unit,ru)).join(" → ")}
+            {" · "}{tr("Выручка при промахе", "Assumed resale on miss")} ≈ {num(suggested.miss ?? 0)} ex
           </p>}
           {result.estimated && !replace && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Часть весов оценочная. Расчёт предварительный.", "Estimated weights. Provisional calculation.")}</p>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
@@ -176,6 +190,13 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
               <span className="text-[#f6ead9]">{step}</span>
             </li>)}
           </ol>
+          {target && <details className="mt-2 border-t border-[#67472c]/70 pt-2" data-example-help>
+            <summary className="cursor-pointer text-[12px] font-semibold text-[#edc580]">
+              {tr("Только пример · как читать расчёт", "Example only · how to read the estimate")}
+              {probability != null && " · " + num(probability * 100) + "%"}
+            </summary>
+            <div className="mt-2">{target}</div>
+          </details>}
         </div>
       </section>
       {sim && !!sim.ranked?.length && <section className="divide-y divide-[#4d3323] rounded-md border border-[#4d3323] bg-[#100b0b] text-[11px]">

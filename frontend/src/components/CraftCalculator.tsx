@@ -27,6 +27,12 @@ export function material(unit: string, ru: boolean) {
   return "Предзнаменование · " + action[kind] + " · " + side;
 }
 
+export function hitFrequency(chance: number, ru: boolean) {
+  if (!(chance > 0 && chance <= 0.5)) return "";
+  const n = (1 / chance).toLocaleString(ru ? "ru-RU" : "en", { maximumFractionDigits: 1 });
+  return ru ? `В среднем ≈ 1 попадание из ${n}` : `About 1 hit per ${n} independent attempts`;
+}
+
 const field = "w-full min-w-0 rounded border border-[#634425] bg-[#100b0b] px-2 py-1.5 text-xs text-[#f4e3cc] focus:border-[#edc580] focus:outline-none";
 export default function CraftCalculator({ simulation: sim, ru }: { simulation: CraftSimulation; ru: boolean }) {
   const tr = (r: string, e: string) => ru ? r : e;
@@ -62,7 +68,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
       <p>{tr("Продажи за 24 ч", "24h sales")} · {special.wins} × ≈ {num(special.price)} ex{special.misses > 0 && (" · " + tr("другие исходы", "other outcomes") + " " + special.misses + " × ≈ " + num(special.miss) + " ex")}</p>
       <p>{tr("Рискованный сценарий. Если промах не купят, выручка будет ниже.", "Risk scenario. Unsold misses reduce this return.")}</p>
     </div>}
-    {sim.brain_checked && <p className="px-3 pt-2 text-[#c8af97]">poe2brain · {tr("сверено тиров", "tiers matched")} {sim.brain_checked}/{sim.goals.length}</p>}
+    {!!sim.brain_checked && <p className="px-3 pt-2 text-[#c8af97]">poe2brain · {tr("сверено тиров", "tiers matched")} {sim.brain_checked}/{sim.goals.length}</p>}
     <details className="group" open={sim.limited || undefined}>
       <summary className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-[#ffda98]">
         <span className="flex items-center gap-2 text-xs font-semibold"><Calculator size={15}/>{tr("Калькулятор свойств", "Modifier calculator")}</span>
@@ -77,6 +83,9 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
           </select>
           <p className="break-words text-[#ffe3b4]">{label(selected.goal)} · ilvl ≥ {selected.goal.level}</p>
           {selected.goal.brain && <p className="text-[#c8af97]">poe2brain · {tr("вес", "weight")} {selected.goal.brain.weight} · {selected.goal.brain.confidence === "measured" ? tr("измеренный", "measured") : selected.goal.brain.confidence === "dat_direct" ? tr("из данных игры", "game data") : tr("оценочный", "estimated")}</p>}
+          <p className="rounded border border-[#53402c] bg-[#100b0b] p-2 text-[#dec8ae]">
+            {tr("Одна попытка — весь указанный путь на одном предмете. Для повторения расчёт берёт другую такую же базу. Процент показывает шанс получить выбранный тир. Число попыток — среднее, без гарантии успеха.", "One attempt runs the entire path on one item. The next starts with another equivalent base. The percentage is the chance of hitting the chosen tier. An average is no guarantee.")}
+          </p>
           <div className="grid grid-cols-2 gap-2">
             <label>{tr("База, ex", "Base, ex")}<input className={field} inputMode="decimal" value={base} placeholder={sim.base ? num(sim.base) : "—"} onChange={e => setBase(e.target.value)} /></label>
             <label>{tr("При успехе, ex", "Hit price, ex")}<input className={field} inputMode="decimal" value={ask} placeholder={tr("Ваша оценка", "Your estimate")} onChange={e => setAsk(e.target.value)} /></label>
@@ -87,9 +96,10 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
                 <strong className="min-w-0 break-words text-[#eed6ad]">{steps(path.units)}</strong>
                 <span className="shrink-0 font-mono text-[#a6d6ff]">{path.chance != null ? (path.complete ? "" : "≈ ") + num(path.chance * 100) + "%" : tr("Нет весов", "No weights")}</span>
               </div>
-              <p>{path.cost != null ? tr("Затраты", "Cost") + " ≈ " + num(path.cost) + " ex" : tr("Нет курса материалов", "Missing rates")}
-                {path.floor && tr(" · уровень мода от ", " · mod level ≥ ") + path.floor}
-                {path.chance != null && path.chance > 0 && " · " + tr("в среднем попыток", "mean attempts") + " ≈ " + num(1 / path.chance)}</p>
+              <p>{path.cost != null ? tr("Материалы на одну базу", "Materials per base") + " ≈ " + num(path.cost) + " ex" : tr("Нет курса материалов", "Missing rates")}
+                {path.floor && tr(" · уровень мода от ", " · mod level ≥ ") + path.floor}</p>
+              {path.chance != null && path.chance > 0 && path.chance <= .5 && (path.complete || sim.estimated) &&
+                <p className="text-[#d3b99a]">{hitFrequency(path.chance,ru)}</p>}
               {path.destructive && <p className="text-rose-200">{tr("Удаляет свойство. Учитывайте потерю других модов при оценке результата.", "Removes a modifier. Allow for lost rolls when pricing the result.")}</p>}
               {path.ev != null ? <p className={path.ev > 0 ? "text-emerald-300" : "text-rose-200"}>{i === 0 && path.ev > 0 && tr("Лучший расчёт · ", "Best estimate · ")}{tr("Среднее", "Mean")} {path.ev > 0 ? "+" : ""}{num(path.ev)} ex</p>
                 : path.min != null && (path.complete || sim.estimated) && <p className="text-[#e7b967]">{tr("Для прибыли с учётом промахов продать от", "Profitable hit price from")} {path.min} ex</p>}
@@ -98,7 +108,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
           {paths.some(p => !p.complete) && <p className="text-[#edc580]">{sim.estimated
             ? tr("Часть весов оценочная. Шансы и прибыль приблизительны.", "Estimated weights. Odds and profit are approximate.")
             : tr("Часть весов неизвестна. Для этих путей прибыль не рассчитана.", "Some weights are missing. Profit omitted for those paths.")}</p>}
-          <p className="text-[#bfab94]">{tr("Считается вся цепочка на новой базе, включая стоимость предмета. Промах даёт 0. Цена успеха задаётся вручную и может отличаться для разных путей. Знамение активируется до сферы.", "Each attempt consumes a new item and the whole sequence. Misses return zero. The manual hit price may vary by route. Activate omens before orbs.")}</p>
+          <p className="text-[#bfab94]">{tr("Для расчёта укажите цену исходной вещи и цену продажи при успехе в ex. Здесь выручка при промахе равна нулю. Для разных путей цена успеха может отличаться. Знамение активируют до сферы.", "Enter the starting item and successful sale prices in ex. Misses return zero here. Hit prices may vary by route. Activate omens before orbs.")}</p>
         </> : <p>{tr("Нет доступных тиров. Проверьте уровень и занятые свойства.", "No matching tiers. Check level and occupied groups.")}</p>}
       </div>
     </details>

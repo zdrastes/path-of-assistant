@@ -18,6 +18,38 @@ interface View {
   groups: Record<"craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]>;
 }
 
+// Examples refer to the pinned NeverSink PoE 2 1.0.3b templates.
+const strictnessHelp: Record<string, [string,string]> = {
+  Soft: [
+    "Самый мягкий. Для старта с нуля и самостоятельного поиска снаряжения. Оставляет на экране даже многие простые белые и синие предметы. Полезно, если вы проверяете почти каждую базу, но подбирать вещи придётся чаще.",
+    "For a fresh start or self-found gear. Shows many ordinary white and blue bases. Expect more clutter and frequent stops.",
+  ],
+  Regular: [
+    "Для прохождения кампании и частой смены экипировки. По мере роста уровня зоны убирает устаревшие флаконы, при этом показывает много вещей для примерки, разбора и недорогого крафта.",
+    "For campaign upgrades. Filters outdated flasks as zones progress, keeping plenty of equipment, salvage and crafting bases.",
+  ],
+  "Semi-Strict": [
+    "Для конца кампании и первых карт. Скрывает часть слабых редких вещей, расходников и предметов для разбора. Хороший выбор, если вы ещё улучшаете экипировку и проверяете находки через Alt+E и Alt+Q.",
+    "For late campaign and early maps. Hides some weak rares, supplies and salvage. A good fit while upgrading and price-checking drops.",
+  ],
+  Strict: [
+    "Для регулярного фарма карт, когда основные слоты уже собраны. Реже показывает обычные базы, обереги и предметы для разбора. Подойдёт, если вы тратите слишком много времени на осмотр дешёвых вещей.",
+    "For regular mapping with established gear. Fewer ordinary bases, charms and salvage drops to check.",
+  ],
+  "Very-Strict": [
+    "Для быстрого фарма карт с большим количеством добычи. Убирает мелкие кучки золота, часть недорогой валюты и больше слабых редких вещей. Если собираете дешёвые базы на продажу, можно пропустить полезную находку.",
+    "For fast, dense maps. Removes small gold stacks, some low-value currency and more low-tier rares. You may miss budget crafting bases.",
+  ],
+  "Uber-Strict": [
+    "Для хорошо одетого героя, который быстро зачищает карты. Отсекает больше бижутерии, фрагментов и недорогих уникальных предметов. Выбирайте, если остановки ради мелких продаж уже замедляют фарм.",
+    "For fast clears on a well-geared character. Filters more jewellery, fragments and inexpensive uniques when small sales slow you down.",
+  ],
+  "Uber-Plus-Strict": [
+    "Максимальная строгость для очень плотных карт и охоты за дорогими находками. Прячет даже часть средних кучек золота, волшебных самоцветов и камней. Для прокачки и заработка на недорогих вещах лучше выбрать более мягкий вариант.",
+    "For very dense maps and premium drops. Even some medium gold piles, magic jewels and gems are hidden. Use a softer level for progression and small sales.",
+  ],
+};
+
 const clean = (x: unknown) => typeof x === "string" ? x.replace(/[\x00-\x1f]/g," ").trim().slice(0,180) : "";
 const price = (x?: Price) => x && Number.isFinite(x.amount) && x.amount > 0 && x.amount < 1e10 && /^[\w-]{1,60}$/.test(clean(x.currency))
   ? {amount:x.amount,currency:clean(x.currency)} : null;
@@ -140,6 +172,20 @@ export default function LootPanel({revision}: {revision:number}) {
             <label className="flex items-center gap-2"><input type="checkbox" className="accent-[#d4a450]" disabled={busy} checked={automatic}
               onChange={e=>{setAuto(e.target.checked);setSaved(false);}}/>{t("Обновлять каждые 5 минут","Refresh every 5 minutes")}</label>
           </div>
+          <div className="rounded border border-[#624428] bg-[#140e0b] px-2.5 py-2" data-strictness-help>
+            <p className="text-[#efdecb]"><strong className="text-[#ffdb92]">{strictness} · </strong>{strictnessHelp[strictness]?.[lang==="ru"?0:1]}</p>
+            <details className="mt-1.5">
+              <summary className="cursor-pointer text-[#edc580]">{t("Сравнить все 7 уровней","Compare all 7 levels")}</summary>
+              <p className="my-2 text-[#cbb49f]">{t("Чем выше число, тем меньше добычи видно. Строгость не меняет то, что выпадает. Наши цветные правила проверяются раньше NeverSink и могут показать скрываемую базу.","Higher numbers show fewer items without changing drops. Personal borders take priority and can reveal a hidden base.")}</p>
+              <div className="divide-y divide-[#4d3323]">
+                {view.levels.map((s,i)=><div key={s} className="py-1.5">
+                  <strong className={s===strictness?"text-emerald-300":"text-[#ffdb92]"}>{i} · {s}</strong>
+                  <p>{strictnessHelp[s]?.[lang==="ru"?0:1]}</p>
+                </div>)}
+              </div>
+            </details>
+          </div>
+          {strictness!==view.strictness && <p className="text-[#ffdb92]">{t("В файле пока","Still in file")} · {view.strictness}. {t("Сохраните изменения кнопкой ниже.","Save the selection below.")}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={busy || ((!view.brain || !view.available.includes(strictness)) && !(view.automatic && !automatic))} onClick={saveFilter} className={button}>{view.installed?t("Обновить фильтр","Update filter"):t("Создать фильтр","Create filter")}</button>
             {view.modified && <span className="text-[#ccae8f]">{t("Файл","File")} · {stamp(view.modified)}</span>}
