@@ -909,8 +909,15 @@ async def _locked_price_check(
         return early
     base = {"url": link["url"], "league": link["league"], "warnings": link["warnings"]}
 
+    items: list[dict[str, Any]] = []
+
     def remember(result: dict[str, Any]) -> dict[str, Any]:
         now = guard.clock()
+        try:
+            from app.market_watch import capture
+            capture(link, items, result["total"], (result.get("reliability") or {}).get("partial"), now)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            pass
         if not result.get("partial_limit"):
             for key in keys:
                 guard.cache[key] = (now, result)
@@ -939,7 +946,6 @@ async def _locked_price_check(
                 "disclosure": DISCLOSURE,
             })
 
-        items: list[dict[str, Any]] = []
         for start in range(0, min(len(ids), LISTINGS_TO_READ), FETCH_BATCH):
             wait = guard.wait_needed("fetch", 1)
             if wait > 0:

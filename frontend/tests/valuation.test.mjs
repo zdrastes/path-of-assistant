@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {estimateStash, rewards} from "../src/lib/stashPricing.ts";
+import {branch} from "../src/lib/routeTree.ts";
+import {estimateStash, rewards,reprice} from "../src/lib/stashPricing.ts";
 import {outcome, reveal} from "../src/lib/abyss.ts";
 
 test("expected value counts a failed sale, original value and all costs",()=>{
@@ -12,6 +13,30 @@ test("expected value counts a failed sale, original value and all costs",()=>{
   assert.equal(outcome(10,50,NaN,4,.2),undefined);
   assert.equal(reveal(1,2,2,true),.9375);
   assert.equal(reveal(0,0,3,false),undefined);
+});
+
+test("repricing protects new offers, uses integer prices and requires evidence for delisting",()=>{
+  const now=1800000000,item={indexed:now-3600,currency:"exalted"}, rates={regal:.5};
+  assert.equal(reprice(item,{ask:5,market:2},rates,now).action,"keep");
+  item.indexed-=86400;
+  assert.equal(reprice(item,{ask:5,market:2.5},rates,now).amount,5);
+  assert.equal(reprice(item,{ask:1,market:2},rates,now).action,"raise");
+  item.indexed-=7*86400;
+  assert.equal(reprice(item,{ask:.5},rates,now).action,"review");
+  assert.equal(reprice(item,{ask:.5,market:.5},rates,now).action,"remove");
+});
+
+test("interactive chain stops on miss and blocks a second magic prefix",()=>{
+  const groups=[["p","life",1],["s","strength",1],["p","armour",2]];
+  const pool={p:0,s:0,tiers:groups,groups,costs:{transmute:1,aug:2},rarity:"normal"};
+  const first={unit:"transmute",goal:0};
+  assert.deepEqual(branch(pool,false,[first]).options[0].goals,[1]);
+  const result=branch(pool,true,[first,{unit:"aug",goal:1}]);
+  assert.equal(result.maximum,3);
+  assert.equal(result.cost,1.5);
+  assert.equal(result.chance,.25);
+  assert.equal(result.rows[0].fail,.75);
+  assert.equal(result.options.length,0);
 });
 
 test("Russian stack, quantities and unknown reward names",()=>{

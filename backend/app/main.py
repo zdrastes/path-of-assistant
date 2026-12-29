@@ -67,7 +67,7 @@ from app.item_upgrades import find_upgrades
 from app.item_value import assess_item, price_spec
 from app.passive_respec import MAX_POINTS, passive_respec, remember_for_chat
 from app.mobalytics_parser import MobalyticsBlockedError, fetch_and_parse_mobalytics_build
-from app import merchant, loot, poe2brain, price_desk
+from app import merchant, loot, poe2brain, price_desk, market_watch
 from app.merchant import merchant_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
@@ -138,6 +138,7 @@ async def lifespan(_app: FastAPI):
     poll_task = asyncio.create_task(_client_log_poll_loop())
     sync_task = asyncio.create_task(_watch_character())
     filter_task = asyncio.create_task(_watch_filter())
+    watch_task = asyncio.create_task(market_watch.run())
     server_guard = game_watcher.register_server()
     try:
         yield
@@ -147,7 +148,8 @@ async def lifespan(_app: FastAPI):
         poll_task.cancel()
         sync_task.cancel()
         filter_task.cancel()
-        await asyncio.gather(sync_task, filter_task, return_exceptions=True)
+        watch_task.cancel()
+        await asyncio.gather(sync_task, filter_task, watch_task, return_exceptions=True)
         try:
             await poll_task
         except asyncio.CancelledError:
@@ -2573,6 +2575,27 @@ async def _watch_filter():
         await asyncio.sleep(300)
 
 
+class BudgetRequest(ItemUpgradeRequest):
+    cap: int = Field(ge=1, le=100000, strict=True)
+    goal: Literal["dps", "ehp"]
+
+
+@app.post("/api/item-upgrade/budget", dependencies=[Depends(_same_site_request)])
+async def budget_upgrade(request: Request, req: BudgetRequest):
+    merchant.guard_local(request)
+    if not price_check_enabled():
+        return {"error":"disabled"}
+    from app import budget
+    xml = _session_build_xml(req.session_id)
+    return await budget.search(xml, pob_engine, await _audit_items(xml), req.slot, req.cap, req.goal)
+
+
+@app.post("/api/overlay/watch", dependencies=[Depends(_same_site_request)])
+async def follow_market(request: Request, choice: market_watch.Follow):
+    merchant.guard_local(request)
+    return market_watch.follow(choice)
+
+
 @app.post("/api/overlay/price-desk", dependencies=[Depends(_same_site_request)])
 async def refine_price(request: Request, choice: price_desk.Refine):
     merchant.guard_local(request)
@@ -2640,7 +2663,7 @@ async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"
     def receipts():
         with merchant.store.lock:
             data = merchant.store.load()
-        return data.get("league"), list(data.get("sales", {}).values()), data.get("synced"), data.get("partial")
+        return data.get("league"), list(data.get("sales", {}).values()), data.get("synced"), data.get("history_partial", data.get("partial"))
 
     (league, sales, synced, partial), history = await asyncio.gather(
         asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.read))
@@ -2648,7 +2671,7 @@ async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"
     rates, costs = await asyncio.gather(rates_for(league) if league and price_check_enabled() else asyncio.sleep(0, result={}),
                                         asyncio.to_thread(market_journal.expenses, league))
     return {**market_journal.summary(league, sales, history, rates, costs, int(days)),
-            "synced": synced, "partial": bool(partial)}
+            "synced": synced, "partial": bool(partial), "watches": market_watch.status(league)}
 
 
 @app.get("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])

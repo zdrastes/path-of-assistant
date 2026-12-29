@@ -5,13 +5,13 @@ const item = {id:"abcd", name:"Ring", league:"Standard", baseType:"Iron Ring"};
 const price = {amount:2, currency:"exalted"};
 const row = {time:"2025-01-02T03:04:05Z", price, item};
 test("Only selected comparison fields leave the page for both sales and listings", () => {
-  const gear = {...item, frameType:2, corrupted:true, explicitMods:[{description:"+90 to maximum Life"}],
+  const gear = {...item, frameType:2, corrupted:true, ilvl:65, sockets:[{id:"not sent"},{}], explicitMods:[{description:"+90 to maximum Life"}],
     fracturedMods:["+30 to Strength"], implicitMods:["Has 2 Charm Slots", "+20 to Strength"],
     extended:{dps:45.5, account:"private", ar:-1}, note:"not sent"};
   const listing = {indexed:row.time, account:{name:"seller"}, price};
   for (const seller of [null, "seller"]) {
     const result = readRows([{...row, item:gear, listing}], "Standard", seller).rows[0];
-    assert.deepEqual(result.details, {rarity:"rare", corrupted:true,
+    assert.deepEqual(result.details, {rarity:"rare", corrupted:true, level:65, sockets:2,
       mods:["+90 to maximum Life", "+30 to Strength", "Has 2 Charm Slots"], stats:{dps:45.5}});
     assert.ok(!JSON.stringify(result).includes("private"));
   }

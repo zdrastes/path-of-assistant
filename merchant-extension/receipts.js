@@ -20,7 +20,9 @@ function comparable(item, clean) {
     const n = item.extended?.[key];
     if (Number.isFinite(n) && n > 0 && n < 1e9) stats[key] = n;
   }
-  return {details: {rarity, corrupted: item.corrupted === true, mods, stats}};
+  return {details: {rarity, corrupted: item.corrupted === true, mods, stats,
+    ...(Number.isInteger(item.ilvl) && item.ilvl>0 && item.ilvl<=100 ? {level:item.ilvl} : {}),
+    ...(Array.isArray(item.sockets) && item.sockets.length<=12 ? {sockets:item.sockets.length} : {})}};
 }
 
 function readRows(rows, league, seller = null) {

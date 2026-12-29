@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app import market_watch
 from app.item_equipment import CHAOS, ELEMENTS, MINIMUM, measures
 from app.item_sale import sale_search
 from app.sale_market import estimate, rates_for
@@ -132,11 +133,13 @@ def start(item, parsed, value, sale):
     own.update({k:v for k,(_,v) in _rolls(item.get("explicits") or [], {
         label.lower(): (parsed.get("dps") or {}).get(key) for key,label in _DPS.items()}).items() if math.isfinite(v)})
     ctx = dict(spec=original, options=controls(item, parsed, original), own=own, base=item.get("base_name"))
+    if raw.get("url") and raw.get("league") and not raw.get("error") and not raw.get("saved_age"):
+        ctx["watch"] = (dict(active, league=raw["league"]), raw["url"])
     token = secrets.token_urlsafe(16)
     _sessions[token] = time.monotonic(), ctx
     while len(_sessions) > 80:
         _sessions.popitem(last=False)
-    return dict(token=token, options=ctx["options"], own=own,
+    return dict(token=token, trackable=bool(ctx.get('watch')), changes=market_watch.describe(raw), options=ctx["options"], own=own,
                 base=None if original.get("base_type") or original.get("item_name") else ctx["base"],
                 required=original.get("required_stats", []), rows=compare(raw, rates, ctx, active))
 
@@ -156,5 +159,11 @@ async def refine(request):
     if raw.get("error"):
         return result
     rates = await rates_for(raw.get("league"))
+    if raw.get("url") and raw.get("league"):
+        ctx["watch"] = (dict(spec, league=raw["league"]), raw["url"])
+        result.update(trackable=True, changes=market_watch.describe(raw))
+        from app import craft_cache
+        import asyncio
+        await asyncio.to_thread(craft_cache.remember, spec, raw, rates)
     result["price"] = estimate(raw, rates).get("price")
     return {**result, "rows":compare(raw, rates, ctx, spec)}

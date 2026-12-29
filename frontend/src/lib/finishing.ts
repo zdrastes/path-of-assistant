@@ -1,10 +1,10 @@
 // Screen a local snapshot against a single league's recent samples. No network here.
 export interface FinishItem {
   base:string; mods:string[]; rarity?:string; league?:string; corrupted?:boolean;
-  level?:number; amount:number; currency:string;
+  level?:number; amount:number; currency:string; indexed?:number; first_seen?:number; sockets?:number|null; equipment?:Record<string,number>;
 }
 type Recipe = {base:string; mods:string[]; level:number; rarity:string; units:string[]; target?:string; margin:number};
-type Sample = {base:string; rarity:string; offers:{rolls: Record<string,number>; ex:number}[]};
+type Sample = {base:string; rarity:string; offers:{rolls: Record<string,number>; ex:number; equipment?:Record<string,number>; dps?:number}[]};
 export type Finishing = {recipes:Recipe[]; samples:Sample[]};
 type Option = {recipe?:Recipe; extra?:string; ask?:number};
 const normalized = (s:string) => s.toLowerCase().trim().replace(/\s+/g," ");

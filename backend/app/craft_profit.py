@@ -501,7 +501,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             sale = await market_task
             odds = await asyncio.to_thread(craft_pool, item, parsed, value)
             card = decision_card(sale, odds, [], ru)
-            await enrich(card, sale)
+            await enrich(card, sale, odds)
             note = ("Обереги и флаконы не улучшаются до редких. " if ru else "Charms and flasks cannot become rare. ")
             if space["status"] == "full":
                 note += "Префикс и суффикс уже заняты." if ru else "Both magic slots are occupied."

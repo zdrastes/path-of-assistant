@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { API_BASE, openTradeLink, type PriceDeskData, type MarketOffer } from "@/lib/api";
+import { MarketFollow } from "./MarketFollow";
 import { labels } from "./EquipmentPreview";
 
-type Result = {rows?: MarketOffer[]; total?: number; error?: string; url?: string; retry_after_seconds?: number;
+type Result = {trackable?:boolean;changes?:PriceDeskData["changes"];rows?: MarketOffer[]; total?: number; error?: string; url?: string; retry_after_seconds?: number;
   price?: {median: number; currency: string}};
 const btn = "rounded border border-[#674829] px-2 py-1 text-[#edc580] hover:bg-[#372418] disabled:opacity-50";
 export default function PriceDesk({data,ru,loc}:{data:PriceDeskData;ru:boolean;loc:(s:string)=>string}) {
@@ -58,6 +59,7 @@ export default function PriceDesk({data,ru,loc}:{data:PriceDeskData;ru:boolean;l
       {result?.price && " · "+t("медиана","median")+" "+num(result.price.median)+" "+result.price.currency}
       {result?.total!=null && " · "+result.total}
       {result?.url && <a className="ml-2 underline" target="_blank" rel="noreferrer" href={result.url} onClick={e=>openTradeLink(e,result.url)}>Trade ↗</a>}</div>
+    {(result??data).trackable&&<MarketFollow token={data.token} ru={ru} changes={(result??data).changes}/>}
     {!!rows.length && <>
       <label className="my-1 block"><input type="checkbox" checked={deals} onChange={()=>setDeals(!deals)}/> {t("Кандидаты на перепродажу","Resale candidates")} · {dealsOnly.length}</label>
       {(deals || dealsOnly.length>0) && <div className="mb-2 text-[#d8b990]">

@@ -26,6 +26,8 @@ class Details(BaseModel):
     rarity: Literal["magic", "rare", "unique"]
     corrupted: bool
     mods: list[Text] = Field(max_length=20)
+    level: int | None = Field(default=None, ge=1, le=100)
+    sockets: int | None = Field(default=None, ge=0, le=12)
     stats: dict[Literal["pdps", "edps", "dps", "ar", "ev", "es"],
                 Annotated[float, Field(gt=0, lt=1e9)]]
 
@@ -208,6 +210,9 @@ class MerchantStore:
                     "prices": price_history(prior, row, now),
                     "name": row.name, "base": row.base, "mods": row.details.mods if row.details else [],
                     "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
+                    "level": row.details.level if row.details else None,
+                    "sockets": row.details.sockets if row.details else None,
+                    "equipment": row.details.stats if row.details else {},
                     "changed": bool(previous and (previous.get("changed") or
                                     (previous["amount"], previous["currency"]) != (row.amount, row.currency))),
                     "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}

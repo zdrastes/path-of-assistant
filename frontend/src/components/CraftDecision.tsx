@@ -1,5 +1,6 @@
 "use client";
 
+import RouteTree from "./RouteTree";
 import AbyssPanel from "./AbyssPanel";
 import EquipmentPreview from "./EquipmentPreview";
 import { Trend } from "./Economy";
@@ -66,6 +67,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     : minutes < 60 ? tr(`${minutes} мин`, `${minutes} min`)
     : tr(`${Math.floor(minutes / 60)} ч ${minutes % 60} мин`, `${Math.floor(minutes / 60)}h ${minutes % 60}m`);
   const sim = result.simulator;
+  const treeWins=sim?.tree&&"ev" in sim.tree&&sim.tree.ev>Math.max(0,replace?replace.ev:0,suggested?.ev??0,craft?best.ev??0:0);
   const sample = sim?.example;
   const example = !vendor && !craft && !projected && !replace && !sim?.ranked?.length && (result.preview || (sim && sample && {
     label: sim.goals[sample.goal].label, tier: sim.goals[sample.goal].tier,
@@ -151,8 +153,10 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   ];
 
   return (
-    <div className="space-y-2" ref={panel} data-decision={replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
-      <section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
+    <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
+      {treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
+      {treeWins&&saved&&<p className="text-xs text-amber-200">{tr("Проверьте сохранённые цены перед крафтом","Verify saved prices before crafting")} · {age}</p>}
+      {!treeWins&&<section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
         <div className="p-3" aria-live="polite">
           {saved && <div className="mb-2 border-b border-[#67472c] pb-2 text-[11px] leading-snug text-[#edc580]" data-saved-quotes>
             <p>{tr("Лимит торговли · сохранённые цены", "Trade limit · saved prices")} · {age}</p>
@@ -203,7 +207,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             <div className="mt-2">{target}</div>
           </details>}
         </div>
-      </section>
+      </section>}
       {sim && !!sim.ranked?.length && <section className="space-y-1 text-[11px]">
         <h4 className="px-3 py-1.5 text-[#edc580]">{tr("Маршруты · в среднем за попытку", "Routes · average per attempt")}</h4>
         {sim.ranked.map((row,i) => <details key={row.method} open={i===0 && !!row.outcomes?.length} className="rounded border border-[#57402a] bg-[#140e0b] px-2 py-1.5">
@@ -223,6 +227,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           {!row.outcomes && <p>{sim.goals[row.goal].label}{row.other!=null && " + "+sim.goals[row.other].label} · {num(row.probability*100)}% · ≈ {num(row.price)} ex</p>}
         </details>)}
       </section>}
+      {sim?.tree&&!treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
       {result.abyss && <AbyssPanel key={JSON.stringify(result.abyss.mods)+result.source?.base} data={result.abyss} ru={ru} />}
       {result.equipment && <EquipmentPreview data={result.equipment} ru={ru} craft />}
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}

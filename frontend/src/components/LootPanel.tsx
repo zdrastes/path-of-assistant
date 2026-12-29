@@ -118,12 +118,12 @@ export default function LootPanel({revision}: {revision:number}) {
     return () => ctl.abort();
   }, [revision,version]);
   useEffect(() => {
-    if (!view?.automatic) return;
+    if (!view) return;
     const id = window.setInterval(() => {
       if (!document.hidden) refresh(n => n+1);
     }, 300000);
     return () => window.clearInterval(id);
-  }, [view?.automatic]);
+  }, [view?.league]);
   const rows = mode === "file" ? imported : view?.items;
   const [finishing,setFinishing] = useState<Finishing>();
   const [failedScan,failScan] = useState(false);
@@ -249,7 +249,7 @@ export default function LootPanel({revision}: {revision:number}) {
         <input type="search" value={query} onChange={e=>{search(e.target.value);setPage(1);}} placeholder={t("Предмет, свойство или вкладка","Item, modifier or tab")} className="min-w-0 flex-1 rounded border border-[#553322] bg-[#11090a] p-2"/>
         <label className="flex shrink-0 items-center gap-1"><input type="checkbox" checked={old} onChange={e=>{onlyOld(e.target.checked);setPage(1);}}/> {t("От 24 ч","24h+")}</label>
       </div>
-      <StashPricing key={mode+view.league} items={marketItems} finishing={finishing} league={view.league} ru={ru} version={version}/>
+      <StashPricing live={mode==="live"&&!view.stale&&!view.partial} key={mode+view.league} items={marketItems} finishing={finishing} league={view.league} ru={ru} version={version}/>
       <details className="rounded border border-[#67472c] bg-[#19100b] p-2" open={picks.length>0}>
         <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Возможности заработка","Finishing opportunities")} · {failedScan?"—":finishing?picks.length:"…"}</summary>
         <p className="my-1 text-[11px] text-[#cbb5a1]">{failedScan?t("Архив не прочитан","Archive unavailable"):

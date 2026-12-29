@@ -23,7 +23,7 @@ def archive(db, league, spec, at, rows, rates):
         unit = row.get("currency")
         price = row.get("amount", 0) * (1 if unit == "exalted" else rates.get(unit, 0))
         if base and 0 < price < 1e12:
-            grouped[base].append({k: row.get(k) for k in ("explicit_lines", "rolls", "ranges", "item_level")}
+            grouped[base].append({k: row.get(k) for k in ("explicit_lines", "rolls", "ranges", "item_level", "equipment")}
                                  | {"ex": price})
     for base, offers in grouped.items():
         db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?)",
@@ -137,7 +137,8 @@ def finishing_samples(league, now):
                 for row in json.loads(encoded):
                     rolls = {k: v for k, v in (row.get("rolls") or {}).items() if "#" in k and k != "has # charm slot"}
                     if rolls and len(rolls) == row.get("explicit_lines") and 0 < row.get("ex", 0):
-                        offers.append(dict(rolls=rolls, ex=row["ex"]))
+                        offers.append(dict(rolls=rolls, ex=row["ex"], equipment=row.get("equipment") or {},
+                                           dps=(row.get("rolls") or {}).get("DPS")))
                 if len(offers) >= 3:
                     result.append(dict(base=base, rarity=rarity, offers=offers))
             return result
@@ -213,13 +214,31 @@ def summary(league, receipts, history, rates, costs, days, now=None):
             unknown += 1
         if s.get("elapsed") is not None:
             elapsed.append(s["elapsed"])
+    daily = defaultdict(lambda:dict(income=0., spent=0., sold=0, unknown=0))
+    def day(at):
+        return time.strftime("%d.%m",time.localtime(at))
+    for sale in sales:
+        row = daily[day(sale["sold"])]
+        row["sold"] += 1
+        rate = rates.get(sale["currency"])
+        if rate:
+            row["income"] += sale["amount"]*rate
+        else:
+            row["unknown"] += 1
+    materials = Counter()
     income = sum(categories.values())
     spent = 0
-    for at, base, cost, _ in costs:
+    for at, base, cost, material in costs:
         if since <= at <= now:
+            daily[day(at)]["spent"] += cost
+            materials[material] += cost
             spent += cost
             categories[base] -= cost
+    dates = sorted({at for at, *_ in costs if since<=at<=now} | {s["sold"] for s in sales}, reverse=True)
+    daily_rows = [dict(date=d, **daily[d]) for d in dict.fromkeys(map(day,dates))]
     return dict(league=league, days=days, count=len(sales), totals=totals, unknown=unknown,
+                daily=daily_rows, materials=materials.most_common(10),
+                median=statistics.median(elapsed) if elapsed else None, within_day=sum(t<=DAY for t in elapsed),
                 income=income, spent=spent, net=income-spent, timed=len(elapsed),
                 average=statistics.mean(elapsed) if elapsed else None, top=categories.most_common(6),
                 accuracy=accuracy(history, league, since, rates, sales))

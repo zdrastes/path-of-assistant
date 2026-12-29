@@ -366,6 +366,8 @@ def finish(sim, card, item, sale, quotes, odds=None):
         card["focus"] = dict(error=data.get("error"), count=len(data.get("observations") or []))
     best = None
     batches = live_samples(item, sale, rates)
+    from app import route_tree
+    sim["tree"] = route_tree.plan(sim, item, odds, batches, rates, base)
     ranked = {r["method"]: r for r in market_routes(sim, item, odds, batches, rates, base)}
     standard_prices = {}
     top = next(iter(card.get("routes", [])), {})
@@ -445,7 +447,8 @@ def advice(card, sale, value):
     tier = tiers[choice]
     card["demand"] = tier["chance"]
     sim = card.get("simulator") or {}
-    if card["action"] == "craft" or sim.get("opportunity") or sim.get("preferred"):
+    if ((sim.get("tree") or {}).get("ev", 0) > 0 or card["action"] == "craft"
+            or sim.get("opportunity") or sim.get("preferred")):
         return
     if sale.get("decision") == "list" and choice == "quick" and card.get("price"):
         price = sale["market"]["plans"]["quick"]

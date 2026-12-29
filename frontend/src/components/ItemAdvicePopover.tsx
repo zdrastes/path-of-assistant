@@ -1,5 +1,6 @@
 "use client";
 
+import BudgetSearch from "./BudgetSearch";
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2, MessageSquare, Minus, Sparkles, X } from "lucide-react";
 import { GuideSlot, ItemUpgrade, MobalyticsItem, findItemUpgrade, openTradeLink } from "@/lib/api";
@@ -264,6 +265,7 @@ export default function ItemAdvicePopover(props: ItemAdvicePopoverProps) {
         </button>
       </div>
 
+      {calculated && !inactiveSet && sessionId && <BudgetSearch key={sessionId+item.slot} session={sessionId} slot={item.slot}/>}
       {asked && (
         <>
           {error ? (

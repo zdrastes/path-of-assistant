@@ -293,6 +293,9 @@ export interface PricedCraft {
 }
 
 export interface CraftSimulation {
+  pool?: {p:number;s:number;rarity:string;tiers:Record<number,[string,string,number]>; groups:[string,string,number][];costs:Record<string,number>};
+  tree?: {reason:string}|{base:number;cost:number;ev:number;revenue:number;coverage:number;estimated:boolean;
+    steps:{unit:string;cost:number;goal:number;chance:number;ask?:number;peers:number;alternatives:number}[]};
   window?: {low: number; high: number; estimated: boolean};
   brain_checked?: number;
   example?: { goal: number; method: number; probability: number | null };
@@ -834,7 +837,9 @@ export interface MarketOffer {
   base?: string; amount: number; currency: string; listed?: number; ex?: number;
   values: Record<string,number>; reference?: number; peers?: number;
 }
+export interface WatchDelta {added:number;gone:number;changed:number;cheaper:number;seconds:number;sampled:boolean}
 export interface PriceDeskData {
+  trackable?:boolean; changes?:WatchDelta;
   token: string; base?: string; required: string[]; own: Record<string,number>; rows: MarketOffer[];
   options: {key?: string; value?: number; line?: string; active: boolean}[];
 }

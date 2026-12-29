@@ -4,7 +4,11 @@ import { useState, useEffect } from "react";
 import { API_BASE, type MarketTrend, type OverlayComparisonResult } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
+import {MarketFollow,type Job} from "./MarketFollow";
+
 interface Summary {
+  daily:{date:string;income:number;spent:number;sold:number;unknown:number}[];
+  materials:[string,number][];median:number|null;within_day:number;watches:Job[];
   league: string; count: number; totals: Record<string, number>; unknown: number;
   income: number; spent: number; net: number; timed: number; average: number | null;
   top: [string, number][]; synced?: number; partial: boolean;
@@ -76,6 +80,10 @@ export function Economy() {
   const [data, setData] = useState<Summary>();
   const [error,setError] = useState(false);
   const [revision,refresh] = useState(0);
+  useEffect(()=>{
+    const timer=window.setInterval(()=>{if(!document.hidden)refresh(n=>n+1);},300000);
+    return ()=>window.clearInterval(timer);
+  },[]);
   useEffect(() => {
     const ctl = new AbortController();
     setData(undefined);
@@ -108,6 +116,25 @@ export function Economy() {
         {(data.partial || data.unknown > 0 || !data.synced) && <p className="text-amber-300">{t("Данные неполные. Без курса","Partial data. Unpriced sales")} · {data.unknown}</p>}
       </div>
       <div className={box}>
+        <h4 className="font-semibold text-[#edc580]">{t("Динамика объявлений","Listing changes")}</h4>
+        {!data.watches?.length&&<p>{t("Откройте Alt+E → Поиск и аналоги → Следить за спросом.","Open Alt+E → Search and peers → Track demand.")}</p>}
+        {data.watches?.map(job=><MarketFollow key={job.token} job={job} token={job.token} ru={ru} changes={job.changes}/>)}
+      </div>
+      <div className={box}>
+        <h4 className="font-semibold text-[#edc580]">{t("По дням · ex","Daily · ex")}</h4>
+        <div className="grid grid-cols-5 gap-1 text-[11px] tabular-nums">
+          {(ru?["Дата","Сделки","Доход","Затраты","Итог"]:["Date","Sales","Income","Costs","Net"]).map(h=><span key={h} className="text-[#c7a781]">{h}</span>)}
+          {data.daily?.map(r=><div key={r.date} className="contents"><span>{r.date}</span><span>{r.sold}</span>
+            <span>{fmt(r.income)}{r.unknown?"*":""}</span><span>{fmt(r.spent)}</span>
+            <b className={r.income>=r.spent?"text-emerald-300":"text-rose-300"}>{fmt(r.income-r.spent)}</b></div>)}
+        </div>
+        {!!data.unknown&&<p>{t("* Часть продаж без курса","* Some sales lack rates")}</p>}
+        {!!data.materials?.length&&<details><summary className="cursor-pointer text-[#edc580]">{t("Расходы на крафт","Craft costs")}</summary>
+          {data.materials.map(([m,v])=><p key={m}>{m} · {fmt(v)} ex</p>)}</details>}
+      </div>
+      <div className={box}>
+        <p>{t("Продано за 24 часа","Sold within 24h")} · {data.timed?data.within_day+"/"+data.timed:"—"} · {t("Без срока","Unknown time")} {data.count-data.timed}</p>
+        <p>{t("Медиана","Median")} · {data.median==null?"—":fmt(data.median/3600)+t(" ч"," h")}</p>
         <p>{t("Среднее время продажи","Mean time to sale")} · {data.average == null ? "—" : fmt(Math.round(data.average/36)/100) + t(" ч"," h")} ({data.timed})</p>
         <h4 className="font-semibold text-[#edc580]">{t("Итог по базам","Net by base")}</h4>
         {data.top.map(([name,v]) => <p key={name} className="flex justify-between gap-2"><span>{name}</span><span className="font-mono">{fmt(v)} ex</span></p>)}

@@ -46,6 +46,7 @@ def listings(data, now):
             continue
         profile = o.get("profile") or {}
         result.append(dict(name=o.get("name") or profile.get("unique") or "",
+                           level=o.get("level"), sockets=o.get("sockets"), equipment=o.get("equipment") or {},
                            marketBase=market_text(o.get("base") or ""),
                            marketMods=[market_text(s, True) for s in o.get("mods") or []],
                            base=o.get("base") or profile.get("base") or "", mods=o.get("mods") or [],
