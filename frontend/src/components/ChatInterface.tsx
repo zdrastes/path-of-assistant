@@ -1,6 +1,7 @@
 "use client";
 
-import { Wallet } from "lucide-react";
+import { Wallet, Boxes } from "lucide-react";
+import LootPanel from "./LootPanel";
 import { Economy, SyncStamp } from "./Economy";
 
 import {
@@ -145,7 +146,7 @@ function isBuildSource(text: string): boolean {
   );
 }
 
-type WorkspaceTab = "equipment" | "skills" | "tree" | "history" | "craft" | "economy";
+type WorkspaceTab = "equipment" | "skills" | "tree" | "history" | "craft" | "economy" | "loot";
 
 const EMPTY_MEMORY: CharacterMemory = {
   class_name: "",
@@ -1353,6 +1354,7 @@ export default function ChatInterface() {
         ["history", History, t("sale.workspace_history")],
         ["craft", Hammer, t("craft.tab")],
         ["economy", Wallet, lang === "ru" ? "Экономика" : "Economy"],
+        ["loot", Boxes, lang === "ru" ? "Сундук" : "Stash"],
       ] as const).map(([id, Icon, label]) => (
         <button key={id} type="button"
           onClick={() => { setWorkspaceTab(id); setBuildStageOpen(true); }}
@@ -1872,7 +1874,7 @@ export default function ChatInterface() {
               isChatBelow ? "[--tree-height:max(340px,calc(100cqh-112px))] [container-type:size]" : ""
             }`}
           >
-            {workspaceTab === "economy" ? <Economy /> : workspaceTab === "history" ? (
+            {workspaceTab === "loot" ? <LootPanel revision={historyRevision} /> : workspaceTab === "economy" ? <Economy /> : workspaceTab === "history" ? (
               <SaleHistory revision={historyRevision} workspace />
             ) : workspaceTab === "craft" ? (
               <CraftPanel plan={craftPlan} session={activeSessionId} items={activeVariant?.items}

@@ -58,7 +58,21 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
         const {index, ...sale} = row;
         return {...sale,id,visible:true};
       }));
-      reply(sales.length ? {sales,account,league} : {error:"receipts"});
+      if (!sales.length) return reply({error:"receipts"});
+      const result = {sales,account,league};
+      if (msg.includeListings && typeof readListings === "function") {
+        try {
+          const {batch,wait} = await readListings(location.origin, encodeURIComponent(league), seller,
+            {league, history:true, partial:false, listings:[]});
+          result.wait = wait;
+          if (batch.listings_checked || batch.listings.length) {
+            result.listings = batch.listings;
+            result.listings_checked = !!batch.listings_checked;
+          }
+        } catch { /* A missing listing snapshot must not discard the receipts. */ }
+        if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account"});
+      }
+      reply(result);
     });
   } else return;
   return true;

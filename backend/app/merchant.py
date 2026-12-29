@@ -66,6 +66,7 @@ class Batch(BaseModel):
     account: str = Field(pattern="^[a-f0-9]{64}$")
     league: Text = Field(min_length=1)
     listings: list[Listing] = Field(max_length=20)
+    listings_checked: bool = False
     sales: list[Sale] = Field(max_length=250)
     partial: bool = False
     history: bool = True
@@ -154,10 +155,16 @@ class MerchantStore:
                 period = ref + ":" + str(row.indexed)
                 previous = offers.get(period)
                 offers[period] = {
+                    "name": row.name, "base": row.base, "mods": row.details.mods if row.details else [],
                     "league": batch.league, "profile": item_profile(row, (previous or {}).get("profile")),
                     "changed": bool(previous and (previous.get("changed") or
                                     (previous["amount"], previous["currency"]) != (row.amount, row.currency))),
                     "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}
+            if batch.listings or batch.listings_checked or not batch.partial:
+                # Only this batch was seen. Older offers may have expired or been removed.
+                data["stash"] = {"league": batch.league, "at": now, "partial": batch.partial,
+                                 "periods": [digest(batch.league + "\n" + r.id) + ":" + str(r.indexed)
+                                             for r in batch.listings]}
             if batch.history:
                 data.update(synced=now, league=batch.league, history_partial=batch.partial)
             data["paired"] = True

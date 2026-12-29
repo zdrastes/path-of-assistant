@@ -20,6 +20,23 @@ def pair(tmp_path, monkeypatch):
     return client, {"Origin": merchant.ORIGIN, "X-Poa-Link": key}
 
 
+def test_stash_snapshot_replaces_only_after_listing_check(pair, monkeypatch):
+    from app import main
+    c, h = pair
+    monkeypatch.setattr(main, "_resolve_active_overlay_session", lambda: None)
+    monkeypatch.setattr(main.overlay_hub.sale_history, "read", lambda: [])
+    assert c.get("/api/loot", headers=h).status_code == 403
+    assert c.post("/api/loot/filter", headers=h).status_code == 403
+    assert c.post(BASE+"/sync",headers=h,json=dict(BATCH,listings=[dict(ITEM,indexed=NOW)])).is_success
+    view = c.get("/api/loot").json()
+    assert view["items"][0]["name"] == ITEM["name"] and ITEM["id"] not in str(view)
+    assert c.post(BASE+"/sync",headers=h,json=dict(BATCH,history=True,partial=True)).is_success
+    assert c.get("/api/loot").json()["items"]
+    assert c.post(BASE+"/sync",headers=h,json=dict(BATCH,partial=True,listings_checked=True)).is_success
+    assert not c.get("/api/loot").json()["items"]
+    assert not c.get(BASE).json()["sales"]
+
+
 def test_link_access_and_revoke(pair):
     c, h = pair
     assert c.post(BASE + "/connect", headers={"Origin": "https://example.com"}).status_code == 403

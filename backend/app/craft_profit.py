@@ -1,5 +1,6 @@
 """Read-only, single-roll resale comparison. Asking prices never imply drop or sale odds."""
 import asyncio
+import sqlite3
 import math
 import re
 import statistics
@@ -442,6 +443,12 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                     card["special"] = await asyncio.to_thread(craft_special.compare, item, parsed, sale, quotes, ru)
                 if not replace:
                     craft_simulator.advice(card, sale, value)
+                if card.get("action") == "craft":
+                    from app.market_journal import remember_margin
+                    try:
+                        await asyncio.to_thread(remember_margin, card)
+                    except (OSError, sqlite3.Error):
+                        pass
             except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
                 pass  # The initial price and single-orb result remain usable.
             return quotes

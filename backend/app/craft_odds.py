@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from app import poe2brain
 from app.item_ratings import RANGE, match_mods
 from app.tools.trade_price import _rolls
 
@@ -89,6 +90,7 @@ class Pool:
     suffixes: int
     supplemental: bool = False
     estimates: int = 0
+    brain_used: int = 0
 
     @property
     def complete(self):
@@ -112,7 +114,7 @@ class Pool:
     def note(self, ru):
         if self.supplemental:
             n = len(self.rolls)
-            note = f"PoE2DB + Craft of Exile · {n}/{n+self.missing}"
+            note = f"PoE2DB + Craft of Exile · {n}/{n+self.missing}" if not self.brain_used else f"poe2brain + PoB2 · {n}/{n+self.missing}"
             if self.estimates:
                 note += f" · {self.estimates} " + ("оценочных" if ru else "estimated")
             return note
@@ -130,16 +132,38 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
     base = item.get("base_name") or (item.get("name") if item.get("rarity") == "MAGIC" else parsed.get("base_type"))
     bases, classes = _supplement()
     extra = classes.get(bases.get(base)) if isinstance(bases.get(base), str) else None
+    brain, _ = poe2brain.catalogue(base)
+    if not extra and brain:
+        # On fresh installs without local supplements, keep one family namespace.
+        # Remap the original PoE-Craft groups only when the name/level match is unique.
+        candidates = _tables()[0].get(base, [])
+        legacy = _index(*candidates[0]) if len(candidates) == 1 else {}
+        extra = defaultdict(list)
+        for m in item["mods"]:
+            if not m.get("type") or not m.get("group") or not m.get("affix"):
+                continue
+            k = (m["type"][0].lower(), m["affix"], m.get("level"))
+            if k in legacy:
+                extra[k].append((m["group"], legacy[k][1], False, []))
+        if not extra:
+            extra = None
     try:
         if extra:
             index = {k: v[0][:2] for k, v in extra.items() if len(v) == 1}
         else:
             candidates = _tables()[0].get(base, [])
-            if len(candidates) != 1:
+            if len(candidates) != 1 and not brain:
                 return None
-            index = _index(*candidates[0])
+            index = _index(*candidates[0]) if len(candidates) == 1 else {}
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    if brain:
+        index = dict(index)
+        for mod in item["mods"]:
+            cross = poe2brain.match(mod, brain)
+            if cross:
+                key = (mod["type"][0].lower(), mod["affix"], mod["level"])
+                index.setdefault(key, (mod["group"], cross[0]))
     active = (value or {}).get("mods") or []
     if item.get("explicits") and (not active or any("affix" not in m for m in active)):
         # The compact appraisal payload intentionally omits affix names.
@@ -157,7 +181,7 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
         taken.update(groups)
         prefixes += int(side == "p")
 
-    rolls, blocked, missing, estimates = [], set(), 0, 0
+    rolls, blocked, missing, estimates, brain_used = [], set(), 0, 0, 0
     for mod in item["mods"]:
         if mod.get("genesis_only"):
             continue
@@ -167,7 +191,15 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
         side = mod["type"][0].lower()
         lookup = (side, mod.get("affix"), level)
         row = _matching(extra.get(lookup, []), mod) if extra else None
-        entry = row[:2] if row else index.get(lookup)
+        entry = row[:2] if row else (None if brain else index.get(lookup))
+        estimate = bool(row and row[2])
+        cross = poe2brain.match(mod, brain)
+        # A foreign family id would silently unblock an existing affix. Never mix them.
+        used = bool(cross and (not entry or
+                    (entry and entry[0] == mod["group"] and estimate and cross[1] == "measured")))
+        if used:
+            entry = (mod["group"], cross[0])
+            estimate = cross[1] != "measured"
         key, low, high = _numeric(mod["lines"])
         if not entry:
             missing += 1
@@ -177,11 +209,12 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
         if group not in taken:
             if catalogue is not None:
                 catalogue.append((mod, group, weight))
-            estimates += int(bool(row and row[2]))
+            estimates += int(estimate)
+            brain_used += int(used)
             rolls.append((side, group, weight, key, low, high))
     if rolls:
         return Pool(tuple(sorted(rolls)), missing, frozenset(blocked), prefixes, len(active) - prefixes,
-                    bool(extra), estimates)
+                    bool(extra or brain_used), estimates, brain_used)
     return None
 
 

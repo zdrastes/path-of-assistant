@@ -1,6 +1,7 @@
 "use client";
 
-import { Wallet } from "lucide-react";
+import { Wallet, Boxes } from "lucide-react";
+import LootPanel from "./LootPanel";
 import { Economy, SyncStamp } from "./Economy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -61,7 +62,7 @@ import MarkdownRenderer from "./MarkdownRenderer";
 import CraftPanel, { useCraftPlan } from "./CraftPanel";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "history" | "chat" | "build" | "craft" | "economy";
+type DrawerTab = "compare" | "history" | "chat" | "build" | "craft" | "economy" | "loot";
 
 interface OverlayChatMsg {
   id: string;
@@ -1270,12 +1271,13 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-3 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
+      <div className="grid grid-cols-4 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium">
         {(
           [
             { id: "compare", label: t("overlay.tab_compare"), icon: Swords },
             { id: "history", label: t("sale.history_tab"), icon: History },
             { id: "craft", label: t("craft.tab"), icon: Hammer },
+            { id: "loot", label: lang === "ru" ? "Сундук" : "Stash", icon: Boxes },
             { id: "economy", label: lang === "ru" ? "Экономика" : "Economy", icon: Wallet },
             { id: "chat", label: t("overlay.tab_ai"), icon: MessageSquare },
             { id: "build", label: t("overlay.tab_build"), icon: Shield },
@@ -1309,6 +1311,7 @@ export default function OverlayHUD() {
         </div>
       )}
 
+      {drawerTab === "loot" && <LootPanel revision={historyRevision} />}
       {drawerTab === "economy" && <Economy />}
       {drawerTab === "history" && <SaleHistory revision={historyRevision} />}
       {drawerTab === "craft" && (

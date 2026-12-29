@@ -70,11 +70,14 @@ async function visibleHistory(link, signal, temporary = null) {
   for (const tab of tabs) {
     if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
     const {account,league} = link;
-    const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league}).catch(() => null);
+    const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
+      includeListings: !!temporary}).catch(() => null);
     if (info?.error) { error = info.error; continue; }
     if (!info?.sales?.length || info.account !== account || info.league !== league) continue;
     if ((await storage.get("link")).link?.key !== link.key) return;
-    const result = await send(link,signal,{account,league,history:true,partial:true,listings:[],sales:info.sales});
+    if (temporary && info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
+    const result = await send(link,signal,{account,league,history:true,partial:true,
+      listings:temporary ? info.listings || [] : [], listings_checked:!!(temporary && info.listings_checked), sales:info.sales});
     signal.throwIfAborted();
     await storage.set({status:"page",lastHistory:Date.now(),added:result.added,
       ...(temporary ? {lastTab:Date.now()} : {})});

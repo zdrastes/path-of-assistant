@@ -4,6 +4,7 @@ from functools import lru_cache
 import math
 import statistics
 
+from app import poe2brain
 from app.craft_base import _PRIORITY
 from app.craft_odds import craft_pool, expected_return
 from app.item_ratings import RANGE, _family, match_mods
@@ -122,6 +123,7 @@ def simulate(item, parsed, value, ru):
             add([slug], _graded(entries, p, s, step, floor), floor=floor)
 
     rarity = item["rarity"]
+    brain, forced = poe2brain.catalogue(item.get("base_name"))
     if rarity == "NORMAL":
         graded("transmute", magic)
         route(["transmute", "aug"], magic, magic)
@@ -136,7 +138,11 @@ def simulate(item, parsed, value, ru):
                 route(["aug", "regal"], magic, ordinary)
         if not limited:
             for mod, _, _ in entries:
-                for name in mod.get("essences") or []:
+                # PoB2 restricts legal targets. Only add an external source for an exact match.
+                known = list(mod.get("essences") or [])
+                if poe2brain.match(mod, brain):
+                    known.extend(forced.get(mod["id"], ()))
+                for name in dict.fromkeys(known):
                     if name.startswith(("Lesser Essence of ", "Essence of ", "Greater Essence of ")):
                         add([name.lower().replace(" ", "-")], {mod["id"]: 1.0}, reliable=True, missing=False)
             route(["regal", "exalted"], ordinary, ordinary)
@@ -195,6 +201,15 @@ def simulate(item, parsed, value, ru):
         return None
     goals.sort(key=lambda g: (g["side"], g["tier"], g["label"]))
     result = dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"])
+    if brain:
+        checked = 0
+        for goal in goals:
+            cross = poe2brain.match(goal["mod"], brain)
+            if cross:
+                checked += 1
+                goal["brain"] = dict(weight=cross[0], confidence=cross[1])
+        if checked:
+            result["brain_checked"] = checked
     example = _example(goals, methods)
     if example:
         result["example"] = example

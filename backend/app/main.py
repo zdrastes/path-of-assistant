@@ -67,7 +67,7 @@ from app.item_upgrades import find_upgrades
 from app.item_value import assess_item, price_spec
 from app.passive_respec import MAX_POINTS, passive_respec, remember_for_chat
 from app.mobalytics_parser import MobalyticsBlockedError, fetch_and_parse_mobalytics_build
-from app import merchant
+from app import merchant, loot, poe2brain
 from app.merchant import merchant_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
@@ -2486,6 +2486,43 @@ def _same_site_request(request: Request) -> None:
 
 
 app.include_router(merchant_router(_same_site_request))
+
+
+def _loot_dashboard():
+    with merchant.store.lock:
+        data = merchant.store.load()
+    session = _resolve_active_overlay_session()
+    build = (session or {}).get("loaded_build") or {}
+    guide = session_store.get_guide(session) if session else None
+    now = time.time()
+    view = loot.listings(data, now)
+    league = view.get("league") or cached_league()
+    view.update(league=league, hero=build.get("title"), brain=len(poe2brain.bases()),
+                filter_name=loot.FILTER_NAME, ready=poe2brain.FILTER.is_file() and bool(poe2brain.bases()),
+                installed=(loot.game_folder()/loot.FILTER_NAME).is_file(),
+                groups=loot.highlights(build, guide, data, overlay_hub.sale_history.read(), league, now))
+    return view
+
+
+@app.get("/api/loot", dependencies=[Depends(_same_site_request)])
+async def loot_dashboard(request: Request):
+    merchant.guard_local(request)
+    return await asyncio.to_thread(_loot_dashboard)
+
+
+@app.post("/api/loot/filter", dependencies=[Depends(_same_site_request)])
+async def install_loot_filter(request: Request):
+    merchant.guard_local(request)
+    view = await asyncio.to_thread(_loot_dashboard)
+    if not view["ready"]:
+        raise HTTPException(409, "assets")
+    try:
+        await asyncio.to_thread(loot.save_filter, view["groups"])
+    except FileExistsError:
+        raise HTTPException(409, "edited")
+    except (OSError, ValueError):
+        raise HTTPException(400, "folder")
+    return {**view, "installed": True}
 
 
 class CraftExpense(BaseModel):

@@ -291,11 +291,13 @@ export interface PricedCraft {
 }
 
 export interface CraftSimulation {
+  brain_checked?: number;
   example?: { goal: number; method: number; probability: number | null };
   item_level: number;
   limited: boolean;
   base?: number | null;
-  goals: { side: "Prefix" | "Suffix"; label: string; tier: number; level: number; paths: [number, number | null][] }[];
+  goals: { side: "Prefix" | "Suffix"; label: string; tier: number; level: number; paths: [number, number | null][];
+    brain?: { weight: number; confidence: string } }[];
   methods: { units: string[]; cost?: number; complete: boolean; destructive: boolean; floor?: number }[];
   opportunity?: { goal: number; method: number; probability: number; price: number; miss: number; wins: number; misses: number; ev: number };
   preferred?: PricedCraft;

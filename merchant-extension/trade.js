@@ -1,4 +1,4 @@
-// Runs only in the extension's temporary offscreen document. No site tab or page scripts.
+// Shared by the offscreen document and the isolated script on the user's own history tab.
 let cooldown = 0;
 async function request(origin, path, body) {
   if (cooldown > Date.now()) throw Object.assign(new Error("limit"), {wait: Math.ceil((cooldown-Date.now())/1000)});
@@ -63,6 +63,11 @@ async function sync({ origin, league, account, history }) {
     batch.sales = result.rows.slice(0, 250);
     batch.partial = result.skipped > 0 || result.rows.length > 250;
   }
+  return readListings(origin, encoded, seller, batch);
+}
+
+async function readListings(origin, encoded, seller, batch) {
+  const {league, history} = batch;
   try {
     const query = { query: { status: {option: "securable"},
       filters: {trade_filters: {filters: {account: {input: seller}}}} }, sort: {indexed:"desc"} };
@@ -74,6 +79,7 @@ async function sync({ origin, league, account, history }) {
       if (!ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) throw new Error("format");
       const data = await (await request(origin, "/api/trade2/fetch/" + ids.join(",") +
         "?query=" + encodeURIComponent(search.id))).json();
+      if (!Array.isArray(data.result) || data.result.length > ids.length) throw new Error("format");
       const result = readRows(data.result, league, seller);
       batch.listings.push(...result.rows);
       batch.partial ||= result.rows.length !== ids.length;
@@ -83,6 +89,7 @@ async function sync({ origin, league, account, history }) {
     batch.partial = true;
     return {batch, wait: remaining(e)};
   }
+  batch.listings_checked = true;
   return {batch, wait: remaining()};
 }
 

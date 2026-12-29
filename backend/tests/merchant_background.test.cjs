@@ -132,6 +132,20 @@ test("Temporary history is opt-in, throttled and closes only its own untouched t
   }
 });
 
+test("A temporary tab can send the seller's latest listings with receipts", async()=>{
+  const {ctx,data,chrome,calls}=worker();
+  const link=data.link;
+  const tab={id:1,url:"https://pathofexile2.com/trade/history"};
+  chrome.tabs={sendMessage:async(id,msg)=>{
+    assert.equal(msg.includeListings,true);
+    assert(!JSON.stringify(msg).includes(link.key));
+    return {account:link.account,league:link.league,sales:[{visible:true}],listings:[{name:"A"}],listings_checked:true,wait:60};
+  }};
+  await ctx.visibleHistory(link,new AbortController().signal,tab);
+  assert.equal(calls[0].listings[0].name,"A");
+  assert(calls[0].listings_checked && data.blocked>Date.now());
+});
+
 test("Page parser only accepts explicit times and known currencies",()=>{
   const ctx=vm.createContext({location:{origin:"chrome-extension://test",protocol:"chrome-extension:"}});
   vm.runInContext(source("identify.js"),ctx);

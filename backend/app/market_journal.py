@@ -63,6 +63,33 @@ def trend(samples, spec, now=None):
     return dict(at=latest, median=price, changes=changes, samples=len(prices))
 
 
+def remember_margin(card):
+    source = card.get("source") or {}
+    base, league = source.get("base"), card.get("league")
+    if not base or not league or not card.get("price") or card.get("saved_age") is not None:
+        return
+    preferred = (card.get("simulator") or {}).get("preferred") or {}
+    margin = max([preferred.get("ev") or 0, 0] + [r.get("ev") or 0 for r in card.get("routes", [])])
+    if card.get("action") != "craft" or card.get("archive_age") or not margin:
+        return
+    with closing(sqlite3.connect(craft_cache._path(), timeout=.05)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS profitable(league TEXT, base TEXT, at REAL, PRIMARY KEY(league,base))")
+        db.execute("DELETE FROM profitable WHERE at<?", (time.time()-21600,))
+        db.execute("INSERT OR REPLACE INTO profitable VALUES(?,?,?)", (league, base, time.time()))
+
+
+def profitable_bases(league, now):
+    path = craft_cache._path()
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path, timeout=.05)) as db:
+            return [r[0] for r in db.execute("SELECT base FROM profitable WHERE league=? AND at BETWEEN ? AND ?",
+                                            (league, now-21600, now))]
+    except sqlite3.Error:
+        return []
+
+
 def expenses(league, entry=None):
     path = craft_cache._path()
     path.parent.mkdir(parents=True, exist_ok=True)

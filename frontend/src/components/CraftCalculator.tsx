@@ -62,6 +62,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
       <p>{tr("Продажи за 24 ч", "24h sales")} · {special.wins} × ≈ {num(special.price)} ex{special.misses > 0 && (" · " + tr("другие исходы", "other outcomes") + " " + special.misses + " × ≈ " + num(special.miss) + " ex")}</p>
       <p>{tr("Рискованный сценарий. Если промах не купят, выручка будет ниже.", "Risk scenario. Unsold misses reduce this return.")}</p>
     </div>}
+    {sim.brain_checked && <p className="px-3 pt-2 text-[#c8af97]">poe2brain · {tr("сверено тиров", "tiers matched")} {sim.brain_checked}/{sim.goals.length}</p>}
     <details className="group" open={sim.limited || undefined}>
       <summary className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-[#ffda98]">
         <span className="flex items-center gap-2 text-xs font-semibold"><Calculator size={15}/>{tr("Калькулятор свойств", "Modifier calculator")}</span>
@@ -75,6 +76,7 @@ export default function CraftCalculator({ simulation: sim, ru }: { simulation: C
             {choices.map(({ goal, id }) => <option key={id} value={id}>{label(goal)}</option>)}
           </select>
           <p className="break-words text-[#ffe3b4]">{label(selected.goal)} · ilvl ≥ {selected.goal.level}</p>
+          {selected.goal.brain && <p className="text-[#c8af97]">poe2brain · {tr("вес", "weight")} {selected.goal.brain.weight} · {selected.goal.brain.confidence === "measured" ? tr("измеренный", "measured") : selected.goal.brain.confidence === "dat_direct" ? tr("из данных игры", "game data") : tr("оценочный", "estimated")}</p>}
           <div className="grid grid-cols-2 gap-2">
             <label>{tr("База, ex", "Base, ex")}<input className={field} inputMode="decimal" value={base} placeholder={sim.base ? num(sim.base) : "—"} onChange={e => setBase(e.target.value)} /></label>
             <label>{tr("При успехе, ex", "Hit price, ex")}<input className={field} inputMode="decimal" value={ask} placeholder={tr("Ваша оценка", "Your estimate")} onChange={e => setAsk(e.target.value)} /></label>
