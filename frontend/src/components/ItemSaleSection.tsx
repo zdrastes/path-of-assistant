@@ -46,6 +46,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
   const focus = outlook?.pick ?? "market";
   const target = plans?.[focus];
   const info = outlook?.tiers[focus];
+  const personal = outlook?.personal;
   const fallback = outlook?.after && plans?.[outlook.after];
   const unpricedList = sale.decision === "list" && !target;
   const decision = unpricedList ? "check" : sale.decision;
@@ -187,9 +188,18 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               <div>{t("sale.cheaper", { n: info.cheaper, total: outlook.sample })}
                 {outlook.compared > 0 && ` · ${t("sale.stronger", { n: info.stronger, total: outlook.compared })}`}</div>
               {outlook.dated > 0 && <div>{t("sale.older", { n: outlook.old, total: outlook.dated })}</div>}
+              {personal && <div className="rounded border border-[#584128] bg-black/20 px-2 py-1 text-[#eaca91]">
+                <div>{ru ? "Мои продажи в расчёте цены" : "My sales used for pricing"} · {personal.sales}
+                  {personal.other_bases>0 && (ru ? " · другие базы " : " · other bases ") + personal.other_bases}</div>
+                {personal.converted>0 && <div>{ru?"По историческому курсу":"Historical FX"} · {personal.converted}</div>}
+                {personal.missed>0 && <div>{ru?"Не продано за сутки при близкой цене":"Missed 24h at similar prices"} · {personal.missed}</div>}
+                <div>{personal.changed ? (ru?"Цена скорректирована":"Price adjusted") : (ru?"Цена без изменений":"Price unchanged")}
+                  {personal.price_model && " · CatBoost"}
+                  {info.model && (ru?" · модель спроса 24 ч":" · 24h demand model")}</div>
+              </div>}
               {!info.trials && <div>{lang==="ru"?"Спрос рассчитан по объявлениям. Сроков похожих продаж пока нет.":"Listing-based demand. No matching sale times yet."}</div>}
               {info.trials > 0 && <div>{outlook.imported ? (ru ? "С учётом импорта" : "Includes imports") + " · " + info.wins + "/" + info.trials : t("sale.personal", { n: info.wins, total: info.trials })}</div>}
-              {outlook.horizons?.[focus] && <p>{Object.entries(outlook.horizons[focus]!).map(([h,v]) =>
+              {outlook.horizons?.[focus] && <p>{Object.entries(outlook.horizons[focus]!).filter(([h])=>h!=="24" || !info.model).map(([h,v]) =>
                 h + (ru ? " ч " : "h ") + (v.probability == null ? v.wins + "/" + v.n : "≈ " + v.probability + "%")
               ).join(" · ")}</p>}
               {fallback && <div className="text-[#f4d18a]">{t("sale.after24", { price: amount(fallback.amount, fallback.currency) })}</div>}

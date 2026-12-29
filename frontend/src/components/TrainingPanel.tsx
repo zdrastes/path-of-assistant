@@ -5,7 +5,9 @@ import {BrainCircuit, Upload} from "lucide-react";
 import {API_BASE} from "@/lib/api";
 import {useI18n} from "@/lib/i18n";
 
+type PrivateFit = {count:number; tested:number; trained?:boolean; active:boolean; error?:number; baseline?:number};
 interface Report {
+  personal?:{at:number; converted:number; price:PrivateFit; demand:PrivateFit};
   league:string; enabled:boolean; running:boolean; error?:string;
   sales:number; profiles:number; timed:number;
   horizons:Record<string,{wins:number;missed:number}>;
@@ -75,6 +77,26 @@ export default function TrainingPanel(){
       </div>)}
       <p>{t("Учитываются вещи с подтверждённым временем и неизменной ценой. Пропажа из списка не доказывает продажу.","Only timed items with an unchanged price qualify. Disappearance is inconclusive.")}</p>
       <p>{t("Ошибка цены по сделкам в ex","Error vs ex sales")} · {data.accuracy.price_n?data.accuracy.error?.toFixed(1)+"% ("+data.accuracy.price_n+")":t("мало данных","insufficient data")}</p>
+    </div>
+    <div className={box}>
+      <strong className="text-[#ffdb88]">{t("CatBoost по моей истории","CatBoost on my history")}</strong>
+      {!data.personal ? <p>{t("Ожидание обучения на этом компьютере","Waiting for local training")}</p> : <>
+        <p>{stamp(data.personal.at)} · {t("Пересчитано по курсу на дату продажи","Converted at historical rates")} · {data.personal.converted}</p>
+        {(["price","demand"] as const).map(key=>{
+          const fit=data.personal![key];
+          const price=key==="price";
+          const metric=(v:number)=>price?(v*100).toFixed(1)+"%":v.toFixed(3);
+          return <div key={key} className="border-t border-[#412f21] pt-1">
+            <div className="flex flex-wrap justify-between gap-1">
+              <b>{price?t("Цена продажи","Sale price"):t("Продажа за 24 часа","Sale within 24h")}</b>
+              <span className={fit.active?"text-emerald-300":"text-amber-300"}>{fit.active?t("Влияет на оценку","Active"):fit.trained?t("Только проверка","Validation only"):t("Мало данных","Insufficient data")}</span>
+            </div>
+            <p>{t("Всего примеров","Samples")} · {fit.count} · {t("Проверено на новых","Held out")} · {fit.tested}</p>
+            {fit.error!=null && fit.baseline!=null && <p>{price?t("Медианная ошибка","Median error"):t("Ошибка вероятности (Брайер)","Brier score")} · {metric(fit.error)} · {t("Базовая","Baseline")} {metric(fit.baseline)}</p>}
+          </div>;
+        })}
+        <p className="text-[#bca693]">{t("Чем меньше ошибка, тем лучше. Для включения нужно от 15 контрольных примеров и улучшение более 10%. Похожие сделки учитываются и во время проверки.","Lower is better. Requires at least 15 held-out examples and over 10% improvement. Similar receipts still contribute during validation.")}</p>
+      </>}
     </div>
     <div className={box}>
       <strong className="text-[#ffdb88]">{t("Проверка по объявлениям","Validation against asks")}</strong>

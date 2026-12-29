@@ -124,40 +124,48 @@ def _quantile(peers, fraction):
 
 
 def personalize(prediction, records, item, parsed):
-    """Conservative adjustment in the model's unit only, never revalue old receipts."""
+    """Apply the same historical receipt conversion and safeguards to archive estimates."""
+    from app import receipt_model as rm
     base = (item or {}).get("base_name") or parsed.get("base_type")
     if not base or not records or not prediction:
         return prediction
     own = prediction.get("_features") or {}
     if len(own) < 2:
         return prediction
+    identity = dict(base=base.casefold(), rarity=parsed.get("rarity","").lower(),
+                    unique="", corrupted=False, rolls=own)
     center = prediction["median"]
     sold, outcomes = [], []
+    now = time.time()
     for row in records:
         profile = row["profile"]
-        if (row["league"] != prediction["league"] or row["currency"] != "exalted"
-                or profile["base"] != base.casefold() or profile["corrupted"]
-                or profile["rarity"] != parsed.get("rarity", "").lower()):
+        if (row["league"] != prediction["league"] or profile["corrupted"]
+                or profile["rarity"] != identity["rarity"] or profile.get("unique")):
             continue
         rolls = profile["rolls"]
-        if (similarity(own, rolls) < .75 or sum(k in rolls for k in own) < 2
-                or any(rolls.get(k, 0) < v for k, v in own.items() if k == "sockets" or "level of all" in k)):
+        if profile["base"] == identity["base"] and similarity(own,rolls) >= .75 and sum(k in rolls for k in own) >= 2:
+            if any(rolls.get(k,0)<v for k,v in own.items() if k=="sockets" or "level of all" in k or "(implicit)" in k):
+                continue
+            score = 1
+        else:
+            score = rm.similarity(profile,identity,own)
+        if not score:
             continue
-        price = row["amount"]
-        if row["sold"]:
-            sold.append(price)
-        if row["outcome"] is not None and .85 <= price / center <= 1.15:
-            outcomes.append(row["outcome"])
-    if max(len(sold), len(outcomes)) < 3:
+        weight = score * .5**(max(0,now-row.get("at",now))/(14*DAY))
+        price = rm.amount(row,"exalted",{},"sale_ex")
+        ask = rm.amount(row,"exalted",{},"ask_ex")
+        if row["sold"] and price:
+            sold.append((price,weight,row))
+        if row["outcome"] is not None and ask and .85 <= ask/center <= 1.15:
+            outcomes.append((row["outcome"],weight,row))
+    factor,_,used = rm.factor(center,sold,outcomes)
+    if not used and not outcomes:
         return prediction
-    factor = 1.
-    if len(sold) >= 3:
-        factor += min(.6, len(sold)/(len(sold)+5)) * (median(sold) / center - 1)
-    if len(outcomes) >= 3 and sum(outcomes)*3 <= len(outcomes):
-        factor = min(factor, .9)
-    factor = min(1.2, max(.8, factor))
-    return {**prediction, "sales": len(sold), "trials": len(outcomes),
-            **{k: round(prediction[k]*factor, 3) for k in ("low", "median", "high")}}
+    value = rm.predict(prediction["league"],"price",identity) if used else None
+    if value and .5 <= value/center <= 2:
+        factor = max(.8,min(1.2,.8*factor+.2*value/center))
+    return {**prediction, "sales":sum(not r.get("imported") for _,_,r in used), "trials":len(outcomes),
+            **{k: round(prediction[k]*factor, 3) for k in ("low","median","high")}}
 
 
 def nearest(raw, spec, item, parsed):

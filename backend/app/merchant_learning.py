@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from statistics import median
+import time
 
+from app import receipt_model as rm
 from app.item_equipment import offer_measures
 from app.sale_demand import evidence
 from app.sale_market import _listing_options
@@ -11,7 +12,6 @@ from app.tools.trade import translate_game_mod, translate_game_name
 from app.tools.trade_price import _DPS, _TRADE_TAG, _offer_rolls
 
 DAY = 86400
-MIN_SAMPLE = 3
 _DEFENCES = {"ar": "armour", "ev": "evasion_rating", "es": "energy_shield"}
 
 
@@ -81,7 +81,8 @@ def examples(data, now):
                 for hours in (24, 48, 72):
                     if sold or age >= hours * 3600:
                         horizons[str(hours)] = sold and age <= hours * 3600
-            result.append(dict(league=row["league"], profile=row["profile"], sold=sold,
+            result.append(dict(league=row["league"], profile=row["profile"], sold=sold, at=stamp,
+                               listed=stamp-age if sold and age is not None else (None if sold else stamp),
                                outcome=outcome, horizons=horizons, amount=row["amount"], currency=row["currency"]))
     return result
 
@@ -97,16 +98,7 @@ def _matches(profile, identity, wanted):
     return all(k in rolls and .8 <= rolls[k] / value <= 1.25 for k, value in wanted.items())
 
 
-def _adjust(market, signals, amounts, outcomes, rates):
-    center = signals["tiers"]["market"]["price"]
-    nearby = [won for price, won in outcomes if abs(price / center - 1) <= .15]
-    factor = 1.
-    if len(amounts) >= MIN_SAMPLE:
-        weight = min(.6, len(amounts) / (len(amounts) + 4))
-        factor += weight * (median(amounts) / center - 1)
-    if len(nearby) >= MIN_SAMPLE and 3 * sum(nearby) <= len(nearby):
-        factor = min(.9, factor)
-    factor = min(1.2, max(.8, factor))
+def _adjust(market, signals, factor, rates):
     if factor == 1:
         return market
     # Round each actual quote in the sample currency. The closest option can
@@ -145,40 +137,73 @@ def calibrate(market, signals, records, basis):
     identity = dict(base=base.strip().casefold(), rarity=rarity, corrupted=bool(spec.get("corrupted")),
                     unique=(spec.get("item_name") or "").strip().casefold())
     wanted = {k: v for k, v in signals["profile"].items() if not k.startswith("min_")}
+    if spec.get("min_total_augment_sockets"):
+        wanted["sockets"] = spec["min_total_augment_sockets"]
     for key in _DEFENCES.values():
         if spec.get("min_" + key.removesuffix("_rating")):
             wanted[key] = parsed["defences"][key]
     amounts, outcomes, receipts, matched = [], [], [], []
+    unit = signals["unit"]
+    rate = 1 if unit == "exalted" else rates.get(unit)
+    center = signals["tiers"]["market"]["price"]
+    own = {**identity, "rolls": wanted}
+    now = time.time()
     for row in records:
-        # Never apply today's exchange rate to a historical receipt.
-        if row["league"] != market["league"] or not _matches(row["profile"], identity, wanted):
+        if row["league"] != market["league"]:
             continue
+        score = 1 if _matches(row["profile"], identity, wanted) else rm.similarity(row["profile"],identity,wanted)
+        if not score:
+            continue
+        weight = score * .5**(max(0,now-row.get("at",now))/(14*DAY))
         matched.append(row)
         if row["outcome"] is not None:
-            receipts.append((row["currency"], row["amount"], row["outcome"]))
-        if row["currency"] != signals["unit"]:
-            continue
+            if not row.get("ask_ex") or "24" not in row.get("horizons", {}):
+                receipts.append((row["currency"], row["amount"], row["outcome"]))
+            ask = rm.amount(row,unit,rates,"ask_ex")
+            if ask and abs(ask/center-1) <= .15:
+                outcomes.append((row["outcome"],weight,row))
         if row["sold"]:
-            amounts.append(row["amount"])
-        if row["outcome"] is not None:
-            outcomes.append((row["amount"], row["outcome"]))
-    adjusted = _adjust(market, signals, amounts, outcomes, rates)
+            price = rm.amount(row,unit,rates,"sale_ex")
+            if price:
+                amounts.append((price,weight,row))
+    factor, weight, used = rm.factor(center,amounts,outcomes)
+    prediction = rm.predict(market["league"],"price",own) if used and rate else None
+    if prediction and .5 <= prediction/(center*rate) <= 2:
+        factor = .8*factor + .2*prediction/(center*rate)
+    else:
+        prediction = None
+    before = market
+    adjusted = _adjust(market, signals, max(.8,min(1.2,factor)), rates)
     if adjusted is not market:
         updated = evidence(raw, adjusted, rates, item, parsed, spec)
         if updated:
             market, signals = adjusted, updated
-    horizons = {}
+    horizons, demand = {}, {}
     for key, price in (market.get("plans") or {}).items():
-        nearby = [r for r in matched if r["currency"] == price["currency"]
-                  and abs(r["amount"]/price["amount"] - 1) <= .15]
+        currency = price["currency"]
+        nearby = [r for r in matched if (value:=rm.amount(r,currency,rates,"ask_ex"))
+                  and abs(value/price["amount"] - 1) <= .15]
         for h in ("24", "48", "72"):
             trials = [r["horizons"][h] for r in nearby if h in r.get("horizons", {})]
             if trials:
                 horizons.setdefault(key, {})[h] = dict(wins=sum(trials), n=len(trials),
                     probability=round(100*(sum(trials)+1)/(len(trials)+2)) if len(trials)>=5 else None)
+        target_rate = 1 if currency == "exalted" else rates.get(currency)
+        if nearby and target_rate and any(r["outcome"] is not None for r in nearby):
+            chance = rm.predict(market["league"],"demand",own,price["amount"]*target_rate)
+            if chance is not None:
+                demand[key] = chance
     if horizons:
         signals = {**signals, "horizons":horizons, "imported":sum(bool(r.get("imported")) for r in matched)}
-    return market, signals, receipts, len(amounts)
+    local = [r for _,_,r in used if not r.get("imported")]
+    if local or outcomes or demand:
+        signals = {**signals, "personal":dict(sales=len(local), weight=round(100*weight,1),
+            other_bases=sum(r["profile"]["base"]!=identity["base"] for r in local),
+            converted=sum(r["currency"]!=unit for r in local),
+            missed=sum(not won and not row.get("imported") for won,_,row in outcomes),
+            changed=market is not before, price_model=prediction is not None,
+            demand=demand)}
+    return market, signals, receipts, len(local)
 
 
 def merchant_notice(before, result, count, ru):

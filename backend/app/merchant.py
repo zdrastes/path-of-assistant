@@ -166,7 +166,8 @@ class MerchantStore:
     def feedback(self):
         with self.lock:
             data = self.load()
-        return examples(data, int(time.time())) if data.get("paired") else []
+        from app.receipt_model import enrich
+        return enrich(examples(data, int(time.time()))) if data.get("paired") else []
 
     def sync(self, key: str, batch: Batch | None, account: str | None = None):
         with self.lock:
@@ -196,9 +197,10 @@ class MerchantStore:
                 if receipt in sales:
                     old = sales[receipt]
                     if row.details:
-                        if not old.get("profile"):
-                            old["profile"] = item_profile(row)
-                        if not old.get("mods"):
+                        richer = len(row.details.mods) > len(old.get("mods") or [])
+                        if not old.get("profile") or richer:
+                            old["profile"] = item_profile(row, old.get("profile")) or old.get("profile")
+                        if richer or not old.get("mods"):
                             old["mods"] = row.details.mods
                         for field in ("level", "sockets"):
                             if old.get(field) is None:
@@ -290,6 +292,8 @@ def merchant_router(same_site):
             data["link"] = digest(key)
             data["paired"] = False
             store.write(data)
+        from app.price_training import refresh
+        refresh(forget=True)
         return {"key": key}
 
     @router.delete("", dependencies=local)
@@ -300,6 +304,8 @@ def merchant_router(same_site):
             data.pop("link", None)
             data.pop("paired", None)
             store.write(data)
+        from app.price_training import refresh
+        refresh(forget=True)
         overlay_hub.publish("sale_history_changed", {})
         return {"ok": True}
 
@@ -312,6 +318,9 @@ def merchant_router(same_site):
             raise HTTPException(403)
         result = store.sync(key, batch, request.headers.get("x-poa-account"))
         if batch is not None:
+            if result.get("added"):
+                from app.price_training import refresh
+                refresh()
             overlay_hub.publish("sale_history_changed", {})
         return result
 

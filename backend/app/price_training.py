@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from app import craft_cache, local_appraisal as knn
+from app import craft_cache, local_appraisal as knn, receipt_model
 from app.market_sources import DAY, connect, prepare
 from app.training_data import imported
 
@@ -102,23 +102,29 @@ def fit(rows, now, regressor):
         return report
     report.update(cat=round(100*median(challenger),2), knn=round(100*median(baseline),2))
     if len(actual) >= 15 and report["cat"] < .9*report["knn"] and report["cat"] <= 35:
-        # Keep only numeric splits for fast dependency-free inference in the overlay.
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder)/"trees.json"
-            model.save_model(str(out), format="json")
-            data = json.loads(out.read_text(encoding="utf-8"))
-        index = {x["feature_index"]: x["flat_feature_index"] for x in data["features_info"]["float_features"]}
-        trees = [([(index[s["float_feature_index"]],s["border"]) for s in t["splits"] or []], t["leaf_values"])
-                 for t in data["oblivious_trees"]]
-        scale, bias = data["scale_and_bias"]
-        report["model"] = dict(keys=keys, trees=trees, scale=scale, bias=bias[0])
+        report["model"] = export_trees(model,keys)
     return report
+
+
+def export_trees(model, keys):
+    # Keep only numeric splits for fast dependency-free inference in the overlay.
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder)/"trees.json"
+        model.save_model(str(out), format="json")
+        data = json.loads(out.read_text(encoding="utf-8"))
+    index = {x["feature_index"]: x["flat_feature_index"] for x in data["features_info"]["float_features"]}
+    trees = [([(index[s["float_feature_index"]],s["border"]) for s in t["splits"] or []], t["leaf_values"])
+             for t in data["oblivious_trees"]]
+    scale, bias = data["scale_and_bias"]
+    return dict(keys=keys, trees=trees, scale=scale, bias=bias[0])
 
 
 def run_training(league):
     sys.path.insert(0, str(BACKEND/"ml-runtime"))
     from catboost import CatBoostRegressor
     now = int(time.time())
+    from app.merchant import store
+    personal = receipt_model.learn(store.feedback(),league,now,CatBoostRegressor)
     reports = []
     for (category, rarity), rows in collect(league, now).items():
         report = fit(rows, now, CatBoostRegressor)
@@ -129,6 +135,8 @@ def run_training(league):
                    PRIMARY KEY(league,category,rarity))""")
         db.execute("DELETE FROM models WHERE league=? OR at<?", (league, now-30*DAY))
         db.executemany("INSERT INTO models VALUES (?,?,?,?,?)", reports)
+    # Private models only cross the parent pipe, never the public market database.
+    return personal
 
 
 def adjust(result, category, rarity, base, now):
@@ -152,11 +160,22 @@ def adjust(result, category, rarity, base, now):
     return result
 
 
+_loop = None
+
+
+def refresh(*, forget=False):
+    if forget:
+        receipt_model.clear()
+    if _loop and not _loop.is_closed():
+        _loop.call_soon_threadsafe(WAKE.set)
+
+
 async def watch(current_league):
     global running, error
     await asyncio.sleep(15)
     # Construct per event loop (the app can restart inside an existing interpreter).
-    global WAKE
+    global WAKE, _loop
+    _loop = asyncio.get_running_loop()
     WAKE = asyncio.Event()
     while True:
         WAKE.clear()
@@ -165,12 +184,16 @@ async def watch(current_league):
             league = await asyncio.to_thread(current_league)
             if league:
                 running, error = True, None
+                generation = receipt_model.generation
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-m", "app.price_training", league, cwd=BACKEND,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     env={**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONUTF8":"1"},
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                code = await asyncio.wait_for(proc.wait(), 180)
+                output, _ = await asyncio.wait_for(proc.communicate(), 180)
+                code = proc.returncode
+                if not code and generation == receipt_model.generation:
+                    receipt_model.current = json.loads(output.splitlines()[-1] if output.strip() else b"{}")
                 if code:
                     error = "missing" if code == 42 else "failed"
         except (OSError, ValueError, TimeoutError, sqlite3.Error):
@@ -189,6 +212,6 @@ async def watch(current_league):
 
 if __name__ == "__main__":
     try:
-        run_training(sys.argv[1])
+        print(json.dumps(run_training(sys.argv[1]),allow_nan=False))
     except ImportError:
         sys.exit(42)

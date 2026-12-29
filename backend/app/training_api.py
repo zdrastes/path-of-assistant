@@ -7,7 +7,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app import merchant, market_sources, price_training, training_data, market_journal
+from app import merchant, market_sources, price_training, training_data, market_journal, receipt_model
 from app.tools.trade import cached_league
 from app.tools.trade_price import price_check_enabled
 
@@ -48,6 +48,7 @@ def status():
     accuracy = market_journal.accuracy(history=history, league=league, since=cutoff,
                                        rates={"exalted":1}, sales=sales)
     return dict(league=league, enabled=price_check_enabled(), running=price_training.running,
+                personal=receipt_model.report(league) if snapshot.get("paired") else None,
                 error=price_training.error, feeds=feeds, imports=imports, exchanges=exchanges,
                 models=sorted(models,key=lambda m:-m["count"]), horizons=horizons, accuracy=accuracy,
                 sales=len(sales), profiles=sum(bool(s.get("profile")) for s in sales),

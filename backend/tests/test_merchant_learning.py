@@ -128,13 +128,25 @@ def test_observed_at_24h_then_relisted(ledger):
 
 
 @pytest.mark.parametrize("kw", [
-    {"currency": "chaos"}, {"base": "Gold Ring"}, {"details": dict(DETAILS, corrupted=True)},
+    {"currency": "chaos"}, {"base": "Gold Amulet"}, {"details": dict(DETAILS, corrupted=True)},
     {"details": dict(DETAILS, rarity="magic")}, {"details": dict(DETAILS, mods=MODS[:1])},
     {"details": dict(DETAILS, mods=[MODS[0], "+10% to Fire Resistance"])}, {"sold": NOW-31*DAY},
 ])
 def test_unrelated_sales_have_no_effect(ledger, kw):
     sync(ledger, sales=rows(**{"sold": NOW, "amount": 5, **kw}))
     assert sale_snapshot(appraisal(ledger.feedback()), pending=False) == sale_snapshot(appraisal([]), pending=False)
+
+
+def test_other_ring_and_historical_fx_count_once_per_quote(ledger):
+    sync(ledger, listings=rows(base="Gold Ring", indexed=NOW-7200, amount=4, currency="regal"))
+    sync(ledger, sales=rows(base="Gold Ring", sold=NOW, amount=4, currency="regal"))
+    records = [dict(r, sale_ex=8, ask_ex=9) for r in ledger.feedback()]
+    result = sale_snapshot(appraisal(records),pending=False)
+    report = result["outlook"]["personal"]
+    assert report["sales"] == report["other_bases"] == report["converted"] == 3
+    assert result["outlook"]["tiers"]["market"]["trials"] == 3
+    assert result["market"]["plans"]["market"]["amount"] == 9
+    assert sale_snapshot(appraisal(records[:1]),pending=False)["outlook"]["personal"]["weight"] < report["weight"]
 
 
 def test_currency_rounding_caps_no_mixing_or_provisional_price(ledger):

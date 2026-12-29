@@ -134,7 +134,7 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
             except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
                 pass  # Corrupt or legacy merchant data must not suppress the market estimate.
         reconcile(result, signals, sale.get("_history") or [], outcomes)
-        if count or outcomes:
+        if count or outcomes or signals.get("horizons"):
             merchant_notice(market, result, count, ui_language() == "ru")
     elif result["decision"] == "skip":
         result["decision"] = "check"  # No market evidence. Build fit alone cannot rule out a sale.

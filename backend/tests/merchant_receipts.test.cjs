@@ -10,6 +10,12 @@ test("Sale uses the receipt reference and includes crafting and desecration roll
   assert.equal(sale.id,"receipt");
   assert.deepEqual(sale.details.mods,["+50 to maximum Life","+25 to Strength"]);
 });
+test("Sales retain rune stats and curse immunity without sending sockets or private data",()=>{
+  const gear={...item,frameType:2,runeMods:["+12% to Fire Resistance"],implicitMods:["Immune to Curses"],note:"private"};
+  const sale=readRows([{...row,item:gear}],"Standard").rows[0];
+  assert.deepEqual(sale.details.mods,["+12% to Fire Resistance","Immune to Curses"]);
+  assert(!JSON.stringify(sale).includes("private"));
+});
 test("Only selected comparison fields leave the page for both sales and listings", () => {
   const gear = {...item, frameType:2, corrupted:true, ilvl:65, sockets:[{id:"not sent"},{}], explicitMods:[{description:"+90 to maximum Life"}],
     fracturedMods:["+30 to Strength"], implicitMods:["Has 2 Charm Slots", "+20 to Strength"],

@@ -14,8 +14,8 @@ function comparable(item, clean) {
   const lines = field => Array.isArray(field)
     ? field.map(line => clean(line?.description ?? line)).filter(Boolean) : [];
   const mods = [...lines(item.explicitMods), ...lines(item.fracturedMods), ...lines(item.craftedMods),
-    ...lines(item.desecratedMods),
-    ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег/i.test(line))].slice(0, 20);
+    ...lines(item.desecratedMods), ...lines(item.runeMods),
+    ...lines(item.implicitMods).filter(line => /charm slots?|ячейк.*оберег|immune to curses|иммунитет к проклятиям/i.test(line))].slice(0, 20);
   const stats = {};
   for (const key of ["pdps", "edps", "dps", "ar", "ev", "es"]) {
     const n = item.extended?.[key];

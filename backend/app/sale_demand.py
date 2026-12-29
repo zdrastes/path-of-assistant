@@ -170,6 +170,10 @@ def reconcile(sale, signals, history, merchant=()):
         quote = market["plans"][key]
         recorded = [won for currency, price, won in merchant if currency == quote["currency"]
                     and abs(price / quote["amount"] - 1) <= .15]
+        # These counts include historical FX conversions. Never count the same receipt twice.
+        horizon = signals.get("horizons", {}).get(key, {}).get("24")
+        if horizon:
+            recorded = [True]*horizon["wins"] + [False]*(horizon["n"]-horizon["wins"])
         manual = [won for price, won in history if abs(price / tier["price"] - 1) <= .15]
         outcomes = recorded if recorded and (len(recorded) >= 3 or not manual) else manual
         wins, n = sum(outcomes), len(outcomes)
@@ -190,6 +194,14 @@ def reconcile(sale, signals, history, merchant=()):
             rank = 2
         else:
             rank = 1
+        probability = (wins+1)/(n+2) if n>=5 else None
+        fitted = signals.get("personal",{}).get("demand",{}).get(key)
+        if fitted is not None and recorded and outcomes is recorded:
+            # Limited weight on a validated private model, with shrinkage for sparse peers.
+            share = min(.4, n/(n+5))
+            probability = (1-share)*(wins+1)/(n+2)+share*fitted
+            if n>=3 and not positive and not negative and rank is not None:
+                rank = 0 if probability < .35 else 2 if probability > .65 else rank
         if rank is not None:
             if not positive:
                 rank = min(previous, rank)
@@ -199,8 +211,10 @@ def reconcile(sale, signals, history, merchant=()):
         if recorded and outcomes is recorded:
             tiers[key]["merchant"] = True
         # Beta(1,1) prior keeps small personal samples away from false 0/100% certainty.
-        if n >= 5:
-            tiers[key]["probability"] = round(100 * (wins + 1) / (n + 2))
+        if probability is not None:
+            tiers[key]["probability"] = round(100*probability)
+            if fitted is not None and outcomes is recorded:
+                tiers[key]["model"] = True
 
     central = tiers["market"]
     quick = eligible("quick")

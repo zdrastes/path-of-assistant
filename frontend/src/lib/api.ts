@@ -873,10 +873,11 @@ export interface ItemSale {
   outlook?: {
     horizons?: Partial<Record<SaleTier, Record<string,{wins:number; n:number; probability:number|null}>>>;
     imported?: number;
+    personal?: {sales:number; other_bases:number; converted:number; missed:number; weight:number; changed:boolean; price_model:boolean};
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
       cheaper: number; stronger: number; wins: number; trials: number;
-      probability?: number;
+      probability?: number; model?: boolean;
     }>>;
     pick?: SaleTier | null;
     after?: SaleTier | null;
