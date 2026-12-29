@@ -115,6 +115,63 @@ def test_bad_input_and_relisting(pair):
     assert c.get(BASE).json()["sales"][0]["elapsed"] == 100
 
 
+def test_translated_receipts_keep_authoritative_listing_and_repair_old_duplicates(pair):
+    c, h = pair
+    page = dict(ITEM, id="page_a", name="Storm Crest Heavy Belt", base="", sold=NOW, visible=True)
+    feed = dict(ITEM, name="Грозовой гребень", base="Тяжёлый ремень", sold=NOW)
+    details = dict(rarity="rare", corrupted=False, mods=["+56 to maximum Life"], stats={}, level=65, sockets=1)
+
+    def send(**kw):
+        return c.post(BASE + "/sync", headers=h, json={**BATCH, **kw}).json()["added"]
+
+    send(listings=[dict(ITEM, indexed=NOW-2700)])
+    assert send(sales=[page]) == 1
+    old = merchant.store.load()["sales"]
+    assert send(sales=[feed, page]) == 0
+    assert send(sales=[page, dict(feed, details=details)]) == 0
+    data = merchant.store.load()
+    # Existing 1.7 ledgers can contain both translations.
+    data["sales"].update(old)
+    merchant.store.write(data)
+    result = c.get(BASE).json()["sales"]
+    assert len(result) == 1
+    assert result[0]["elapsed"] == 2700 and result[0]["indexed"] == NOW-2700
+    assert result[0]["mods"] == details["mods"] and result[0]["level"] == 65
+    assert result[0]["sockets"] == 1
+    assert send(sales=[page]) == 0
+    assert len(merchant.store.load()["sales"]) == 1
+
+
+def test_two_authoritative_sales_are_never_combined(pair):
+    c, h = pair
+    page = dict(ITEM, id="page", name="Sapphire Ring", base="", sold=NOW, visible=True)
+    feed = dict(ITEM, name="", base="Кольцо с сапфиром", sold=NOW)
+    other = dict(page, id="page_b", name="Gold Ring")
+    for rows in ([page, other], [feed, dict(feed, id="two")], [page, other]):
+        assert c.post(BASE+"/sync", headers=h, json={**BATCH, "sales":rows}).is_success
+    result = c.get(BASE).json()["sales"]
+    assert len(result) == 3
+    assert sum(r.get("visible", False) for r in result) == 1
+    assert all(r["elapsed"] is None for r in result)
+
+
+def test_late_details_backfill_existing_profile_and_keep_timing(pair):
+    c, h = pair
+    details = dict(rarity="magic", corrupted=False, mods=["+55 to maximum Life"], stats={}, level=66)
+    sale = dict(ITEM, sold=NOW, details=details)
+    assert c.post(BASE+"/sync", headers=h, json={**BATCH,"sales":[sale]}).is_success
+    data = merchant.store.load()
+    row = next(iter(data["sales"].values()))
+    assert row["profile"]
+    row.pop("mods")
+    row.pop("level")
+    merchant.store.write(data)
+    assert c.post(BASE+"/sync", headers=h, json={**BATCH,"sales":[sale]}).json()["added"] == 0
+    result = c.get(BASE).json()["sales"][0]
+    assert result["mods"] == details["mods"] and result["level"] == 66
+    assert result["elapsed"] is None
+
+
 def test_link_uses_running_instance_port(pair):
     client, headers = pair
     c = TestClient(app, base_url="http://127.0.0.1:8766")

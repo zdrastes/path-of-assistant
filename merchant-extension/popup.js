@@ -1,5 +1,5 @@
 const statuses = {
-  page:"Загружены видимые сделки. Срок и моды без полной истории недоступны. Фоновая проверка продолжится по расписанию.",
+  page:"История проверена через вкладку. Следующая проверка пройдёт автоматически.",
   unconfirmed:"Сервер не подтвердил запись вовремя. Данные могли сохраниться. Следующая проверка пройдёт автоматически.",
   rows:"Не удалось подтвердить владельца или прочитать параметры объявлений.",
   league:"Выберите подключённую лигу в истории торговца.",
@@ -16,7 +16,7 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
+    "detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
   $("modern").hidden = !data.link;
@@ -32,6 +32,8 @@ async function render(status) {
     current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
     data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
     data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added : "ещё не загружены")),
+    data.link && data.lastHistory && Number.isInteger(data.detailCount) &&
+      (data.detailCount ? "С данными предмета за последнюю проверку · " + data.detailCount : "Получены только строки истории без характеристик."),
     data.historyError && statuses[data.historyError],
     data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
       (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") : "ещё не загружены")),

@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.merchant_learning import examples, item_profile
+from app.merchant_learning import examples, item_profile, market_text
 from app.overlay_state import overlay_hub
 
 ORIGIN = "chrome-extension://ajjkppjacajmcnnldbibbpmopeaikpan"
@@ -51,16 +51,36 @@ class Sale(Item):
     visible: bool = False
 
 
-def receipt_match(row, sale, league):
-    """Only reconcile a provisional page receipt with an authoritative receipt."""
-    if row.visible == sale.get("visible", False) or league != sale["league"]:
+def _same_item(full, sale):
+    """The page title is localized separately from the account feed."""
+    full = " ".join(full.casefold().split())
+    name, base = sale["name"].casefold(), sale["base"].casefold()
+    if full == " ".join(f"{name} {base}".split()):
+        return True
+    if not base:
         return False
-    if (row.sold, row.amount, row.currency) != (sale["sold"], sale["amount"], sale["currency"]):
+    # In one language, never equate two differently named rare items.
+    if name and full.isascii() == (name + base).isascii():
         return False
-    full, name, base = ((row.name, sale["name"], sale["base"]) if row.visible
-                        else (sale["name"], row.name, row.base))
-    return full == f"{name} {base}".strip() or (not name and bool(base) and
-                                                 (full.startswith(base + " ") or f" {base} " in f" {full} "))
+    canonical = (sale.get("profile") or {}).get("base") or market_text(base)
+    return any(f" {label.casefold()} " in f" {full} " for label in (base, canonical) if label)
+
+
+def reconcile_sales(sales):
+    """A detailed receipt supersedes at most one line on the page, never another receipt."""
+    if not any(s.get("visible") for s in sales.values()):
+        return
+    groups = {}
+    for key, row in sales.items():
+        stamp = (row["league"], row["sold"], row["amount"], row["currency"])
+        pages, details = groups.setdefault(stamp, ([], []))
+        (pages if row.get("visible") else details).append(key)
+    for pages, details in groups.values():
+        for key in pages:
+            match = next((k for k in details if _same_item(sales[key]["name"], sales[k])), None)
+            if match is not None:
+                details.remove(match)
+                del sales[key]
 
 
 class Batch(BaseModel):
@@ -129,7 +149,11 @@ class MerchantStore:
 
     def load(self):
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            # Repair mixed-language 1.7 ledgers before displaying or counting them.
+            # The next normal sync persists the repair atomically.
+            reconcile_sales(data.get("sales", {}))
+            return data
         except FileNotFoundError:
             return {}
 
@@ -165,23 +189,21 @@ class MerchantStore:
             by_item = {}
             for key, offer in offers.items():
                 by_item.setdefault(key.split(":")[0], []).append((key, offer))
-            added = 0
-            matched = set()
+            before = len(sales)
             for row in sorted(batch.sales, key=lambda s: s.sold):
                 ref = digest(batch.league + "\n" + row.id)
                 receipt = ref + ":" + str(row.sold)
                 if receipt in sales:
                     old = sales[receipt]
-                    if not old.get("profile") and row.details:
-                        old["profile"] = item_profile(row)
+                    if row.details:
+                        if not old.get("profile"):
+                            old["profile"] = item_profile(row)
+                        if not old.get("mods"):
+                            old["mods"] = row.details.mods
+                        for field in ("level", "sockets"):
+                            if old.get(field) is None:
+                                old[field] = getattr(row.details, field)
                     continue
-                match = next((k for k, sale in sales.items() if k not in matched
-                              and receipt_match(row, sale, batch.league)), None)
-                if match is not None:
-                    matched.add(match)
-                    if row.visible:
-                        continue
-                    del sales[match]
                 previous = [(k, o) for k, o in by_item.get(ref, []) if o["indexed"] <= row.sold
                             and o["seen"] <= row.sold + 60 and k in offers]
                 offer = max((o for k, o in previous), key=lambda o: o["indexed"], default=None)
@@ -201,7 +223,8 @@ class MerchantStore:
                                   **(dict(first_seen=offer.get("first_seen", offer["seen"]),
                                           prices=price_history(offer, row, row.sold)) if offer else {}),
                                   "elapsed": row.sold - start if start is not None else None}
-                added += int(match is None)
+            reconcile_sales(sales)
+            added = len(sales) - before
             for row in batch.listings:
                 ref = digest(batch.league + "\n" + row.id)
                 period = ref + ":" + str(row.indexed)

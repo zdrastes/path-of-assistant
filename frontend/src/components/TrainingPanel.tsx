@@ -67,7 +67,7 @@ export default function TrainingPanel(){
     <div className={box}>
       <strong className="text-[#ffdb88]">{t("Продажи у торговца","Merchant sales")}</strong>
       <div className="grid grid-cols-3 gap-1">
-        {[[t("Продано","Sold"),data.sales],[t("Со свойствами","With rolls"),data.profiles],[t("С точным сроком и свойствами","Timed with rolls"),data.timed]].map(([label,n])=>
+        {[[t("Продано","Sold"),data.sales],[t("Со свойствами","With rolls"),data.profiles],[t("Со свойствами и сроком от индексации","Rolls and time since indexing"),data.timed]].map(([label,n])=>
           <div className="rounded bg-black/30 p-1.5" key={label}><b className="block font-mono text-lg text-emerald-300">{n}</b>{label}</div>)}
       </div>
       {Object.entries(data.horizons).map(([h,v])=><div key={h} className="flex justify-between gap-1">

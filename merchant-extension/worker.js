@@ -83,7 +83,7 @@ async function pair(key) {
 }
 
 const syncFields = ["checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
-  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt"];
+  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount"];
 
 // A successful read of one feed must never advance the other feed's clock.
 async function deliver(link, signal, res, source, extra = {}) {
@@ -94,7 +94,8 @@ async function deliver(link, signal, res, source, extra = {}) {
   const status = wait ? "limit" : historyError || listingError ? "partial"
     : source === "page" ? "page" : batch.partial ? "partial" : "ok";
   await storage.set({status, checked:now, background:source !== "page", ...extra,
-    ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:null}
+    ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:null,
+        detailCount:(batch.sales || []).filter(s=>s.details).length}
       : historyError ? {historyError} : {}),
     ...(batch.listings_checked ? {lastListings:now, listingCount:batch.listings.length,
         listingTotal:res.listingTotal ?? null, listingError:null}
@@ -126,7 +127,7 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
       return {status};
     }
     return deliver(link,signal,{
-      batch:{account,league,history,partial:!listingsOnly || !!info.listingsPartial,listings,listings_checked,
+      batch:{account,league,history,partial:(!listingsOnly && !info.fullHistory) || !!info.listingsPartial,listings,listings_checked,
         ...(listings_checked ? {listings_partial:!!info.listingsPartial, listing_total:info.listingTotal} : {}),
         sales:history ? info.sales : []},
       historyError:history || listingsOnly ? null : "receipts", listingError:info.listingError,

@@ -17,6 +17,8 @@ async function accountTag(name) {
 function pageSales(root) {
   const units = new Map([
     ["regal orb","regal"], ["exalted orb","exalted"], ["divine orb","divine"],
+    ["orb of transmutation","transmute"], ["сфера превращения","transmute"],
+    ["vaal orb","vaal"], ["сфера ваал","vaal"],
     ["chaos orb","chaos"], ["orb of augmentation","aug"], ["orb of alchemy","alch"],
     ["сфера царей","regal"], ["сфера возвышения","exalted"], ["божественная сфера","divine"],
     ["сфера хаоса","chaos"], ["сфера усиления","aug"], ["сфера алхимии","alch"]
@@ -59,16 +61,26 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
         return {...sale,id,visible:true};
       }));
       // During initial page load, give receipts time to render before the single listing query.
-      if (!sales.length && (!msg.includeListings || msg.waitForRows)) return reply({error:"receipts"});
+      if (!sales.length && (msg.waitForRows || (!msg.includeListings && !msg.includeDetails))) return reply({error:"receipts"});
       const result = {sales,account,league};
       // The DOM contains only display names. Read the same account's item IDs
       // and rolls once per history check, without extending host permissions.
-      if (msg.includeDetails && sales.length && typeof request === "function" && typeof readRows === "function") {
+      if (msg.includeDetails && !msg.listingsOnly && typeof request === "function" && typeof readRows === "function") {
         try {
           const response = await request(location.origin, apiPath(location.origin) + "/history/poe2/" + encodeURIComponent(league));
           const feed = await response.json();
           if (Array.isArray(feed?.result)) {
-            const detailed = readRows(feed.result, league).rows;
+            const {rows:detailed, skipped} = readRows(feed.result, league);
+            // Keep unmatched page rows for the server's localized base matching.
+            // Compare multiplicities separately since the page and feed may be in different languages.
+            const counts = new Map();
+            const stamp = s => JSON.stringify([s.sold,s.currency,s.amount]);
+            for (const s of detailed) counts.set(stamp(s),(counts.get(stamp(s)) || 0)+1);
+            result.fullHistory = !skipped && detailed.length > 0 && detailed.length <= 250 && sales.every(s=>{
+              const n = counts.get(stamp(s)) || 0;
+              counts.set(stamp(s),n-1);
+              return n>0;
+            });
             const unmatched = [...sales];
             for (const entry of detailed) {
               const i = unmatched.findIndex(s => s.sold === entry.sold && s.amount === entry.amount &&

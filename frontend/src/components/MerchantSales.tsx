@@ -30,7 +30,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
       if (!ignore) { setState(s); setFailed(false); if (s.paired) setKey(""); }
     }).catch(() => { if (!ignore) setFailed(true); });
     return () => {ignore = true;};
-  }, [open, revision]);
+  }, [open, revision, now]);
   async function act(action: "connect" | "unlink" | "erase") {
     setBusy(true);
     setFailed(false);
@@ -44,9 +44,9 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
     finally {setBusy(false);}
   }
   function duration(seconds: number | null) {
-    if (seconds === null) return tr("Срок неизвестен", "Duration unknown");
+    if (seconds === null) return tr("Срок неизвестен · нет времени индексации объявления", "Duration unknown · no listing timestamp");
     const mins = Math.floor(seconds/60);
-    return tr("От индексации ≈ ", "Since indexing ≈ ") +
+    return tr("От индексации до продажи · ", "Time from indexing to sale · ") +
       (mins < 1 ? tr("<1 мин","<1 min") :
        (mins >= 60 ? Math.floor(mins/60) + tr(" ч ", " h ") : "") + mins%60 + tr(" мин", " min"));
   }
@@ -71,7 +71,8 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
         {!!stale && <div role="status" className="rounded border border-[#765128] bg-[#2c1c12] p-2 text-amber-300">{tr(
           "История не обновлялась больше 30 минут. Проверьте вход на pathofexile2.com и статус в расширении «Продажи PoE 2».",
           "No history update in 30 minutes. Check your pathofexile2.com session and the extension status.")}</div>}
-        {state.partial && <div className="text-amber-300">{tr("Данные неполные. Проверяются до 20 новых объявлений за раз.", "Partial data. Up to 20 newest listings per check.")}</div>}
+        {state.partial && <div className="text-amber-300">{tr("Получена часть данных. Следующая проверка пройдёт автоматически.", "Partial data. Another check is scheduled.")}</div>}
+        {!!state.sales.length && <div className="text-[#bca693]">{tr("Известен срок от индексации", "Known time since indexing")} · {state.sales.filter(s=>s.elapsed!=null).length}/{state.sales.length}</div>}
         {state.sales.length > 0 && <div className="max-h-60 overflow-y-auto">
           {state.sales.slice(0,limit).map((s,i) =>
             <div key={i} className="border-t border-[#452d1d] py-2">
@@ -80,10 +81,20 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
                 <span className="break-all font-mono text-emerald-300">{s.amount} {s.currency}</span>
               </div>
               {s.base && s.name && s.name !== s.base && <div>{s.base}</div>}
-              <div className="text-[#bca693]">{stamp(s.sold)} · {s.league}</div>
+              <div className="text-[#bca693]">{tr("Продано", "Sold")} · {stamp(s.sold)} · {s.league}</div>
+              {s.indexed != null && <div className="text-[#bca693]">{tr("Объявление в поиске с", "Indexed since")} {stamp(s.indexed)}</div>}
               <div>{s.elapsed == null && s.approximate_elapsed != null
                 ? tr("Возможное совпадение · ", "Possible match · ") + duration(s.approximate_elapsed)
-                : duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+                : s.visible && s.elapsed == null
+                  ? tr("Пока доступна только строка истории", "Only the page receipt is available")
+                  : duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+              {(s.level != null || s.sockets != null || !!s.mods?.length) && <details>
+                <summary className="cursor-pointer text-[#edc580]">{tr("Свойства предмета", "Item details")}
+                  {s.level != null && " · ilvl " + s.level}
+                  {s.sockets != null && " · " + tr("Гнёзда", "Sockets") + " " + s.sockets}
+                </summary>
+                {s.mods?.map((mod,j) => <div key={j} className="text-[#c6ccff]">{mod}</div>)}
+              </details>}
               {s.first_seen != null && <div className="text-[#bca693]">{tr("Впервые замечено", "First seen")} · {stamp(s.first_seen)}</div>}
               {s.prices && s.prices.length > 1 && <details>
                 <summary className="cursor-pointer text-[#edc580]">{tr("История цены", "Price history")}</summary>

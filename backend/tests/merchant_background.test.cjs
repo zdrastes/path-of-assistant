@@ -311,6 +311,39 @@ test("An empty history waits for rendering, then reads listings once without sen
   assert.equal(searches,1);
 });
 
+test("Detailed history survives localized titles, missing DOM currencies and is reported to the popup",async()=>{
+  let listener, reads=0;
+  const title="December 28, 2022 at 5:30:38 PM";
+  const row=unit=>({children:[{textContent:"Sapphire Ring"},
+    {textContent:unit,previousSibling:{textContent:" For: 1x "}}],querySelector:()=>({title})});
+  let unit="Orb of Transmutation";
+  const ctx=vm.createContext({location:new URL("https://pathofexile2.com/trade/history"),
+    chrome:{runtime:{id:"test",onMessage:{addListener(fn){listener=fn;}}}},
+    document:{querySelector:()=>({textContent:"Standard"}),
+      querySelectorAll:sel=>sel.startsWith("button")?[{dataset:{text:"test#1234"}}]:[row(unit)]},
+    apiPath:()=>"/api/trade",remaining:()=>0,
+    request:async()=>{reads++;return {json:async()=>({result:[{item:{id:"ring",name:"",baseType:"Кольцо с сапфиром",
+      frameType:0,ilvl:63},time:title.replace(" at "," "),price:{amount:1,currency:"transmute"}}]})};}
+  });
+  vm.runInContext(source("identify.js"),ctx);
+  vm.runInContext(source("receipts.js"),ctx);
+  ctx.accountTag=async()=>"a".repeat(64);
+  const read=()=>new Promise(resolve=>listener({
+    type:"read-history",account:"a".repeat(64),league:"Standard",includeDetails:true,includeListings:false
+  },{id:"test"},resolve));
+  for (unit of ["Orb of Transmutation","Unrecognized"]) {
+    const result=await read();
+    assert(result.fullHistory && result.sales[0].details.level===63);
+  }
+  assert.equal(reads,2);
+  const w=worker();
+  const link=w.data.link;
+  w.chrome.tabs={sendMessage:async()=>({...await read(),account:link.account,league:link.league})};
+  await w.ctx.visibleHistory(link,new AbortController().signal,{id:5,url:"https://pathofexile2.com/trade/history"},false);
+  assert.equal(w.calls.at(-1).partial,false);
+  assert.equal(w.data.detailCount,1);
+});
+
 test("Page parser only accepts explicit times and known currencies",()=>{
   const ctx=vm.createContext({location:{origin:"chrome-extension://test",protocol:"chrome-extension:"}});
   vm.runInContext(source("identify.js"),ctx);
@@ -321,6 +354,9 @@ test("Page parser only accepts explicit times and known currencies",()=>{
   assert.equal(sales.length,1);
   assert.equal(sales[0].amount,6);
   assert.equal(sales[0].currency,"exalted");
+  const extra=ctx.pageSales({querySelectorAll:()=>[row(title,"Orb of Transmutation"),row(title,"Сфера превращения")]});
+  assert.equal(extra.length,2);
+  assert(extra.every(s=>s.currency==="transmute"));
 });
 
 test("Legacy binding works without tabs and never sends the local key to the parser",async()=>{

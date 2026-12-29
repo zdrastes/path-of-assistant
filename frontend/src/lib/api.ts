@@ -805,7 +805,8 @@ export type SaleTier = "quick" | "market" | "patient";
 export type MerchantReceipt = {
   name: string; base: string; league: string; sold: number; elapsed: number | null;
   amount: number; currency: string; changed: boolean;
-  approximate_elapsed?: number; first_seen?: number;
+  approximate_elapsed?: number; first_seen?: number; indexed?: number | null;
+  mods?: string[]; level?: number | null; sockets?: number | null; visible?: boolean;
   prices?: { at: number; amount: number; currency: string }[];
 };
 export type MerchantState = {
