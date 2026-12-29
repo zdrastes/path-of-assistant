@@ -84,6 +84,27 @@ def test_economy_local_only(tmp_path,monkeypatch):
     assert client.post("/api/economy/cost",json=dict(body,ex=-1)).status_code == 422
 
 
+def test_unpriced_step_uses_local_league_without_inventing_a_price(monkeypatch):
+    import asyncio
+    from app import craft_profit as cp
+    from app.craft_plan import CraftSpec
+    monkeypatch.setattr(cp, "inspect_item", lambda raw: (
+        {"rarity": "RARE", "base_name": "Staff"}, {"item_level": 62}, None, {"status": "check"}))
+    monkeypatch.setattr(cp, "ai_advice", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(main, "cached_league", lambda: "Test")
+    monkeypatch.setattr(main, "price_check_enabled", lambda: True)
+    monkeypatch.setattr(main, "sale_search", lambda *_: None)
+    monkeypatch.setattr(main.overlay_hub.sale_history, "read", lambda: [])
+    monkeypatch.setattr(main.merchant.store, "feedback", lambda: [])
+
+    async def run():
+        return [e["craft_result"] async for e in cp.profit_plan(
+            CraftSpec(mode="profit", item="item"), main._craft_market) if "craft_result" in e]
+
+    card, = asyncio.run(run())
+    assert card["league"] == "Test" and not card.get("price")
+
+
 def test_guide_slot_and_unknowns():
     guide = dict(name="Guide",stages=[dict(slots=dict(ring1=[dict(
         levels=[1,100], wants=["+30 to maximum Life", "+8 to Strength", "unknown example"])]))])

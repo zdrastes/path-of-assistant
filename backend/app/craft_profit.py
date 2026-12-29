@@ -423,7 +423,10 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         async def enrich(card, sale, odds=None):
             craft_cache.annotate(card, sale)
             card["trend"] = sale.get("_trend")
-            card["league"] = (sale.get("market") or {}).get("league")
+            # A rate-limit error can strip the league from the displayed estimate.
+            # Keep the query's actual league so the user can still confirm the previous step.
+            card["league"] = ((sale.get("market") or {}).get("league") or
+                              (sale.get("_basis") or ({},))[0].get("league") or sale.get("_local_league"))
             card["source"] = dict(base=item.get("base_name"), level=parsed.get("item_level"),
                                   rarity=item.get("rarity"), mods=item.get("explicits") or [])
             quotes = ("", {})

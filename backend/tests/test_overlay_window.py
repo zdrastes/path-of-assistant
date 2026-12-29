@@ -424,6 +424,11 @@ class _Window:
 
 @pytest.fixture
 def overlay(monkeypatch):
+    # The Win32 simulator needs the PID output type even on Linux runners.
+    from types import SimpleNamespace
+    import ctypes
+    monkeypatch.setattr(oa, "wt", SimpleNamespace(DWORD=ctypes.c_uint32))
+
     def make(foreground: int, game: int = GAME):
         user32 = _User32(foreground, game)
         monkeypatch.setattr(oa, "IS_WINDOWS", True)

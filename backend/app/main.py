@@ -1634,6 +1634,9 @@ async def _craft_market(item, parsed, value, preview):
         _sale_market(item, parsed, value, preview, craft=True), read(overlay_hub.sale_history.read), read(merchant.store.feedback))
     result = sale_snapshot({**sale, "decision": local_decision(value), "_history": history, "_merchant": receipts},
                            pending=False)
+    if not sale.get("_basis") and price_check_enabled():
+        # A first roll can leave too few searchable stats. Keep the local step ledger usable.
+        result["_local_league"] = await asyncio.to_thread(cached_league)
     return {**sale, **result, "_merchant": receipts}
 
 
