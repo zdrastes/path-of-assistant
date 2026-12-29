@@ -9,6 +9,7 @@ from pathlib import Path
 import mcp_server
 from app import agent
 from app.passive_tree import get_passive_tree
+from app.tool_guides import how_to_answer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import poe2_tool  # noqa: E402
@@ -247,5 +248,6 @@ def test_header_counts_points_spent_not_start_nodes():
 
 def test_trade_instructions_cover_warnings_and_unasked_filters():
     prompt = agent._build_system_prompt("wiki_only", "claude")
-    assert "pass each of its `warnings` on to the user in one line" in prompt
+    rules = " ".join(how_to_answer("trade-link", {"url": "x", "warnings": ["approximate"]}))
+    assert "Pass each of the `warnings` on to the user in one line" in rules
     assert "Do not add filters the user did not ask for" in prompt

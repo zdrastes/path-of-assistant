@@ -45,7 +45,7 @@ TRADE_DATA_URL = TRADE_SITE + "/api/trade2/data/{kind}"
 TRADE_SEARCH_URL = TRADE_SITE + "/trade2/search/poe2/{league}"
 # Keep in step with the FastAPI app version in app/main.py (importing it here would be
 # circular); tests/test_trade.py fails when the two drift apart.
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.13.1"
 # Shape required by GGG's developer docs: {name}/{version} (contact: {contact}).
 HEADERS = {
     "User-Agent": (
@@ -769,6 +769,24 @@ class _WantedStat(NamedTuple):
     implicit_ids: list[str]
 
 
+_SINGLE_RESISTANCE_RE = re.compile(r"#% to (Fire|Cold|Lightning|Chaos) Resistance")
+
+
+def _total_resistance(hit: dict[str, Any], value: dict[str, Any] | None, stats_data: list[dict[str, Any]]) -> dict[str, Any]:
+    """The site's total for a single resistance, instead of the explicit mod alone.
+
+    The explicit mod misses a Topaz Ring, whose resistance is an implicit, and '+#% to all Elemental
+    Resistances'. A total finds every item the explicit mod finds and those too. Not for an upper limit
+    or a negative roll, where a total means something else.
+    """
+    match = _SINGLE_RESISTANCE_RE.fullmatch(hit["text"])
+    if not match or hit["type"] != "explicit" or (value and ("max" in value or value["min"] <= 0)):
+        return hit
+    wanted = f"+#% total to {match.group(1)} Resistance"
+    total = next((e for e in _stat_entries(stats_data) if e["type"] == "pseudo" and e["text"] == wanted), None)
+    return {**hit, "id": total["id"], "ids": [total["id"]], "text": wanted, "type": "pseudo"} if total else hit
+
+
 def _implicit_twins(
     hit: dict[str, Any], stat_type: str | None, by_id: bool, stats_data: list[dict[str, Any]]
 ) -> list[str]:
@@ -1125,6 +1143,8 @@ def build_trade_query(spec: dict[str, Any], data: dict[str, Any]) -> dict[str, A
         if roll_share != 1 and min_value is not None and min_value > 0:
             min_value = _num(round(min_value * roll_share, 1))
         value = _range(min_value, max_value)
+        if not by_id and not stat_type:
+            hit = _total_resistance(hit, value, stats_data)
         ids = hit.get("ids") or [hit["id"]]
         members = [{"id": sid, "disabled": False, **({"value": value} if value else {})} for sid in ids]
         wanted.append(_WantedStat(members, required, _implicit_twins(hit, stat_type, by_id, stats_data) if required else []))

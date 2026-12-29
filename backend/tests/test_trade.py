@@ -322,7 +322,7 @@ def test_turkish_game_text_is_translated_with_the_games_own_table():
     stats = payload["query"]["stats"][0]["filters"]
     assert stats == [
         {"id": "explicit.stat_3299347043", "disabled": False, "value": {"min": 60}},
-        {"id": "explicit.stat_3372524247", "disabled": False, "value": {"min": 30}},
+        {"id": "pseudo.pseudo_total_fire_resistance", "disabled": False, "value": {"min": 30}},
     ]
     assert out["resolved_stats"][0]["translated"] == "+60 to maximum Life"
     assert out["unresolved"] == []
@@ -406,7 +406,7 @@ def test_spanish_game_names_and_mods_translate():
     assert payload["query"]["filters"]["type_filters"]["filters"]["category"] == {"option": "accessory.ring"}
     assert payload["query"]["stats"][0]["filters"] == [
         {"id": "explicit.stat_3299347043", "disabled": False, "value": {"min": 60}},
-        {"id": "explicit.stat_3372524247", "disabled": False, "value": {"min": 30}},
+        {"id": "pseudo.pseudo_total_fire_resistance", "disabled": False, "value": {"min": 30}},
     ]
     assert out["unresolved"] == []
 
@@ -937,3 +937,18 @@ def test_user_agent_has_the_shape_ggg_asks_for():
     assert "oauth" not in agent.lower() and "@" not in agent
     main_py = (Path(trade.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert f'version="{trade.APP_VERSION}"' in main_py
+
+
+def test_single_resistance_searches_the_total():
+    """Issue 66: the explicit mod alone missed rings whose resistance is an implicit or an all-resistance mod."""
+    def search(stat):
+        return build_trade_query({"category": "Ring", "stats": [stat]}, DATA)["query"]["query"]["stats"][0]["filters"][0]
+
+    for text in ("+25% to Fire Resistance", "fire res 25%"):
+        assert search(text) == {"id": "pseudo.pseudo_total_fire_resistance", "disabled": False, "value": {"min": 25}}
+    # One mod source asked for, a negative roll or an upper limit: the mod itself
+    for stat in ({"text": "+25% to Fire Resistance", "type": "explicit"}, "-10% to Fire Resistance", "explicit.stat_3372524247 25",
+                 {"text": "+#% to Fire Resistance", "min": 5, "max": 30}):
+        assert search(stat)["id"] == "explicit.stat_3372524247"
+    # The site has no total in this data: nothing changes
+    assert search("+25% to Lightning Resistance")["id"] == "explicit.stat_1671376347"

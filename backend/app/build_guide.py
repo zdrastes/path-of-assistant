@@ -276,9 +276,14 @@ def suggest_stage(guide: dict[str, Any], level: int) -> int:
     if all(ranges):
         # Where two stages share a level, the later one
         return max((i for i, r in enumerate(ranges) if r and r[0] <= level), default=0)
+    # Often only the stages before the endgame are named by level ('Lvl 23-46', then 'Early Endgame')
+    inside = [i for i, r in enumerate(ranges) if r and r[0] <= level <= r[1] < 100]
+    if inside:
+        return inside[-1]
     want = next((act for top, act in ((15, 1), (32, 2), (44, 3), (59, 4), (80, 20)) if level <= top), 30)
     orders = [_stage_order(s) for s in guide["stages"]]
-    return min(range(len(orders)), key=lambda i: abs(orders[i] - want))
+    # Of equally near stages, the last one whose levels have begun
+    return min(range(len(orders)), key=lambda i: (abs(orders[i] - want), -i if ranges[i] and ranges[i][0] <= level else 1))
 
 
 _ALIASES = {

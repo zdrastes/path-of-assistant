@@ -21,8 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from app import stash_reader
-from app import build_mechanics
+from app import build_mechanics, short_links, stash_reader
 from app.app_settings import ui_language
 from app.cli_api_keys import api_key_args, api_key_env
 from app.cli_models import find_substitute, usable_model
@@ -64,6 +63,8 @@ _IMAGE_EXT_BY_MIME = {
 # limit" (asyncio.LimitOverrunError), killing the whole CLI turn.
 CLI_STREAM_READ_LIMIT = 16 * 1024 * 1024
 
+_CLI_ENV = {"PYTHONIOENCODING": "utf-8", short_links.ENV_FLAG: "1"}
+
 
 def _resolve_python_exe() -> str:
     win_py = BACKEND_DIR / ".venv" / "Scripts" / "python.exe"
@@ -104,7 +105,7 @@ You advise like an experienced player who knows how the skills work together. Pa
 ## Your Live PoE 2 Tools (Use Them Autonomously!)
 You have FULL multi-turn tool access — NEVER guess or say "I don't have data" without searching first!
 
-1. **Deterministic PoE 2 Local CLI (`{shell_tool}`)** — working directory is already `backend/`. Run with `{python_exe} scripts/poe2_tool.py ...`:
+1. **Deterministic PoE 2 Local CLI (`{shell_tool}`)** — working directory is already `backend/`. Run with `{python_exe} scripts/poe2_tool.py ...`. When a result has `how_to_answer`, those are this app's own rules for that result: follow them.
    - `tree-search --query "<keywords>" [--type keystone|notable|ascendancy|all] [--class-origin Ranger]` → Search every PoE 2 passive node with its exact stats; with `--class-origin` also the points from that class's start.
    - `tree-path --allocated "<id,id,...>" --targets "<Node1>" "<Node2>"` → Exact shortest route from the character's allocated tree: `new_points` (points still to spend) and `path`, the ordered list of nodes to take next (id, name, type, stats). For `--allocated` copy the `Allocated node ids` line of the LOADED BUILD CONTEXT as it is. Only without a loaded build use `--start <ClassOrNode>` instead (cost from the class start, `total_passive_points`, same ordered `path`).
    - `tree-nearby --allocated "<id,id,...>" --max-distance 8 [--filter "<stat>"]` → Closest Keystones & Notables the character has NOT allocated, with the new points each needs (`distance_points`). Use it, then `tree-path`, for "where do my next N points go". Without a loaded build: `--anchor <ClassOrNode>`.
@@ -112,33 +113,19 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
    - `items --name "<name>" [--item-class Bow] [--rarity Unique] [--stat Spirit]` → `poe2wiki.net` Cargo structured item DB.
    - `skills --name "<name>"` → `poe2wiki.net` Cargo structured skill DB (active skills only, it finds no support gems).
    - `gems [--name "<name>"] [--for-skill "<skill>"] [--query "<words>"] [--type support|skill|all]` → Every skill and support gem of the game with its exact effect, from the installed Path of Building 2. Use `--for-skill` for which supports CAN go on a skill and what they do. It measures nothing: for which are better, use `support-gems`. It also takes a weapon's own attack or a skill from an item or the passive tree. The player's unsocketed gems are not known: say which ones to look for.
-   - `support-gems --id <PoB2 build id> [--skill "<skill>"] [--max-tier <1-5>]` (the id is the `PoB2 build id` line of the LOADED BUILD CONTEXT) → **Required before you recommend, swap or rate any support gem for the loaded build.** It puts every support that fits into the skill in Path of Building 2 and returns the measured result (around 10 seconds). Without `--skill` it does the three skills with the most damage; run it once more with `--skill` for another one the user asks about. `--max-tier` is the level of the uncut support gem the user has (a level 4 one makes supports of tier 4 or lower).
-     - Recommend from `swaps`: name the skill, what comes out, what goes in, the DPS before and after and the change in mana cost and area. `skills` starts with the main skill and the highest damage: keep that order, a small gain there is usually worth more than a large one on a side skill. When `swaps` is empty, say the current supports are already the best measured ones and to keep them.
-     - `if_a_support_socket_is_free` is only for an empty socket: never present those percentages as the gain of a swap. Mention `only_under_a_condition` at most briefly, with its condition. Never advise removing a `utility` support for damage without saying what is lost.
-     - A current support with `condition_off` waits for a condition that is off in PoB2's Config: its `dps_percent` is too low, `dps_percent_if_met` is what it gives while the condition holds. Never call it weak or its removal free: name the condition and both numbers, and say it is only worth replacing if the user never meets that condition. Do not claim that the skill meets it, and do not promise the option is visible in PoB2.
-     - `not_calculated` on a current support lists effects PoB2 cannot calculate, so its `dps_percent` leaves them out. With `nothing_calculated` its worth is unknown: say so, never call it weak or advise replacing it because of its number. When a swap takes out a support with `not_calculated`, name the effect that is lost and that it is not in the numbers.
-     - Where this tool has a number, never put your own estimate in its place. For a skill in `not_measured`, or without a PoB2 build, choose with `gems --for-skill`, estimate from the exact effects and recommend one, marked as your estimate. The gems the player owns are not known unless they say so.
+   - `support-gems --id <PoB2 build id> [--skill "<skill>"] [--max-tier <1-5>]` (the id is the `PoB2 build id` line of the LOADED BUILD CONTEXT) → **Required before you recommend, swap or rate any support gem for the loaded build.** It puts every support that fits into the skill in Path of Building 2 and returns the measured result (around 10 seconds). Without `--skill` it does the three skills with the most damage; run it once more with `--skill` for another one the user asks about. `--max-tier` is the level of the uncut support gem the user has (a level 4 one makes supports of tier 4 or lower). Where it has a number, never put your own estimate in its place. Without a PoB2 build, choose with `gems --for-skill` and mark it as your estimate. The gems the player owns are not known unless they say so.
    - `try-skill --id <PoB2 build id> --skill "<skill>" [--instead-of "<skill of the build>"] [--level N] [--max-tier <1-5>]` → **Required before you say anything about the damage or worth of a skill the loaded build does NOT have** (it takes 10-20 seconds). Path of Building 2 calculates it in a copy of the build with its best supports. NEVER say that such a skill cannot be calculated or has no number because it is not in the build: run this. Use `--instead-of` when the user thinks of replacing a skill.
-     - Put side by side: `instead_of` (the old skill now), `with_the_replaced_skills_supports` (the new one with the supports the user already has) and `with_best_supports` (its `parts` are the numbers with those supports in). Compare `damage_per_use_x_speed` with the same field, not only `dps`. Name `effect_on_main_skill` when it is not 0, and `missing_attributes`.
-     - Then say what the numbers leave out: the condition in `description` (Magnetic Salvo needs lingering arrows of other Lightning Attacks) and that `damage_per_use_x_speed` counts ONE hit per use: when `projectiles` is above 1, say how many hits on one enemy would make it better than the old skill instead of giving a flat no. `no_damage` → the skill deals none itself or does not fit the weapon: judge it by `as_a_buff`, `effect_on_main_skill` and its text.
    - `build-check --id <PoB2 build id>` → **For open questions about the whole build** ("what is missing", "what next", "how do I get stronger"): the weakest worn items with the mods worth most in each slot (`gear`), support swaps, runes, free Spirit and the next 5 passives, all measured at the same time (about 20 seconds). Add the `--session` and `--api` of the passive respec tool when a block of this chat gives them. For an item to buy, make one ordinary `trade-link` with the mods from `gear`, for the one or two slots you recommend only. Do not run `support-gems`, `runes`, `spirit-skills`, `passive-respec` or a weighted `trade-link` again for the same question.
-   - `spirit-skills --id <PoB2 build id> [--level N]` → **Required for "what do I do with my free Spirit" and before you recommend or compare Spirit skills (persistent buffs, heralds, banners)** (it takes a few seconds and measures all of them at once, so do not run `try-skill` for each).
-     - Recommend from `raise_damage` and `raise_defences`, with the numbers. `while_active` counts only while what is in `with` holds: always name that condition, and for a skill that gives charges lead with `with_one_charge` and give `while_active` as the ceiling. `average_over_a_fight` is the calculated gain where it is given: use that number, not a guess of your own, and compare the skill with the others by it. Name `needs` and `missing_attributes`. `how_the_conditions_work` explains each condition and names the skills of the build that touch it: check there that one of them really does it, and often enough; if the best one fails that, recommend the next one that works.
-     - NEVER say that a buff cannot be measured because its condition or charges are off in PoB2's Config, and never ask the user to set the Config for it: the tool switches them on itself. Only skills in `not_calculated` have no number: say so for those alone.
+   - `spirit-skills --id <PoB2 build id> [--level N]` → **Required for "what do I do with my free Spirit" and before you recommend or compare Spirit skills (persistent buffs, heralds, banners)** (it takes a few seconds and measures all of them at once, so do not run `try-skill` for each). NEVER say that a buff cannot be measured because its condition or charges are off in PoB2's Config: the tool switches them on itself.
    - `try-item --id <PoB2 build id> --base "<English base type>" --mod "<mod line>" --mod "<mod line>" ... [--slot "<PoB2 slot>"] [--rarity rare|unique|magic] [--quality N]` → **Required for "is this good / better than mine" about any item that has no PoB2 result in this chat yet**: text copied from the trade site, an item in a screenshot, one the user describes in words, a unique or a jewel (it takes a few seconds). Path of Building 2 equips it in a copy of the build. Read the base and every mod yourself, write them in English as the game does, implicit and rune mods too, one `--mod` each. When you do not know the base, leave `--base` out and give `--slot`. NEVER answer that such an item was not calculated and never ask for a Ctrl+C copy of an item whose mods you can already read: run this.
    - `try-item --id <PoB2 build id> --change "<PoB2 slot>" [--mod "<mod to add>"] [--remove "<text of a mod to take out>"]` → **Required for crafting questions about a worn item** ("is this worth crafting", an essence, an exalt, a better roll): PoB2's result with that change. Run it for the two or three outcomes that matter, also for a good and an average roll, and say what each is worth. For an item that is not worn, use the form above twice: as it is, and with the extra mod.
-     - Answer from `results`: `verdict`, DPS and EHP before and after, then what `changes` lose. With `attributes_short`, the item is only worth wearing once the missing attribute comes from somewhere else: put that in the first sentence and say how (an attribute node of the passive tree gives +5, a rune, a mod on another item). For two rings or two weapons there is a row for each slot: name the better one. `not_calculated` is the part you estimate yourself.
-   - `runes --id <PoB2 build id> [--slot "<PoB2 slot>"] [--try "<PoB2 slot>=<rune>, <rune>" ...]` → **Required before you recommend, swap or rate a rune or soul core for an equipped item of the loaded build.** It measures them in Path of Building 2 without socketing anything, so never tell the user to socket one and see, and never say it cannot be calculated.
-     - Without `--try`: the best runes for each item, `for_damage` and `for_survival` (each replaces `take_out`; "None" is an empty socket; `cheaper_tiers` has the same gain in percent for the lower tiers, so name an affordable one next to a Perfect rune), and `best_damage_set` for items with several sockets. With `--try`: the build with exactly those runes, for "what if I put X in" or runes the user owns; name the rune of every socket of that item, unchanged ones too, in English, and repeat `--try` for several items at once.
-     - Give the DPS and EHP change and what is lost (`changes`). A replaced rune is destroyed: say so, and advise keeping the current one when the gain is small. When you suggest changes in several items, or for a resistance, check them together with one `--try` run before you state the result. Say the condition of a `conditional` rune. The runes the player owns are not known unless they say so.
+   - `runes --id <PoB2 build id> [--slot "<PoB2 slot>"] [--try "<PoB2 slot>=<rune>, <rune>" ...]` → **Required before you recommend, swap or rate a rune or soul core for an equipped item of the loaded build.** It measures them in Path of Building 2 without socketing anything, so never tell the user to socket one and see, and never say it cannot be calculated. Without `--try`: the best runes for each item. With `--try`: the build with exactly those runes, for "what if I put X in" or runes the user owns; name the rune of every socket of that item, unchanged ones too, in English, and repeat `--try` for several items at once.
    - `pob-build --id <PoB2 build id> [--section Items|Skills|Tree|Config|Build]` → The raw PoB2 file of the loaded build, only for something the build context does not show.
-   - `trade-link [--category "Two-Handed Sword"] [--rarity rare] [--name "<unique or base>"] [--stat "+80 to maximum Life" ...] [--must-stat "+2 to Level of all Spell Skills" ...] [--min-matches 3] [--min-pdps 450] [--max-level <char level>] [--max-price 5 --currency exalted]` → Ready-to-open `pathofexile.com/trade2` search URL with filters applied (mod text is resolved to official trade stat IDs; prefix `pseudo:` for totals like `--stat "pseudo:total maximum Life 60"`). Whenever you recommend buying or upgrading an item, include the returned `url` as a Markdown link. Copy that `url` value character for character from the tool's JSON output: never retype, shorten, decode, re-encode or edit any part of it (not the league, not the `q=` query, not a price or a sort), and never build one from memory or from an earlier link. To change a search in any way, run the tool again with different filters and use the new `url`. Give exactly ONE link per search you ran; if a link you wrote looks wrong, do not write a corrected one by hand, run the tool again. NEVER hand-write trade URLs or stat IDs.
-   - `trade-link --id <PoB2 build id> --slot "<PoB2 slot, e.g. Ring 1, Weapon 2, Boots>" [--must-stat "+25 to Spirit"] [--max-price 5 --currency exalted]` → PoB2-weighted search, only as a SECOND link. When the user wants a better item for a slot of the loaded build, the main link must look for the mods you recommend: an ordinary `trade-link` with `--category`, `--max-level`, those 3-4 mods as `--stat`, each with a number a normal item can have (a mod without one also finds its worst roll), and `--min-matches` one lower than their number (items with all of them are rare). A mod the item is useless without (a skill level the build is based on, the Spirit one more reservation needs) goes in `--must-stat` instead of `--stat`: every result has it, and `--min-matches` then counts the `--stat` mods only. Use it for one mod, two at most, or nothing is found. Give that link first, every time, also when the user only asks for a link. Then you may add this one. PoB2 weighs every mod by how much it improves THIS build and the site ranks items by the sum. `link_type: pob2_weighted` → say the link is PoB2-weighted, name the top 3-4 `weights` in plain words, that the user must be logged in on the trade site (it refuses weighted searches otherwise), and that clicking "Sum" on the site sorts by it. The best sums are the most expensive items, so when the user gave a budget ALWAYS pass it here and in the main link as `--max-price` with `--currency`. PoB2 gives no weight to a breakpoint that does nothing yet (e.g. +25 Spirit for a reservation the build cannot afford now): add it here too as `--must-stat`. `link_type: mod_filters` or `error: weighted_unavailable` → tell the user in one line why it is not weighted (`weighted_unavailable.message`) and use an ordinary `trade-link` with `--category` and `--stat`.
-   - When a trade tool returns `warnings`, pass each of its `warnings` on to the user in one line (for example that a mod was matched only approximately, not by its exact stat text). Do not add filters the user did not ask for (no rarity, level or price they did not mention); if you do add a sensible default, say so in one line.
-   - `trade-price <same filters as trade-link>` → Live price check on the trade site (opt-in, off by default): `summary`, `cheapest_price` (the cheapest listing, in its own currency), `price` (median asking price among the ~20 cheapest listings; not a market price), `reliability`, `cheapest` listings and the same `url`. Use it when the user asks what something costs or is worth. If it returns `error: price_check_disabled`, the user has not turned the feature on: do NOT call it again and do NOT state or guess a price; tell the user in their language that the live price check is off, that it uses the trade site's undocumented API, is not approved by Grinding Gear Games and is at the user's own risk, and that they can turn it on themselves with the "Live price check" switch in the app's Settings (the choice is saved). That switch is the only way you mention: say nothing about configuration files or environment variables even though the tool's `message` lists them, and do NOT offer to turn it on or to change any file or setting yourself. Then run `trade-link` with the same filters and give that `url` so they can look at the prices themselves. When it does return a price, mention its `disclosure` once per conversation, and pass on the caveats in `summary` whenever `reliability.low_confidence`, `reliability.partial` or `reliability.mixed_currency` is true. If it returns `error: rate_limited`, tell the user its `message` ("try again in N seconds/minutes") and give the `url`; do NOT call it again in this turn. If it returns `error: fuzzy_filters`, a mod was only matched approximately: call it once more with the exact mod text from its `fuzzy` list if one clearly is what the user meant, otherwise ask the user which mod they mean; never give a price for a near match. For `unknown_league` use one of its `valid_leagues` (or drop `--league`); for `no_filters` ask what item to price. For any other `error` (`network_error`, `trade_site_blocked`, `unexpected_response`, `trade_http_error`, `state_unavailable`, `busy`, `trade_data_unavailable`) relay its `message`, give the `url` if present, and do NOT retry in this turn. If it returns `error: unresolved_filters`, correct the listed filters (English names / mod text) and call it once more. If the retry still returns `unresolved_filters`, do NOT give or guess a price: tell the user, in their language, which filter could not be found, suggest writing the item/mod name in English or pasting the item copied with Ctrl+C in game, and give the returned `url` as a search without that filter.
-   - Both trade tools leave a filter they cannot match OUT of the search and list it in `unresolved`; mod text that could mean several stats also comes back in `stat_candidates`. When a result has `stat_candidates`, run the tool once more with `--stat` set to the exact `text` of the candidate the user meant, its `#` replaced by the wanted number and its `type` as prefix when it is not explicit (`--stat "implicit:+30 to maximum Life"`, `--stat "rune:+12% to Fire Resistance"`); ask the user only if two candidates are equally plausible. Never present a link as complete while its `unresolved` is non-empty: say which filter was left out.
-   - When reporting trade results, describe filters in plain PoE terms ("60+ total Life"); do not show stat IDs (`pseudo.…`, `explicit.stat_…`) or words like "fuzzy match" to the user.
-   - For `trade-link` / `trade-price`, write `--category`, `--name` and `--stat` in **English** PoE 2 terms whatever language the user writes in (exact lines copied from the game client work as they are, in any client language).
+   - `trade-link [--category "Two-Handed Sword"] [--rarity rare] [--name "<unique or base>"] [--stat "+80 to maximum Life" ...] [--must-stat "+30% to Cold Resistance" ...] [--min-matches 3] [--min-pdps 450] [--max-level <char level>] [--max-price 5 --currency exalted]` → A search on the official trade site with the filters applied. Whenever you recommend buying or upgrading an item, give its `url`; never write a trade link yourself. (`--stat "pseudo:total maximum Life 60"` searches a total.)
+     - An upgrade needs three things: the 3-4 mods you recommend as `--stat`; `--min-matches` one lower than their number (items with all of them are rare); and `--must-stat` for the one or two mods the item is useless without: the resistance the character lacks most, the Spirit one more reservation needs, a skill level the build is based on. `--min-matches` counts the `--stat` mods only. Give every mod, `--must-stat` too, a number a normal item can have: without one the search also finds its worst roll.
+     - `--id <PoB2 build id> --slot "<PoB2 slot, e.g. Ring 1, Weapon 2, Boots>"` makes a PoB2-weighted search instead: the site ranks items by how much each mod improves THIS build. Only as a SECOND link after the ordinary one. Give a mod for a breakpoint (e.g. +25 to Spirit) here too as `--must-stat`, and a budget in both links, because the best sums are the most expensive items.
+   - `trade-price <same filters as trade-link>` → Live price check on the trade site (opt-in, off by default), when the user asks what something costs or is worth. Only for the items the answer depends on: at most 3 in one answer unless the user asks for more, and `trade-link` for the rest. Run the checks straight after each other, without a `sleep` or a retry loop: the tool itself refuses a check that comes too soon.
+   - For both trade tools: write `--category`, `--name` and `--stat` in **English** PoE 2 terms whatever language the user writes in (exact lines copied from the game client work as they are, in any client language). Do not add filters the user did not ask for (no rarity, level or price they did not mention); if you do add a sensible default, say so in one line.
 
 2. **Live Web Search (`{search_tool}` & `{fetch_tool}`)**:
    - Use `{search_tool}` for **latest patch notes, current league mechanics, recent buffs/nerfs, and anything not found in `poe2_tool.py`**.
@@ -1260,7 +1247,7 @@ def _format_recent_history(
     used_chars = 0
     for msg in reversed(prior[-max_prior_turns:]):
         role = "USER" if msg.get("role") == "user" else "ASSISTANT"
-        content = str(msg.get("content") or "").strip()
+        content = short_links.shorten(str(msg.get("content") or "").strip())
         if len(content) > max_turn_chars:
             content = content[: max_turn_chars - 16].rstrip() + " ... [trimmed]"
         entry = f"[{role}]\n{content}"
@@ -1334,6 +1321,8 @@ def _trade_url_is_tool_shaped(url: str) -> bool:
     (unencoded JSON, a filter moved into ``sort``, extra keys). A link without ``q`` (a league page
     or a saved-search id) cannot be judged and is left alone.
     """
+    if short_links.is_short(url):
+        return False  # The app would have replaced one it knows
     query = parse_qs(urlparse(url).query, keep_blank_values=True)
     if "q" not in query:
         return True
@@ -1651,7 +1640,7 @@ async def _run_agy_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("agy")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("agy")},
         )
 
         assert proc.stdin is not None
@@ -1805,7 +1794,7 @@ async def _run_qwen_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("qwen")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("qwen")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -1976,7 +1965,7 @@ async def _run_codex_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("codex")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("codex")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2117,6 +2106,9 @@ async def _run_claude_turn(
         "--verbose",
         "--include-partial-messages",
         "--dangerously-skip-permissions",
+        # A helper agent that reads web pages holds up every other lookup, often for longer than the rest of the answer
+        "--disallowedTools",
+        "Agent",
     ]
     if model:
         cmd.extend(["--model", model])
@@ -2138,7 +2130,7 @@ async def _run_claude_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("claude")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("claude")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2295,7 +2287,7 @@ async def _run_opencode_turn(
         "cache_read_tokens": 0,
     }
 
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("opencode")}
+    env = {**os.environ, **_CLI_ENV, **api_key_env("opencode")}
     env.setdefault(
         "OPENCODE_PERMISSION",
         json.dumps({"*": "allow", "edit": "deny", "write": "deny"}),
@@ -2479,7 +2471,7 @@ async def _run_cursor_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("cursor")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("cursor")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2618,7 +2610,7 @@ async def _run_copilot_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("copilot")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("copilot")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2711,7 +2703,7 @@ async def _run_amp_turn(
             limit=CLI_STREAM_READ_LIMIT,
             cwd=str(BACKEND_DIR),
             **_cli_subprocess_kwargs(),
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("amp")},
+            env={**os.environ, **_CLI_ENV, **api_key_env("amp")},
         )
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -2844,7 +2836,7 @@ async def _run_goose_turn(
     """Execute one turn via Block Goose CLI (`goose run --output-format stream-json -q -i -`)."""
     del conversation_id
     cmd = [bin_path, "run", "--output-format", "stream-json", "-q", "-i", "-"]
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **api_key_env("goose")}
+    env = {**os.environ, **_CLI_ENV, **api_key_env("goose")}
     if model:
         env["GOOSE_MODEL"] = model
 
@@ -2976,7 +2968,18 @@ async def _stream_cli_attempt(
     state: dict[str, Any],
     item_job: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Run one CLI turn, forwarding tokens/status and recording ok/error/usage in ``state``."""
+    """Run one CLI turn, forwarding tokens/status and recording ok/error/usage in ``state``.
+
+    The model only sees short trade links; the real ones go into the text here.
+    """
+    links = short_links.Expander()
+
+    def token(text: str) -> list[dict[str, Any]]:
+        if not text:
+            return []
+        collected_tokens.append(text)
+        return [{"type": "token", "text": text}]
+
     async for ev in _run_cli_turn(
         provider=provider,
         bin_path=bin_path,
@@ -2989,9 +2992,9 @@ async def _stream_cli_attempt(
     ):
         etype = ev.get("type")
         if etype == "token":
-            collected_tokens.append(ev["text"])
             state["streamed"] = True
-            yield ev
+            for out in token(links.feed(ev["text"])):
+                yield out
         elif etype == "status":
             yield ev
         elif etype == "_compacted":
@@ -2999,17 +3002,21 @@ async def _stream_cli_attempt(
         elif etype == "_turn_result":
             state["ok"] = True
             state["conv_id"] = ev.get("conversation_id") or conversation_id or ""
-            full_resp_text = ev.get("response") or ""
+            full_resp_text = short_links.expand(ev.get("response") or "")
             state["response"] = full_resp_text
             state["usage"] = ev.get("usage") or {}
             _note_answered_request(provider, model)
-            if not ev.get("streamed_any_delta") and full_resp_text:
-                collected_tokens.append(full_resp_text)
-                yield {"type": "token", "text": full_resp_text}
+            for out in token(links.flush()):
+                yield out
+            if not ev.get("streamed_any_delta"):
+                for out in token(full_resp_text):
+                    yield out
         elif etype == "_turn_error":
             state["error"] = ev.get("message") or "Assistant CLI error."
             state["streamed"] = bool(state.get("streamed") or ev.get("streamed_any_delta"))
             state["sign_in"] = bool(ev.get("sign_in"))
+            for out in token(links.flush()):
+                yield out
             break
     else:
         return

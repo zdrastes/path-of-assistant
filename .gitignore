@@ -45,6 +45,7 @@ backend/data/server_port.txt
 backend/data/server.pid
 backend/data/trade_data_cache.json*
 backend/data/craft_weights.local.json
+backend/data/trade_links/
 backend/data/item_icons/
 backend/data/pob_gems.json
 backend/data/wiki_mechanics.json

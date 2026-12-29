@@ -29,7 +29,9 @@ import {
   MessageSquare,
   Minimize2,
   Network,
+  PanelBottom,
   PanelLeft,
+  PanelRight,
   Plus,
   RefreshCw,
   Send,
@@ -336,6 +338,36 @@ function computeMaxChatWidth(sidebarOpen: boolean): number {
   );
 }
 
+const CHAT_BELOW_KEY = "poa_chat_below_v1";
+// The chat below the build: its share of the window height
+const DEFAULT_CHAT_SHARE = 0.45;
+const MIN_CHAT_SHARE = 0.25;
+const MAX_CHAT_SHARE = 0.75;
+// Room the build view needs at its normal size with the stats beside the gear
+const STAGE_FIT_WIDTH = 780;
+const STAGE_FIT_HEIGHT = 500;
+const MAX_STAGE_ZOOM = 1.6;
+
+/** With the chat below, the build view is wide: it is shown larger until it fills the room. */
+function useStageFit(active: boolean) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState({ wide: false, zoom: 1 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!active || !el) return;
+    const observer = new ResizeObserver(() => {
+      // Without the padding, and with room for the scroll bar whether it shows or not
+      const width = el.offsetWidth - 44;
+      const zoom = Math.min(MAX_STAGE_ZOOM, width / STAGE_FIT_WIDTH, (el.offsetHeight - 16) / STAGE_FIT_HEIGHT);
+      const next = { wide: width >= STAGE_FIT_WIDTH, zoom: Math.max(1, Math.floor(zoom * 20) / 20) };
+      setFit((prev) => (prev.wide === next.wide && prev.zoom === next.zoom ? prev : next));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [active]);
+  return { ref, wide: active && fit.wide, zoom: active && fit.wide ? fit.zoom : 1 };
+}
+
 interface EnvGroup {
   envKey: string;
   envTitle: string;
@@ -400,6 +432,33 @@ export default function ChatInterface() {
   // Resizable Right Chat Panel State (clamped so Build Stage never collapses)
   const [chatWidth, setChatWidth] = useState(DEFAULT_CHAT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
+  // Optional: the chat below the build instead of beside it, for narrow or tall windows
+  const [chatBelow, setChatBelow] = useState(false);
+  const [chatShare, setChatShare] = useState(DEFAULT_CHAT_SHARE);
+  const isChatBelow = chatBelow && buildStageOpen;
+  const stageFit = useStageFit(isChatBelow);
+  // The skill cards need the whole width, so there the stats stay on top.
+  // (a build without PoB2 stats has nothing to put there).
+  const pobStats = loadedBuild?.pob_stats;
+  const hasStats = Boolean(pobStats?.offence || pobStats?.defence || pobStats?.resistances);
+  const statsBeside = stageFit.wide && workspaceTab === "equipment" && hasStats;
+
+  useEffect(() => {
+    try {
+      setChatBelow(window.localStorage.getItem(CHAT_BELOW_KEY) === "1");
+    } catch {
+      // Storage unavailable: the chat stays beside the build
+    }
+  }, []);
+
+  const toggleChatBelow = () => {
+    setChatBelow(!chatBelow);
+    try {
+      window.localStorage.setItem(CHAT_BELOW_KEY, chatBelow ? "0" : "1");
+    } catch {
+      // Not remembered, but it still works until the app is closed
+    }
+  };
 
   // Chat State
   const [messages, setMessages] = useState<UIMessage[]>([]);
@@ -460,16 +519,20 @@ export default function ChatInterface() {
     return () => window.removeEventListener("resize", clampWidth);
   }, [sidebarOpen]);
 
-  // Drag-resize handler for right chat panel
+  // Drag-resize handler for the chat panel
   useEffect(() => {
     if (!isResizing) return;
     const onMouseMove = (e: MouseEvent) => {
+      if (isChatBelow) {
+        setChatShare(Math.min(MAX_CHAT_SHARE, Math.max(MIN_CHAT_SHARE, 1 - e.clientY / window.innerHeight)));
+        return;
+      }
       const maxW = computeMaxChatWidth(sidebarOpen);
       const nextW = Math.min(maxW, Math.max(MIN_CHAT_WIDTH, window.innerWidth - e.clientX));
       setChatWidth(nextW);
     };
     const onMouseUp = () => setIsResizing(false);
-    document.body.style.cursor = "col-resize";
+    document.body.style.cursor = isChatBelow ? "row-resize" : "col-resize";
     document.body.style.userSelect = "none";
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
@@ -479,7 +542,7 @@ export default function ChatInterface() {
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
     };
-  }, [isResizing, sidebarOpen]);
+  }, [isResizing, sidebarOpen, isChatBelow]);
 
   useEffect(() => {
     (async () => {
@@ -1047,6 +1110,9 @@ export default function ChatInterface() {
         ? {
             title: loadedBuild.title,
             url: loadedBuild.url,
+            // As on the tree tab: some passives are different ones for each class
+            class_name: treeClass,
+            ascendancy: treeAscendancy,
             tags: loadedBuild.tags,
             guide_notes: loadedBuild.guide_notes,
             pob_stats: loadedBuild.pob_stats,
@@ -1339,7 +1405,12 @@ export default function ChatInterface() {
   const memSummary = summarizeMemory(activeMemory, t, locName);
   const activeVariant =
     loadedBuild?.variants?.[activeVariantIdx] || loadedBuild?.variants?.[0] || null;
-  const isWideChat = chatWidth >= Math.min(540, computeMaxChatWidth(sidebarOpen) - 20);
+  const isWideChat = isChatBelow
+    ? chatShare > 0.6
+    : chatWidth >= Math.min(540, computeMaxChatWidth(sidebarOpen) - 20);
+  const chatSizeTip = isChatBelow
+    ? t(isWideChat ? "nav.chat_shorter" : "nav.chat_taller")
+    : t(isWideChat ? "nav.chat_collapse" : "nav.chat_expand");
 
   const treeKey = `${treeClass}:${treeAscendancy}:${lang}`;
   useEffect(() => {
@@ -1460,10 +1531,16 @@ export default function ChatInterface() {
   const activePassiveHighlight = hoveredPassive ?? pinnedPassive;
 
   return (
-    <div className="vaal-bg flex h-screen overflow-hidden">
+    <div
+      className={`vaal-bg h-screen overflow-hidden ${
+        isChatBelow
+          ? `grid grid-rows-[minmax(0,1fr)_auto_auto] ${sidebarOpen ? "grid-cols-[auto_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]"}`
+          : "flex"
+      }`}
+    >
       {/* Left Environments & Sessions Sidebar */}
       {sidebarOpen && (
-        <aside className="flex w-60 shrink-0 flex-col border-r border-[#2a1618] bg-[#080506]/95">
+        <aside className="row-span-3 flex min-h-0 w-60 shrink-0 flex-col border-r border-[#2a1618] bg-[#080506]/95">
           <div className="flex items-center justify-between border-b border-[#2a1618] px-3 py-3">
             <div className="flex items-center gap-1.5">
               <FolderKanban className="h-3.5 w-3.5 text-[#dfba78]" />
@@ -1590,7 +1667,7 @@ export default function ChatInterface() {
 
       {/* Main Visual Build Workspace (collapsible, chat-first by default) */}
       {buildStageOpen && (
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* Top Bar + Build Import: labels give way first, then the import field gets its own row */}
           <header className="[container-type:inline-size] shrink-0 border-b border-[#2a1618] bg-[#090607]/90 px-3 py-2 backdrop-blur-md">
             <div className="flex flex-nowrap items-center gap-1.5 [@container(max-width:559px)]:flex-wrap">
@@ -1782,7 +1859,12 @@ export default function ChatInterface() {
           </div>
 
           {/* Görsel Build Sahnesi */}
-          <div key={workspaceTab} className="flex-1 overflow-y-auto px-4 py-2">
+          <div key={workspaceTab}
+            ref={stageFit.ref}
+            className={`min-h-0 flex-1 overflow-y-auto px-4 py-2 ${
+              isChatBelow ? "[--tree-height:max(340px,calc(100cqh-112px))] [container-type:size]" : ""
+            }`}
+          >
             {workspaceTab === "history" ? (
               <SaleHistory revision={historyRevision} workspace />
             ) : workspaceTab === "craft" ? (
@@ -1854,7 +1936,12 @@ export default function ChatInterface() {
                 </button>
               </div>
             ) : (
-              <div className="mx-auto flex w-full max-w-[600px] flex-col">
+              <div
+                className={`mx-auto ${stageFit.wide ? "w-[780px]" : "w-full max-w-[600px]"} ${
+                  statsBeside ? "grid grid-cols-[270px_minmax(0,1fr)] grid-rows-[auto_1fr] items-start gap-x-4" : "flex flex-col"
+                }`}
+                style={stageFit.zoom > 1 ? { zoom: stageFit.zoom } : undefined}
+              >
                 {/* 3-Card PoE Character Summary Grid (poe.ninja / pobb.in style — zero wrapping/jumping) */}
                 {loadedBuild.pob_stats &&
                   (loadedBuild.pob_stats.offence ||
@@ -1867,7 +1954,7 @@ export default function ChatInterface() {
                     const keystones = activeVariant.passives?.keystones ?? [];
                     return (
                       <div className="mb-1.5 space-y-1.5">
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className={`grid gap-2 ${statsBeside ? "grid-cols-1" : "grid-cols-3"}`}>
                           {/* Card 1: Offence */}
                           <div className="rounded-lg border border-[#2f1a1c] bg-[#0e0809]/95 px-2.5 py-1.5">
                             <div className="flex items-center justify-between gap-1 text-[9.5px] font-medium uppercase tracking-wider text-[#8c7873]">
@@ -2089,24 +2176,26 @@ export default function ChatInterface() {
                     );
                   })()}
 
-                {workspaceTab === "equipment" ? (
-                  <EquipmentPaperdoll
-                    items={activeVariant.items}
-                    swapItems={activeVariant.swap_items}
-                    activeWeaponSet={activeVariant.weapon_set}
-                    sessionId={activeSessionId}
-                    variantIdx={activeVariantIdx}
-                    onSelectElement={attachElement}
-                  />
-                ) : (
-                  <SkillsGrid
-                    sessionId={activeSessionId}
-                    variantIdx={activeVariantIdx}
-                    skills={activeVariant.skills}
-                    gemRequirements={activeVariant.gem_requirements}
-                    onSelectElement={attachElement}
-                  />
-                )}
+                <div className={statsBeside ? "col-start-2 row-span-2 row-start-1 min-w-0" : "contents"}>
+                  {workspaceTab === "equipment" ? (
+                    <EquipmentPaperdoll
+                      items={activeVariant.items}
+                      swapItems={activeVariant.swap_items}
+                      activeWeaponSet={activeVariant.weapon_set}
+                      sessionId={activeSessionId}
+                      variantIdx={activeVariantIdx}
+                      onSelectElement={attachElement}
+                    />
+                  ) : (
+                    <SkillsGrid
+                      sessionId={activeSessionId}
+                      variantIdx={activeVariantIdx}
+                      skills={activeVariant.skills}
+                      gemRequirements={activeVariant.gem_requirements}
+                      onSelectElement={attachElement}
+                    />
+                  )}
+                </div>
 
                 <div className="mt-1.5 flex justify-center pb-1">
                   <a
@@ -2130,23 +2219,27 @@ export default function ChatInterface() {
       {buildStageOpen && (
         <div
           onMouseDown={() => setIsResizing(true)}
-          className={`group relative z-20 w-1.5 shrink-0 cursor-col-resize transition ${
+          className={`group relative z-20 shrink-0 transition ${isChatBelow ? "h-1.5 cursor-row-resize" : "w-1.5 cursor-col-resize"} ${
             isResizing ? "bg-[#e2b66d]" : "bg-[#241113] hover:bg-[#8f2929]"
           }`}
-          title={t("nav.resize_tip")}
+          title={t(isChatBelow ? "nav.resize_tip_below" : "nav.resize_tip")}
         >
-          <div className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#6e3a3e] group-hover:bg-[#e2b66d]" />
+          <div
+            className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#6e3a3e] group-hover:bg-[#e2b66d] ${
+              isChatBelow ? "h-1 w-12" : "h-12 w-1"
+            }`}
+          />
         </div>
       )}
 
       {/* SOHBET PANELİ (Build kapalıyken TAM GENİŞLİKTE önde, açıkken sağda sürüklenebilir!) */}
       <aside
-        style={buildStageOpen ? { width: `${chatWidth}px` } : undefined}
+        style={isChatBelow ? { height: `${chatShare * 100}vh` } : buildStageOpen ? { width: `${chatWidth}px` } : undefined}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={`flex flex-col bg-[#090607]/95 transition-colors ${
-          buildStageOpen ? "shrink-0" : "min-w-0 flex-1"
+          isChatBelow ? "min-w-0" : buildStageOpen ? "shrink-0" : "min-w-0 flex-1"
         } ${isDragOver ? "ring-2 ring-inset ring-[#e2b66d] bg-[#140a0c]" : ""}`}
       >
         {/* Chat Header */}
@@ -2281,11 +2374,24 @@ export default function ChatInterface() {
 
               {buildStageOpen && (
                 <button
+                  onClick={toggleChatBelow}
+                  className="rounded border border-[#3a1e20] bg-[#130a0b] p-1 text-[#d1c5be] transition hover:border-[#9a2c2c] hover:text-[#dfba78]"
+                  title={t(chatBelow ? "nav.chat_beside" : "nav.chat_below")}
+                  aria-label={t(chatBelow ? "nav.chat_beside" : "nav.chat_below")}
+                >
+                  {chatBelow ? <PanelRight className="h-3.5 w-3.5" /> : <PanelBottom className="h-3.5 w-3.5" />}
+                </button>
+              )}
+              {buildStageOpen && (
+                <button
                   onClick={() =>
-                    setChatWidth(isWideChat ? DEFAULT_CHAT_WIDTH : computeMaxChatWidth(sidebarOpen))
+                    isChatBelow
+                      ? setChatShare(isWideChat ? DEFAULT_CHAT_SHARE : MAX_CHAT_SHARE)
+                      : setChatWidth(isWideChat ? DEFAULT_CHAT_WIDTH : computeMaxChatWidth(sidebarOpen))
                   }
                   className="rounded border border-[#3a1e20] bg-[#130a0b] p-1 text-[#d1c5be] transition hover:border-[#9a2c2c] hover:text-[#dfba78]"
-                  title={t(isWideChat ? "nav.chat_collapse" : "nav.chat_expand")}
+                  title={chatSizeTip}
+                  aria-label={chatSizeTip}
                 >
                   {isWideChat ? (
                     <Minimize2 className="h-3.5 w-3.5" />
@@ -2311,7 +2417,7 @@ export default function ChatInterface() {
           onWheel={handleMessagesWheel}
           className="flex-1 overflow-y-auto px-4 py-4"
         >
-          <div className={`${buildStageOpen ? "" : "mx-auto max-w-3xl"} space-y-5`}>
+          <div className={`${buildStageOpen && !chatBelow ? "" : "mx-auto max-w-3xl"} space-y-5`}>
             {visibleCount < messages.length && (
               <div className="pb-2 text-center text-xs text-[#766b63]">
                 {t("chat.loading_older")}
@@ -2576,7 +2682,7 @@ export default function ChatInterface() {
 
         {/* Composer */}
         <div className="p-3.5 pt-1">
-          <div className={buildStageOpen ? "" : "mx-auto max-w-3xl"}>
+          <div className={buildStageOpen && !chatBelow ? "" : "mx-auto max-w-3xl"}>
             <ChatToolbar
               hasBuild={Boolean(loadedBuild)}
               localChanges={loadedBuild?.local_changes?.length ?? 0}

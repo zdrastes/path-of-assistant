@@ -5,6 +5,7 @@ import pytest
 from app import support_advice as advice
 from app.agent import BASE_SYSTEM_PROMPT, _describe_agy_tool
 from app.pob_engine import PobEngine, find_pob2_install
+from app.tool_guides import how_to_answer
 
 
 def _gem(name, family=None, tier=1, effects=("Supported Skills deal more Damage",), **extra):
@@ -177,8 +178,10 @@ def test_skills_that_deal_no_damage_unknown_skills_and_no_pob2_are_said_plainly(
 
 def test_the_agent_must_measure_supports():
     assert "support-gems --id" in BASE_SYSTEM_PROMPT and "never put your own estimate in its place" in BASE_SYSTEM_PROMPT
-    assert "`condition_off`" in BASE_SYSTEM_PROMPT and "dps_percent_if_met" in BASE_SYSTEM_PROMPT
-    assert "`nothing_calculated`" in BASE_SYSTEM_PROMPT
+    supports = [{"name": "A", "condition_off": "x"}, {"name": "B", "nothing_calculated": True}]
+    rules = " ".join(how_to_answer("support-gems", {"skills": [{"supports": supports}]}))
+    assert "dps_percent_if_met" in rules and "With `nothing_calculated`" in rules
+    assert "condition_off" not in " ".join(how_to_answer("support-gems", {"skills": [{"swaps": []}]}))
     assert "support gems" in _describe_agy_tool("run_command", {"command": "x poe2_tool.py support-gems --id a"})
 
 

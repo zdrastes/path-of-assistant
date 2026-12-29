@@ -328,3 +328,19 @@ def test_overlay_chat_gets_the_full_tree_from_the_session():
     assert other["variants"][0]["passives"] == sent_tree
     own = {**sent, "variants": [{"id": "active", "passives": {**sent_tree, "selected_ids": ["1"]}}]}
     assert _chat_build_with_snapshot(own, {"loaded_build": stored})["variants"][0]["passives"]["selected_ids"] == ["1"]
+
+
+def test_web_chat_reads_the_passives_of_the_own_class():
+    """Issue 76: a Witch was told about the Sorceress's passives, which share the start of the tree."""
+    passives = {"selected_ids": ["64046", "45522", "55909", "22314", "60230", "51184"]}
+    stored = {"url": "https://poe.ninja/x", "class_name": "Witch", "ascendancy": "Lich",
+              "variants": [{"title": "V", "passives": passives}]}
+    # What the web chat sends: one variant, without the class
+    sent = {"title": "T", "url": stored["url"], "active_variant_title": "V", "items": [], "skills": [], "passives": passives}
+    text = _format_compact_build(_chat_build_with_snapshot(sent, {"loaded_build": stored}))
+    assert "Entropy" in text and "Raw Destruction" in text
+    assert not any(other in text for other in ("Principal Infusion", "Raw Power", "Elemental Infusion"))
+    # The class the page sends wins, and another build's class is never used
+    own = _chat_build_with_snapshot({**sent, "class_name": "Sorceress"}, {"loaded_build": stored})
+    assert own["class_name"] == "Sorceress"
+    assert "class_name" not in _chat_build_with_snapshot({**sent, "url": "pob2://other"}, {"loaded_build": stored})

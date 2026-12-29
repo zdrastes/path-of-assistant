@@ -218,7 +218,7 @@ def test_cli_and_mcp_offer_it_on_the_link_tool_only(monkeypatch, capsys):
     monkeypatch.setattr(mcp_server, "build_trade_link", fake)
     monkeypatch.setattr(sys, "argv", ["poe2_tool.py", "trade-link", "--id", "abc", "--slot", "Ring 1", "--max-price", "5"])
     poe2_tool.main()
-    assert json.loads(capsys.readouterr().out) == {"url": "x"}
+    assert json.loads(capsys.readouterr().out) | {"how_to_answer": 0} == {"url": "x", "how_to_answer": 0}
     monkeypatch.setattr(sys, "argv", ["poe2_tool.py", "trade-link", "--slot", "Ring 1"])
     poe2_tool.main()
     assert "both" in json.loads(capsys.readouterr().out)["error"]

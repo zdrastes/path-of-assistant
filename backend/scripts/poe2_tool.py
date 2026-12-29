@@ -58,12 +58,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import short_links
 from app.passive_tree import get_passive_tree
 from app.pob_details import build_section
 from app.pob_engine import pob_engine
@@ -86,6 +88,7 @@ from app.tools.wiki import (
     query_poe2_skills,
     search_poe2_wiki,
 )
+from app.tool_guides import how_to_answer
 from app.weighted_trade import build_trade_link, slot_mods
 
 
@@ -99,6 +102,17 @@ def split_stat_type(raw: str) -> dict[str, str] | str:
     if sep and rest.strip() and (key in STAT_TYPES or key in STAT_TYPE_ALIASES):
         return {"text": rest.strip(), "type": key}
     return raw
+
+
+_ELEMENTAL_RESISTANCE_RE = re.compile(r"\b(?:fire|cold|lightning) resistance", re.IGNORECASE)
+
+
+def optional_resistances(stats: list[str] | None, required: list[str] | None, min_matches: int | None) -> list[str]:
+    """The elemental resistances a search with ``min_matches`` may leave out, when it requires none of them."""
+    if not min_matches or any(_ELEMENTAL_RESISTANCE_RE.search(raw) for raw in required or []):
+        return []
+    loose = [raw for raw in stats or [] if _ELEMENTAL_RESISTANCE_RE.search(raw)]
+    return loose if min_matches < len(stats or []) else []
 
 
 def split_node_ids(raw: str | None) -> list[str]:
@@ -263,6 +277,10 @@ def main() -> None:
         )
 
     p_tr.add_argument("--id", dest="build_id", default=None, help="PoB2 build id: weigh the mods of --slot for this build")
+    p_tr.add_argument(
+        "--resistances-optional", action="store_true",
+        help="With --min-matches: no resistance has to be on the item (all are capped, or the user wants it so)",
+    )
     p_tr.add_argument("--slot", default=None, help="PoB2 slot to improve, e.g. 'Ring 1', 'Weapon 2', 'Boots' (with --id)")
 
     p_eq = sub.add_parser(
@@ -414,7 +432,7 @@ def main() -> None:
         spec = {
             k: (int(v) if isinstance(v, float) and v.is_integer() else v)
             for k, v in vars(args).items()
-            if k not in ("cmd", "build_id", "slot") and v is not None and v != []
+            if k not in ("cmd", "build_id", "slot", "resistances_optional") and v is not None and v != []
         }
         if args.corrupted:
             spec["corrupted"] = args.corrupted == "yes"
@@ -430,6 +448,15 @@ def main() -> None:
                 pob_engine.shutdown()
         elif args.build_id or args.slot:
             out = {"error": "A PoB2-weighted link needs both --id <PoB2 build id> and --slot <PoB2 slot>."}
+        elif not args.resistances_optional and (loose := optional_resistances(args.stats, args.required_stats, args.min_matches)):
+            out = {
+                "error": "which_resistance",
+                "optional_now": loose,
+                "message": "No link yet: with --min-matches these resistances are optional, so the search also finds items "
+                "without the one the character needs. Run it again with the resistance furthest below its cap as --must-stat "
+                "instead of --stat, and --min-matches one lower. Only when all of them are capped, or the user wants them "
+                "optional, repeat the same command with --resistances-optional.",
+            }
         else:
             out = asyncio.run(build_trade_search_link(spec))
     elif args.cmd == "passive-respec":
@@ -442,7 +469,11 @@ def main() -> None:
     else:
         out = {"error": "Unknown command"}
 
-    print(json.dumps(out, ensure_ascii=False))
+    if rules := how_to_answer(args.cmd, out):
+        # The link first: a model may cut a long output short
+        out = {**({"url": out["url"]} if out.get("url") else {}), "how_to_answer": rules, **out}
+    text = json.dumps(out, ensure_ascii=False)
+    print(short_links.shorten(text) if os.environ.get(short_links.ENV_FLAG) else text)
 
 
 if __name__ == "__main__":

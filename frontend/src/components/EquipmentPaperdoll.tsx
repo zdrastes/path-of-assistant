@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BookOpen, ClipboardPaste, GripVertical, Loader2, Plus, RotateCcw, Shield, Sparkles, X } from "lucide-react";
 import { useI18n, useLocalizedGameTexts } from "@/lib/i18n";
 import { errorText } from "@/lib/translate";
@@ -1065,15 +1066,17 @@ export default function EquipmentPaperdoll({
         </div>
       )}
 
-      {!advised && hovered && hoveredBox && (
+      {/* In the body: these sit at screen positions, which an enlarged build view would shift */}
+      {!advised && hovered && hoveredBox && createPortal(
         <ItemHoverCard
           item={hovered}
           rating={view === "character" ? ratings[hovered.slot] : undefined}
           box={hoveredBox}
           board={boardRef.current?.getBoundingClientRect()}
-        />
+        />,
+        document.body
       )}
-      {view === "character" && advised && (
+      {view === "character" && advised && createPortal(
         <ItemAdvicePopover
           key={advised.item.slot}
           item={advised.item}
@@ -1088,7 +1091,8 @@ export default function EquipmentPaperdoll({
             setAdvised(null);
           }}
           onClose={closeAdvice}
-        />
+        />,
+        document.body
       )}
     </div>
     </LocNameContext.Provider>

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import overlay_app as oa
 
 WORK = (0, 0, 1920, 1040)
@@ -363,8 +365,6 @@ def test_validate_hotkey_accepts_plain_and_modified_keys():
 
 
 def test_validate_hotkey_rejects_unusable_keys():
-    import pytest
-
     for vk, mods in ((0x1B, 0), (0x11, 0), (0x01, 0), (0x43, oa.MOD_CONTROL), (0x75, 0x0008), (0, 0), (300, 0)):
         with pytest.raises(ValueError):
             oa._validate_hotkey(vk, mods, "x")
@@ -379,3 +379,91 @@ def test_hotkey_round_trip_and_defaults(tmp_path: Path):
     assert oa._load_hotkey(path) == oa.DEFAULT_HOTKEY
     path.write_text("garbage", encoding="utf-8")
     assert oa._load_hotkey(path) == oa.DEFAULT_HOTKEY
+
+
+OVERLAY, GAME = 11, 22
+
+
+class _User32:
+    """Just the window calls that can move the focus."""
+
+    def __init__(self, foreground: int, game: int = GAME) -> None:
+        self.foreground, self.game, self.shown = foreground, game, []
+
+    def FindWindowW(self, _cls, title):
+        return {oa.OVERLAY_TITLE: OVERLAY, oa.GAME_WINDOW_TITLE: self.game}.get(title, 0)
+
+    def FindWindowExW(self, _parent, after, cls, title):
+        return 0 if after else self.FindWindowW(cls, title)
+
+    def GetWindowThreadProcessId(self, hwnd, pid):
+        pid._obj.value = oa.OWN_PID if hwnd == OVERLAY else oa.OWN_PID + 1
+
+    def IsWindow(self, _hwnd):
+        return True
+
+    def GetForegroundWindow(self):
+        return self.foreground
+
+    def SetForegroundWindow(self, hwnd):
+        self.foreground = hwnd
+
+    def ShowWindow(self, hwnd, how):
+        self.shown.append((hwnd, how))
+
+    def SetWindowPos(self, hwnd, _after, _x, _y, _w, _h, flags):
+        if not flags & oa.SWP_NOACTIVATE:
+            self.foreground = hwnd
+        return True
+
+
+class _Window:
+    def show(self):
+        raise AssertionError("pywebview's show() activates the window")
+
+
+@pytest.fixture
+def overlay(monkeypatch):
+    def make(foreground: int, game: int = GAME):
+        user32 = _User32(foreground, game)
+        monkeypatch.setattr(oa, "IS_WINDOWS", True)
+        monkeypatch.setattr(oa, "_user32", user32, raising=False)
+        monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: 0)
+        monkeypatch.setattr(oa, "_load_anchor", lambda _path: None)
+        monkeypatch.setattr(oa.OverlayController, "_remember_user_position", lambda _self: None)
+        monkeypatch.setattr(oa.OverlayController, "_apply_win32_styles", lambda _self, **_kw: None)
+        monkeypatch.setattr(oa.OverlayController, "_anchor_geometry", lambda _self, _mode, **_kw: (0, 0, 450, 660))
+        controller = oa.OverlayController(port=0)
+        controller.attach_window(_Window())
+        return controller, user32
+
+    return make
+
+
+def test_opening_and_closing_the_drawer_leaves_the_game_in_front(overlay):
+    controller, user32 = overlay(foreground=GAME)
+    for mode in ("drawer", "mini", "compare", "mini"):
+        oa.OverlayBridge(controller).set_mode(mode)
+        assert user32.foreground == GAME
+
+
+def test_a_hidden_overlay_comes_back_without_taking_the_focus(overlay):
+    controller, user32 = overlay(foreground=GAME)
+    controller._hidden_by_focus = True
+    controller.set_mode("drawer")
+    assert user32.shown == [(OVERLAY, oa.SW_SHOWNOACTIVATE)] and user32.foreground == GAME
+
+
+def test_closing_a_clicked_overlay_gives_the_focus_back_to_the_game(overlay):
+    controller, user32 = overlay(foreground=OVERLAY)
+    controller.set_mode("drawer")
+    assert user32.foreground == OVERLAY  # still in use: the player may be typing
+    controller.set_mode("mini")
+    assert user32.foreground == GAME
+
+
+@pytest.mark.parametrize(("foreground", "game"), [(33, GAME), (OVERLAY, 0)])
+def test_closing_the_overlay_moves_no_other_focus(overlay, foreground, game):
+    controller, user32 = overlay(foreground, game)
+    controller.set_mode("mini")
+    assert user32.foreground == foreground

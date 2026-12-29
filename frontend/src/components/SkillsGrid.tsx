@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BookOpen, GripVertical } from "lucide-react";
 import {
   AttachedBuildElement,
@@ -369,13 +370,14 @@ export default function SkillsGrid({
         })}
       </div>
 
-      {hoveredGem && gemDetails[hoveredGem.name] && (
+      {hoveredGem && gemDetails[hoveredGem.name] && createPortal(
         <GemHoverCard
           detail={gemDetails[hoveredGem.name]}
           fallbackName={hoveredGem.name}
           localizedFallback={locName(hoveredGem.name)}
           box={hoveredGem.box}
-        />
+        />,
+        document.body
       )}
     </div>
   );

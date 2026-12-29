@@ -19,6 +19,7 @@ import app.main as main_mod
 from app.item_compare import character_impact_from_pob
 from app.config import Settings
 from app.sessions import SessionStore, _title_from_text
+from app.tool_guides import how_to_answer
 
 BOW = """Item Class: Bows
 Rarity: Rare
@@ -266,11 +267,10 @@ GOOD_URL = _trade_url({"query": {"status": {"option": "online"}}, "sort": {"pric
 BAD_URL = _trade_url({"query": {"status": {"option": "online"}}, "sort": {"price": {"max": 3}}})
 
 
-def test_prompt_says_the_trade_url_is_copied_verbatim_once():
-    prompt = agent._build_system_prompt("wiki_only", "claude")
-    assert "character for character" in prompt
-    assert "ONE link per search" in prompt
-    assert "run the tool again" in prompt
+def test_the_trade_result_says_to_give_its_link_once():
+    rules = " ".join(how_to_answer("trade-link", {"url": GOOD_URL}))
+    assert "exactly as printed" in rules and "ONE link per search" in rules and "run the tool again" in rules
+    assert "never write a trade link yourself" in agent._build_system_prompt("wiki_only", "claude")
 
 
 def test_malformed_trade_urls_are_detected_and_tool_urls_are_not():
@@ -460,21 +460,23 @@ def test_equip_block_says_to_stay_silent_unless_the_user_states_it():
 
 # --- 7. Price check off: point at Settings, do not offer to edit files -----------
 def test_price_check_off_instruction_points_at_settings_only():
-    prompt = agent._build_system_prompt("wiki_only", "claude")
-    assert "Live price check" in prompt and "Settings" in prompt
-    assert "TRADE_PRICE_CHECK_ENABLED" not in prompt and "backend/.env" not in prompt
-    assert "do NOT offer to turn it on" in prompt
+    rules = " ".join(how_to_answer("trade-price", {"error": "price_check_disabled", "message": "off"}))
+    assert "Live price check" in rules and "Settings" in rules
+    assert "TRADE_PRICE_CHECK_ENABLED" not in rules and "backend/.env" not in rules
+    assert "do NOT offer to turn it on" in rules
 
 
-@pytest.mark.parametrize("provider", ["agy", "claude", "qwen", "codex", "opencode"])
-def test_trade_instructions_cover_ambiguous_and_left_out_filters(provider):
-    prompt = agent._build_system_prompt("wiki_only", provider)
-    assert "When a result has `stat_candidates`, run the tool once more" in prompt
+@pytest.mark.parametrize("command", ["trade-link", "trade-price"])
+def test_trade_instructions_cover_ambiguous_and_left_out_filters(command):
+    result = {"url": GOOD_URL, "unresolved": ["stat: life"], "stat_candidates": [{"text": "+# to maximum Life"}]}
+    prompt = " ".join(how_to_answer(command, result))
+    assert "Run the tool once more with `--stat`" in prompt
     assert "exact `text` of the candidate the user meant" in prompt
     assert "ask the user only if two candidates are equally plausible" in prompt
     assert "Never present a link as complete while its `unresolved` is non-empty" in prompt
     assert "say which filter was left out" in prompt
-    assert "Copy that `url` value character for character" in prompt  # the existing rule stays
+    # Nothing left out: nothing to read about it
+    assert "unresolved" not in " ".join(how_to_answer(command, {"url": GOOD_URL, "unresolved": [], "stat_candidates": []}))
 
 
 # --- 8. Health reports the app version ----------------------------------------

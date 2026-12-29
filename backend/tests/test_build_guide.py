@@ -90,6 +90,20 @@ def test_stages_named_by_level():
     assert [suggest_stage(guide, lv) for lv in (1, 15, 40, 53, 99)] == [0, 1, 1, 2, 2]
 
 
+@pytest.mark.parametrize("names, expected", [
+    # Stage names of a Mobalytics export: variants without a level come first, the endgame has none either
+    (
+        ("Speed (NO JEWEL)", "Lvl 1-23", "Lvl 23-46", "Lvl 46-65", "Early Endgame", "Endgame"),
+        {5: "Lvl 1-23", 23: "Lvl 23-46", 28: "Lvl 23-46", 50: "Lvl 46-65", 62: "Lvl 46-65", 70: "Early Endgame", 90: "Endgame"},
+    ),
+    (("lvl 1-14", "lvl 15-27", "Endgame"), {10: "lvl 1-14", 40: "lvl 15-27", 95: "Endgame"}),
+    (("lvl 1-52", "lvl 53+", "Endgame"), {30: "lvl 1-52", 60: "lvl 53+", 95: "Endgame"}),
+])
+def test_only_some_stages_named_by_level(names, expected):
+    guide = {"stages": [{"name": name} for name in names]}
+    assert {lv: names[suggest_stage(guide, lv)] for lv in expected} == expected
+
+
 @pytest.mark.parametrize("name, content", [
     ("a.build", b"not json"), ("a.build", b"[]"), ("a.build", b'{"name": "x"}'), ("a.build", b'{"inventory_slots": [1]}'),
     ("a.zip", b"PK\x03\x04junk"), ("a.zip", _zip({"readme.txt": {}})), ("a.build", b"\xff\xfe"), ("a.build", b" " * 5_000_001),

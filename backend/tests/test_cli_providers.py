@@ -311,11 +311,15 @@ def test_claude_turn_streaming():
     fake_proc = _FakeProcess(lines)
 
     async def _collect():
-        with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_proc)):
-            return [
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=fake_proc)) as started:
+            events = [
                 ev
                 async for ev in _run_claude_turn("claude", "sonnet", "test claude", 30, None)
             ]
+        # No helper agents: reading web pages through one holds up the whole answer
+        cmd = started.call_args.args
+        assert cmd[cmd.index("--disallowedTools") + 1] == "Agent"
+        return events
 
     events = asyncio.run(_collect())
     tokens = [e["text"] for e in events if e["type"] == "token"]

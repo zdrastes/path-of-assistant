@@ -870,7 +870,7 @@ export default function PassiveTreeCanvas({
     <div
       ref={containerRef}
       // Shorter in a low window, so that the page can still be scrolled from below the tree
-      className="relative h-[clamp(340px,calc(100vh-380px),540px)] w-full overflow-hidden rounded-xl border border-[#2c1517] bg-[#040406]"
+      className="relative h-[var(--tree-height,clamp(340px,calc(100vh-380px),540px))] w-full overflow-hidden rounded-xl border border-[#2c1517] bg-[#040406]"
     >
       {loading && (
         <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-black/70 text-xs text-[#dfba78]">

@@ -273,6 +273,8 @@ if IS_WINDOWS:
 
     _user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
     _user32.FindWindowExW.restype = wt.HWND
+    _user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    _user32.FindWindowW.restype = wt.HWND
 
     _user32.IsWindow.argtypes = [wt.HWND]
     _user32.IsWindow.restype = wt.BOOL
@@ -885,7 +887,25 @@ class OverlayController:
             _save_anchor(POSITIONS_PATH, self._anchor)
             logger.info("Remembered overlay anchor %s (dragged in %s mode)", self._anchor, self._mode)
 
-    def _apply_win32_geometry(self, mode: str, *, activate: bool = False) -> None:
+    def _show_window(self) -> None:
+        """Show the hidden window without taking keyboard and mouse from the game (pywebview's show() activates it)."""
+        hwnd = self._ensure_hwnd()
+        if hwnd:
+            _user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        else:
+            self.window.show()
+
+    def _return_focus_to_game(self) -> None:
+        """A click in the overlay takes keyboard and mouse from the game: give them back once it is closed."""
+        hwnd = self._ensure_hwnd()
+        if not hwnd or _user32.GetForegroundWindow() != hwnd:
+            return
+        # _find_window_hwnd deliberately accepts only windows owned by our process.
+        game = _user32.FindWindowW(None, GAME_WINDOW_TITLE)
+        if game:
+            _user32.SetForegroundWindow(game)
+
+    def _apply_win32_geometry(self, mode: str) -> None:
         if not IS_WINDOWS:
             return
         hwnd = self._ensure_hwnd()
@@ -898,16 +918,13 @@ class OverlayController:
             saved = _origin_from_anchor(self._anchor, (w, h)) if self._anchor else None
             work = _monitor_work_area_at(saved[0] + w // 2, saved[1] + 8) if saved else None
             x, y = _resolve_position(saved, (w, h), work, (dx, dy))
-            flags = SWP_SHOWWINDOW | SWP_FRAMECHANGED
-            if not activate:
-                flags |= SWP_NOACTIVATE
+            flags = SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE
             ok = _user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags)
             if not ok:
                 logger.warning("SetWindowPos geometry failed (err=%s)", ctypes.get_last_error())
             self._last_applied = (x, y)
-            self._set_form_visible(hwnd, True)
-        if activate:
-            _user32.SetForegroundWindow(hwnd)
+            if not self._set_form_visible(hwnd, True):
+                self._show_window()
 
     def set_mode(self, mode: str, *, activate: bool = False) -> dict[str, Any]:
         with self._geom_lock:
@@ -943,12 +960,14 @@ class OverlayController:
             self._publish_click_through(False)
         if self.window is not None:
             try:
+                if mode == "mini" and IS_WINDOWS:
+                    self._return_focus_to_game()
                 if not self._visible:
                     self._hide_window()
                 elif IS_WINDOWS and self._ensure_hwnd():
                     # Size the frame before resuming the WebView2 surface.
                     self._apply_win32_styles()
-                    self._apply_win32_geometry(mode, activate=activate)
+                    self._apply_win32_geometry(mode)
                 else:
                     x, y, w, h = self._anchor_geometry(mode, physical=False)
                     self.window.resize(w, h)
@@ -980,7 +999,7 @@ class OverlayController:
         if self._click_through and self.window is not None:
             try:
                 if IS_WINDOWS and self._ensure_hwnd():
-                    self._apply_win32_geometry("mini", activate=False)
+                    self._apply_win32_geometry("mini")
                 else:
                     x, y, w, h = self._anchor_geometry("mini", physical=False)
                     self.window.resize(w, h)
@@ -1045,7 +1064,7 @@ class OverlayController:
         if self.window is not None:
             try:
                 if self._visible:
-                    self.window.show()
+                    self._show_window()
                     self._apply_win32_styles(ensure_visible=True)
                 else:
                     self.window.hide()
@@ -1140,7 +1159,7 @@ class OverlayController:
             hwnd = self._ensure_hwnd()
             if hwnd:
                 self._apply_win32_styles()
-                self._apply_win32_geometry(self._mode, activate=False)
+                self._apply_win32_geometry(self._mode)
                 logger.info("Overlay HWND ready: %s (mode=%s, dpi_scale=%.2f)", hwnd, self._mode, self._get_dpi_scale())
                 self._sync_preferences_from_server()
                 return
@@ -1388,7 +1407,7 @@ class OverlayBridge:
         self._c = controller
 
     def set_mode(self, mode: str) -> dict[str, Any]:
-        return self._c.set_mode(mode, activate=(mode == "drawer"))
+        return self._c.set_mode(mode)
 
     def set_opacity(self, opacity: float) -> dict[str, Any]:
         return self._c.set_opacity(opacity)
