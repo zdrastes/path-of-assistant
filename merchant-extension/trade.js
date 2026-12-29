@@ -1,5 +1,7 @@
 // Shared by the offscreen document and the isolated script on the user's own history tab.
 let cooldown = 0;
+// The new site's trade client uses /api/trade and scopes fetched IDs to the PoE 2 realm.
+const apiPath = origin => origin === "https://pathofexile2.com" ? "/api/trade" : "/api/trade2";
 async function request(origin, path, body) {
   if (cooldown > Date.now()) throw Object.assign(new Error("limit"), {wait: Math.ceil((cooldown-Date.now())/1000)});
   const response = await fetch(origin + path, {
@@ -8,7 +10,7 @@ async function request(origin, path, body) {
     signal: AbortSignal.timeout(10000),
     headers: body ? {"Content-Type": "application/json"} : {},
     body: body && JSON.stringify(body)
-  });
+  }).catch(() => { throw new Error("website"); });
   const retry = response.headers.get("Retry-After");
   for (const kind of ["Account","Ip"]) {
     const header = "X-Rate-Limit-" + kind;
@@ -54,43 +56,61 @@ async function sync({ origin, league, account, history }) {
   }
   const seller = await checkSession();
 
-  const batch = {league, account, history, sales: [], listings: [], partial: false};
+  const batch = {league, account, history:false, sales: [], listings: [], partial: false};
+  let historyError;
   if (history) {
-    const data = await (await request(origin, "/api/trade2/history/poe2/" + encoded)).json();
-    if (!Array.isArray(data.result)) throw new Error("format");
-    const result = readRows(data.result, league);
-    await checkSession();
-    batch.sales = result.rows.slice(0, 250);
-    batch.partial = result.skipped > 0 || result.rows.length > 250;
+    try {
+      const data = await (await request(origin, apiPath(origin) + "/history/poe2/" + encoded)).json();
+      if (!Array.isArray(data?.result)) throw new Error("format");
+      const result = readRows(data.result, league);
+      await checkSession();
+      if (result.skipped && !result.rows.length) throw new Error("format");
+      batch.history = true;
+      batch.sales = result.rows.slice(0, 250);
+      batch.partial = result.skipped > 0 || result.rows.length > 250;
+    } catch (e) {
+      // A different account, expired session or rate limit stops all further requests.
+      if (["account","login","profile"].includes(e.message) || remaining(e)) throw e;
+      historyError = e.message === "website" ? "website" : "format";
+    }
   }
-  return readListings(origin, encoded, seller, batch);
+  const result = await readListings(origin, encoded, seller, batch);
+  if (!batch.history && !batch.listings_checked && !batch.listings.length)
+    return {error:result.listingError || historyError || "format", historyError, listingError:result.listingError, wait:result.wait};
+  return {...result, historyError};
 }
 
 async function readListings(origin, encoded, seller, batch) {
-  const {league, history} = batch;
+  const {league} = batch;
+  let listingTotal;
   try {
     const query = { query: { status: {option: "securable"},
       filters: {trade_filters: {filters: {account: {input: seller}}}} }, sort: {indexed:"desc"} };
-    const search = await (await request(origin, "/api/trade2/search/poe2/" + encoded, query)).json();
-    if (!Array.isArray(search.result) || !search.id) throw new Error("format");
+    const search = await (await request(origin, apiPath(origin) + "/search/poe2/" + encoded, query)).json();
+    if (!Array.isArray(search?.result) || !search.id || (!search.result.length && search.total > 0))
+      throw new Error("format");
+    if (Number.isSafeInteger(search.total) && search.total >= search.result.length) listingTotal = search.total;
     batch.partial ||= search.total > 20 || search.result.length > 20;
     for (let offset = 0; offset < Math.min(search.result.length, 20); offset += 10) {
       const ids = search.result.slice(offset, offset+10);
       if (!ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) throw new Error("format");
-      const data = await (await request(origin, "/api/trade2/fetch/" + ids.join(",") +
-        "?query=" + encodeURIComponent(search.id))).json();
+      const data = await (await request(origin, apiPath(origin) + "/fetch/" + ids.join(",") +
+        "?query=" + encodeURIComponent(search.id) + (origin === "https://pathofexile2.com" ? "&realm=poe2" : ""))).json();
       if (!Array.isArray(data.result) || data.result.length > ids.length) throw new Error("format");
       const result = readRows(data.result, league, seller);
+      if (!result.rows.length) throw new Error("rows");
       batch.listings.push(...result.rows);
       batch.partial ||= result.rows.length !== ids.length;
     }
   } catch (e) {
-    if (e.message === "login" && !history) throw e;
+    // A failed second page must not replace the last usable snapshot with the first ten rows.
+    batch.listings = [];
     batch.partial = true;
-    return {batch, wait: remaining(e)};
+    const listingError = ["login","website","limit","rows"].includes(e.message) ? e.message : "format";
+    return {batch, listingError, wait:remaining(e)};
   }
   batch.listings_checked = true;
-  return {batch, wait: remaining()};
+  return {batch, listingTotal, wait: remaining()};
 }
 
 function remaining(error) {

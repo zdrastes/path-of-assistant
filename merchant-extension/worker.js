@@ -4,7 +4,15 @@ const trade = ["https://www.pathofexile.com/trade2/*", "https://ru.pathofexile.c
 const poe2 = "https://pathofexile2.com";
 const modernPages = [poe2 + "/trade/*", poe2 + "/ru/trade/*"];
 const minute = 60000;
-const schedule = () => chrome.alarms.create("merchant", {periodInMinutes: 5});
+// Align the next alarm with the reserved slot. A fixed five-minute tick can fall
+// just before the deadline and turn every five-minute check into ten minutes.
+async function schedule() {
+  const {next,autoPage,retryFeed,pageAt,blocked} = await storage.get(["next","autoPage","retryFeed","pageAt","blocked"]);
+  const now = Date.now();
+  const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed) : next;
+  const when = Math.max(blocked || 0, due || 0);
+  await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
+}
 storage.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function startSchedule() {
   await schedule();
@@ -20,10 +28,14 @@ async function send({key, account}, signal, batch) {
   let response;
   try {
     response = await fetch(local, {method: "POST", credentials: "omit", redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(batch ? 24000 : 6000)]),
       headers: {"Content-Type":"application/json","X-Poa-Link": key, "X-Poa-Account":account},
       body: JSON.stringify(batch ?? null)});
-  } catch { throw new Error("offline"); }
+  } catch {
+    // The local parser can still be saving the item profiles after the client timed out.
+    // Replaying the write could double-count a receipt. Let the next scheduled check reconcile it.
+    throw new Error(batch ? "unconfirmed" : "offline");
+  }
   if (response.status === 403) throw new Error("key");
   if (response.status === 409) throw new Error("account");
   if (!response.ok) throw new Error("format");
@@ -64,30 +76,58 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
-async function visibleHistory(link, signal, temporary = null) {
+const syncFields = ["checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
+  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt"];
+
+// A successful read of one feed must never advance the other feed's clock.
+async function deliver(link, signal, res, source, extra = {}) {
+  const {batch, historyError, listingError, wait} = res;
+  const result = await send(link, signal, batch);
+  signal.throwIfAborted();
+  const now = Date.now();
+  const status = wait ? "limit" : historyError || listingError ? "partial"
+    : source === "page" ? "page" : batch.partial ? "partial" : "ok";
+  await storage.set({status, checked:now, background:source !== "page", ...extra,
+    ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:null}
+      : historyError ? {historyError} : {}),
+    ...(batch.listings_checked ? {lastListings:now, listingCount:batch.listings.length,
+        listingTotal:res.listingTotal ?? null, listingError:null}
+      : listingError ? {listingError} : {})});
+  return {status};
+}
+
+async function visibleHistory(link, signal, temporary = null, includeListings = true, waitForRows = false) {
   const tabs = temporary ? [temporary] : await chrome.tabs.query({url:modernPages});
   let error = "tab";
   for (const tab of tabs) {
     if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
     const {account,league} = link;
-    const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
-      includeListings: !!temporary}).catch(() => null);
-    if (info?.error) { error = info.error; continue; }
-    if (!info?.sales?.length || info.account !== account || info.league !== league) continue;
-    if ((await storage.get("link")).link?.key !== link.key) return;
-    if (temporary && info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
-    const result = await send(link,signal,{account,league,history:true,partial:true,
-      listings:temporary ? info.listings || [] : [], listings_checked:!!(temporary && info.listings_checked), sales:info.sales});
     signal.throwIfAborted();
-    await storage.set({status:"page",lastHistory:Date.now(),added:result.added,
-      ...(temporary ? {lastTab:Date.now()} : {})});
-    return {status:"page"};
+    const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
+      includeListings, waitForRows}).catch(() => null);
+    if (info?.error) { error = info.error; continue; }
+    if (!info || info.account !== account || info.league !== league) continue;
+    if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
+    if (info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
+    const history = !!info.sales?.length;
+    const listings = includeListings ? info.listings || [] : [];
+    const listings_checked = !!(includeListings && info.listings_checked);
+    if (includeListings) await storage.set({next:Date.now()+5*minute,listingAt:Date.now()+5*minute});
+    if (!history && !listings_checked && !listings.length) {
+      const status = info.wait ? "limit" : info.listingError || "receipts";
+      await storage.set({status, historyError:"receipts", listingError:info.listingError || null});
+      return {status};
+    }
+    return deliver(link,signal,{
+      batch:{account,league,history,partial:true,listings,listings_checked,sales:info.sales || []},
+      historyError:history ? null : "receipts", listingError:info.listingError, listingTotal:info.listingTotal, wait:info.wait
+    },"page",{...(temporary ? {lastTab:Date.now()} : {}),link:{...link,path:historyUrl}});
   }
   return {status:error};
 }
 
 const historyUrl = poe2 + "/trade/history";
-async function temporaryHistory(link, signal) {
+async function temporaryHistory(link, signal, includeListings = true) {
   const now = Date.now();
   await storage.set({pageAt:now + 20*minute});
   signal.throwIfAborted();
@@ -103,8 +143,8 @@ async function temporaryHistory(link, signal) {
       const current = await chrome.tabs.get(tab.id).catch(() => null);
       if (!current || touched || current.active) break;
       if (current.url === historyUrl && current.status === "complete") {
-        result = await visibleHistory(link,signal,current);
-        if (!result || ["page","account"].includes(result.status)) break;
+        result = await visibleHistory(link,signal,current,includeListings,n < 20);
+        if (!result || !["profile","league","tab","receipts"].includes(result.status) || n >= 20) break;
       }
       await new Promise(resolve => setTimeout(resolve,500));
     }
@@ -124,7 +164,7 @@ async function run(key, action = "") {
   active = new AbortController();
   const {signal} = active;
   try {
-    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed"]);
+    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt"]);
     if (!saved.link && !key) return;
     const scheduled = !key && !action;
     const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
@@ -134,20 +174,21 @@ async function run(key, action = "") {
     if (!(await send(link, signal)).ready) throw new Error("offline");
     signal.throwIfAborted();
     if (key) {
-      await storage.remove(["checked","lastHistory","added","background","autoPage","lastTab","retryFeed"]);
+      await storage.remove(syncFields);
       signal.throwIfAborted();
       await storage.set({link, status:"waiting"});
       await schedule();
     }
     const now = Date.now();
-    if (action === "page") return await visibleHistory(link,signal);
+    const listingsDue = !(saved.blocked > now || saved.listingAt > now);
+    if (action === "page") return await visibleHistory(link,signal,null,listingsDue);
     if (action === "enable" || fallback) {
       if (action === "enable") {
         await storage.set({autoPage:true, retryFeed:now + 60*minute});
         await schedule();
       }
       if (saved.blocked > now || saved.pageAt > now) return {status:"waiting"};
-      return await temporaryHistory(link,signal);
+      return await temporaryHistory(link,signal,listingsDue);
     }
     const switching = !!action && new URL(link.path).origin !== poe2;
     if (saved.blocked > now || (saved.next > now && (!switching || saved.modernAt > now))) return {status:"waiting"};
@@ -158,25 +199,36 @@ async function run(key, action = "") {
     const res = await backgroundSync(link, history, signal);
     if (res.wait) await storage.set({blocked: Date.now() + res.wait*1000});
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
+    if (res.listingError || res.batch?.listings_checked) await storage.set({listingAt:now + 5*minute});
+    const issue = res.error || res.historyError || res.listingError;
+    const retryPage = scheduled && !res.wait && ["login","website","profile","format","rows"].includes(issue);
+    let result;
+    if (res.batch) {
+      result = await deliver(link,signal,res,"background",{
+        retryFeed:0, ...(switching ? {link} : {})
+      });
+    }
+    if (retryPage && saved.autoPage) {
+      await storage.set({retryFeed:now + 60*minute});
+      if (!(saved.pageAt > now)) return await temporaryHistory(link,signal,listingsDue && !res.batch?.listings_checked);
+    }
     if (res.error) {
-      if (scheduled && saved.autoPage && !res.wait && ["login","website","profile","format"].includes(res.error)) {
-        await storage.set({retryFeed:now + 60*minute});
-        if (!(saved.pageAt > now)) return await temporaryHistory(link,signal);
-      }
+      if (res.listingError || res.historyError) await storage.set({
+        ...(res.listingError ? {listingError:res.listingError} : {}),
+        ...(res.historyError ? {historyError:res.historyError} : {})
+      });
       throw new Error(res.error);
     }
-    const result = await send(link, signal, res.batch);
-    signal.throwIfAborted();
-    const status = res.wait ? "limit" : res.batch.partial ? "partial" : "ok";
-    await storage.set({status, checked: now, background:true, retryFeed:0, ...(switching ? {link} : {}),
-      ...(history ? {historyAt:now + 20*minute, lastHistory: now, added: result.added} : {})});
-    return {status};
+    return result;
   } catch (e) {
     if (signal.aborted) return;
-    const status = ["format","key","account","login","profile","tab","offline","limit"].includes(e.message) ? e.message : "website";
+    const status = ["format","key","account","login","profile","tab","offline","unconfirmed","limit","rows"].includes(e.message) ? e.message : "website";
     await storage.set({status});
     return {status};
-  } finally { active = null; }
+  } finally {
+    active = null;
+    if (!signal.aborted) await schedule();
+  }
 }
 
 async function stop() {
@@ -184,7 +236,7 @@ async function stop() {
   // Closing our temporary document also cancels its pending network requests.
   await Promise.all([
     chrome.offscreen.closeDocument().catch(() => {}),
-    storage.remove(["link","status","checked","lastHistory","added","background","autoPage","lastTab","retryFeed"])
+    storage.remove(["link","status",...syncFields])
   ]);
 }
 
@@ -196,7 +248,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === "enable") run(null,"enable").then(reply);
   else if (msg.type === "disable") {
     active?.abort();
-    storage.remove(["autoPage","retryFeed","lastTab"]).then(() => reply({}));
+    storage.remove(["autoPage","retryFeed","lastTab"]).then(schedule).then(() => reply({}));
   }
   else if (msg.type === "page") run(null,"page").then(reply);
   else if (msg.type === "stop") stop().then(() => reply({}));

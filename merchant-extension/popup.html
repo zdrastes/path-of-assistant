@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8"><title>Продажи PoE 2</title>
 <style>
+#info{white-space:pre-line}
 body{width:296px;margin:16px;background:#170f0b;color:#e3d3bf;font:14px/1.45 system-ui}
 strong{color:#f4cd83;font-size:16px}input,button{box-sizing:border-box;width:100%;padding:8px;margin-top:8px;background:#241912;color:inherit;border:1px solid #825527;border-radius:5px}
 button{color:#ffdc95;cursor:pointer;background:#472b16;font-weight:bold}small{display:block;color:#cead84;margin-top:10px}
@@ -14,9 +15,9 @@ button{color:#ffdc95;cursor:pointer;background:#472b16;font-weight:bold}small{di
 <button>Подключить и включить синхронизацию</button>
 </form>
 <button id="modern" hidden>Синхронизировать с pathofexile2.com</button>
-<button id="page" hidden>Загрузить из открытой истории</button>
+<button id="page" hidden>Проверить продажи и объявления из истории</button>
 <button id="auto" hidden></button>
 <small id="explain" hidden>Если фоновый запрос недоступен, расширение может раз в 20 минут открывать историю на pathofexile2.com в неактивной вкладке и закрывать её после чтения. Если вы выберете вкладку, она останется открытой.</small>
 <button id="stop" hidden>Остановить и забыть код</button>
-<small>После подключения вкладку можно закрыть. Оставьте браузер и Path of Assistant запущенными. Объявления проверяются раз в 5 минут, продажи — раз в 20 минут. При ограничении запросов будет пауза.</small>
+<small>После подключения вкладку можно закрыть. Оставьте браузер и Path of Assistant запущенными. Фоновая проверка объявлений каждые 5 минут, продаж — каждые 20 минут. Через временную вкладку оба списка проверяются раз в 20 минут. При ограничении запросов будет пауза.</small>
 <script src="popup.js"></script></html>

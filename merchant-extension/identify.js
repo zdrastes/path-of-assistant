@@ -58,18 +58,21 @@ if (location.protocol === "https:") chrome.runtime.onMessage.addListener((msg, s
         const {index, ...sale} = row;
         return {...sale,id,visible:true};
       }));
-      if (!sales.length) return reply({error:"receipts"});
+      // During initial page load, give receipts time to render before the single listing query.
+      if (!sales.length && (!msg.includeListings || msg.waitForRows)) return reply({error:"receipts"});
       const result = {sales,account,league};
       if (msg.includeListings && typeof readListings === "function") {
         try {
-          const {batch,wait} = await readListings(location.origin, encodeURIComponent(league), seller,
+          const {batch,wait,listingError,listingTotal} = await readListings(location.origin, encodeURIComponent(league), seller,
             {league, history:true, partial:false, listings:[]});
           result.wait = wait;
+          result.listingError = listingError;
+          result.listingTotal = listingTotal;
           if (batch.listings_checked || batch.listings.length) {
             result.listings = batch.listings;
             result.listings_checked = !!batch.listings_checked;
           }
-        } catch { /* A missing listing snapshot must not discard the receipts. */ }
+        } catch { result.listingError = "website"; }
         if (profile(document) !== seller || currentLeague() !== league) return reply({error:"account"});
       }
       reply(result);

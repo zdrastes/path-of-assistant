@@ -1,5 +1,7 @@
 const statuses = {
   page:"Загружены видимые сделки. Срок и моды без полной истории недоступны. Фоновая проверка продолжится по расписанию.",
+  unconfirmed:"Сервер не подтвердил запись вовремя. Данные могли сохраниться. Следующая проверка пройдёт автоматически.",
+  rows:"Не удалось подтвердить владельца или прочитать параметры объявлений.",
   league:"Выберите подключённую лигу в истории торговца.",
   receipts:"Не найдены сделки с точным временем и известной валютой. Обновите англоязычную страницу истории.",
   ok:"Фоновая синхронизация работает.", partial:"Фоновая проверка получила часть данных. Для некоторых вещей срок может быть неизвестен.",
@@ -14,7 +16,7 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "autoPage","lastTab","retryFeed"]);
+    "autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal","listingError","historyError"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
   $("modern").hidden = !data.link;
@@ -22,13 +24,17 @@ async function render(status) {
   $("auto").hidden = $("explain").hidden = !data.link;
   $("auto").textContent = data.autoPage ? "Отключить временную вкладку" : "Включить временную вкладку каждые 20 минут";
   $("auto").dataset.action = data.autoPage ? "disable" : "enable";
-  const current = !data.background && data.link && ["tab","ok","partial"].includes(data.status) ? "waiting" : data.status;
   const usingTab = data.autoPage && data.retryFeed > Date.now();
-  $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname), statuses[status || current],
-    data.lastTab && ("Автозагрузка страницы в " + new Date(data.lastTab).toLocaleString("ru")),
-    data.link && data.background && data.checked && ("Фоновая проверка в " + new Date(data.checked).toLocaleString("ru")),
-    data.link && data.lastHistory && ("История в " + new Date(data.lastHistory).toLocaleString("ru") + " · новых сделок " + data.added),
-    data.blocked > Date.now() && ("Пауза до " + new Date(data.blocked).toLocaleTimeString("ru"))].filter(Boolean).join(" · ");
+  const stamp = time => new Date(time).toLocaleString("ru");
+  $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname),
+    statuses[status || data.status],
+    data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
+    data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added : "ещё не загружены")),
+    data.historyError && statuses[data.historyError],
+    data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
+      (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") : "ещё не загружены")),
+    data.listingError && statuses[data.listingError],
+    data.blocked > Date.now() && ("Пауза до " + stamp(data.blocked))].filter(Boolean).join("\n");
 }
 $("pair").onsubmit = async e => {
   e.preventDefault();
@@ -38,7 +44,7 @@ $("pair").onsubmit = async e => {
   await render(result?.status);
 };
 for (const type of ["modern","page"]) $(type).onclick = async () => {
-  $("info").textContent = "Проверяю профиль и продажи…";
+  $("info").textContent = "Проверяю продажи и объявления…";
   const result = await chrome.runtime.sendMessage({type});
   await render(result?.status);
 };
@@ -51,4 +57,7 @@ $("auto").onclick = async () => {
     await render(result?.status);
   } finally { $("auto").disabled = false; }
 };
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.status || changes.checked || changes.blocked)) render();
+});
 render();

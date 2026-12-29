@@ -42,6 +42,7 @@ test("New trade site uses a verified profile before and after the receipts, with
         assert(!opts.headers["X-Poa-Link"]);
         assert(url.startsWith("https://pathofexile2.com/"));
         if(url.endsWith("my-account"))return Response.json({name:++checks===mismatch?"other":"correct"});
+        assert(url.startsWith("https://pathofexile2.com/api/trade/"));
         if(url.includes("/history/")){reads++;return Response.json({result:[{sold:123}]});}
         return Response.json({id:"test",result:[]});
       }});
@@ -51,6 +52,59 @@ test("New trade site uses a verified profile before and after the receipts, with
     else assert.equal((await sync).batch.sales.length,1);
     assert.equal(reads,mismatch===1?0:1);
   }
+});
+
+test("Listing searches use the site's own trade API, query ID and PoE 2 realm",async()=>{
+  for (const [origin,base,realm] of [["https://pathofexile2.com","/api/trade","&realm=poe2"],
+    ["https://www.pathofexile.com","/api/trade2",""],["https://ru.pathofexile.com","/api/trade2",""]]) {
+    const urls=[];
+    const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+      readRows:rows=>({rows,skipped:0}),fetch:async(url,opts)=>{
+        urls.push(url);
+        if(opts.method==="POST")return Response.json({id:"test",result:["one"],total:32});
+        return Response.json({result:[{name:"A"}]});
+      }});
+    vm.runInContext(source("trade.js"),ctx);
+    const {batch,listingTotal}=await ctx.readListings(origin,"Test%20League","seller",{league:"Test League",listings:[]});
+    assert.deepEqual(urls,[origin+base+"/search/poe2/Test%20League",origin+base+"/fetch/one?query=test"+realm]);
+    assert(batch.listings_checked && batch.listings.length===1 && batch.partial);
+    assert.equal(listingTotal,32);
+  }
+});
+
+test("A failed second page cannot replace the last usable snapshot with only ten items",async()=>{
+  const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+    readRows:rows=>({rows,skipped:0}),fetch:async(url,opts)=>{
+      if(opts.method==="POST")return Response.json({id:"test",result:Array.from({length:11},(_,n)=>String(n))});
+      if(url.includes("/fetch/10?"))return new Response("",{status:429});
+      return Response.json({result:Array(10).fill({name:"A"})});
+    }});
+  vm.runInContext(source("trade.js"),ctx);
+  const res=await ctx.readListings("https://pathofexile2.com","Test","seller",{league:"Test",listings:[]});
+  assert.equal(res.listingError,"limit");
+  assert(res.wait>=3600 && !res.batch.listings_checked && res.batch.partial);
+  assert.equal(res.batch.listings.length,0);
+});
+
+test("Alarms follow the next available slot across restart, fallback, and rate limits",async()=>{
+  const {ctx,data,chrome}=worker();
+  let alarm;
+  chrome.alarms.create=(name,opts)=>{assert.equal(name,"merchant");alarm=opts;};
+  const now=Date.now();
+  data.autoPage=true;
+  data.pageAt=now+1200000;
+  data.retryFeed=now+3600000;
+  await ctx.startSchedule();
+  assert.equal(alarm.when,data.pageAt);
+  assert.equal(alarm.periodInMinutes,5);
+  data.blocked=now+7200000;
+  await ctx.schedule();
+  assert.equal(alarm.when,data.blocked);
+  data.blocked=0;
+  data.next=now+300000;
+  data.autoPage=false;
+  await ctx.schedule();
+  assert.equal(alarm.when,data.next);
 });
 
 test("Only a successful migration persists the new site and keeps the original pairing",async()=>{
@@ -146,6 +200,35 @@ test("A temporary tab can send the seller's latest listings with receipts", asyn
   assert(calls[0].listings_checked && data.blocked>Date.now());
 });
 
+test("An empty history waits for rendering, then reads listings once without sending the seller to localhost",async()=>{
+  let listener, searches=0, seller="test#1234";
+  const ctx=vm.createContext({location:new URL("https://pathofexile2.com/trade/history"),
+    chrome:{runtime:{id:"test",onMessage:{addListener(fn){listener=fn;}}}},
+    document:{
+      querySelector:()=>({textContent:"Standard"}),
+      querySelectorAll:sel=>sel.startsWith("button")?[{dataset:{text:seller}}]:[]
+    },
+    readListings:async(origin,encoded,name,batch)=>{
+      searches++;
+      assert.equal(name,"test#1234");
+      return {batch:{...batch,listings_checked:true,listings:[{name:"A"}]},listingTotal:23};
+    }
+  });
+  vm.runInContext(source("identify.js"),ctx);
+  ctx.accountTag=async name=>name==="test#1234"?"a".repeat(64):"b".repeat(64);
+  const read=waitForRows=>new Promise(resolve=>listener({
+    type:"read-history",account:"a".repeat(64),league:"Standard",includeListings:true,waitForRows
+  },{id:"test"},resolve));
+  assert.equal((await read(true)).error,"receipts");
+  assert.equal(searches,0);
+  const result=await read(false);
+  assert(result.listings_checked && result.listings.length===1 && result.listingTotal===23);
+  assert(!JSON.stringify(result).includes(seller));
+  seller="other#1234";
+  assert.equal((await read(false)).error,"account");
+  assert.equal(searches,1);
+});
+
 test("Page parser only accepts explicit times and known currencies",()=>{
   const ctx=vm.createContext({location:{origin:"chrome-extension://test",protocol:"chrome-extension:"}});
   vm.runInContext(source("identify.js"),ctx);
@@ -189,6 +272,19 @@ test("Offline, mismatched account, malicious host, pause and revoked code block 
   assert.deepEqual(calls,[null]);
 });
 
+test("A missing local acknowledgement never advances timestamps or replays the write",async()=>{
+  const {ctx,data}=worker();
+  let writes=0;
+  ctx.fetch=async(url,opts)=>{
+    if(opts.body==="null")return Response.json({ready:true});
+    writes++;
+    throw new Error("timeout");
+  };
+  assert.equal((await ctx.run()).status,"unconfirmed");
+  assert.equal(writes,1);
+  assert(!data.lastHistory && !data.lastListings && !data.checked);
+});
+
 test("Stop during sync cancels delivery and does not restore a link or status",async()=>{
   const {ctx,chrome,data,calls}=worker();
   let resolve, ready;
@@ -212,4 +308,101 @@ test("A failed response still carries the site's cooldown out of the temporary d
   await assert.rejects(response.json());
   assert.ok(ctx.remaining(new Error("format"))>=899);
   assert.equal(ctx.remaining({wait:3600}),3600);
+});
+
+test("Independent clocks for page receipts and listings, even without visible sales", async()=>{
+  const {ctx,data,calls,chrome}=worker();
+  const {account,league,key}=data.link;
+  const tab={id:1,url:"https://pathofexile2.com/trade/history"};
+  const responses=[
+    {sales:[],listings:[{name:"A"}],listings_checked:true},
+    {sales:[{visible:true}],listingError:"website"},
+    {sales:[{visible:true}],listings:[],listings_checked:true}
+  ];
+  chrome.tabs={query:async()=>[tab],sendMessage:async(id,msg)=>{
+    assert(msg.includeListings);
+    return {account,league,...responses.shift()};
+  }};
+  data.next=Date.now()+60000; // a rejected session probe is not a listing search
+  assert.equal((await ctx.run(null,"page")).status,"partial");
+  assert.equal(data.lastHistory,undefined);
+  assert.equal(data.historyError,"receipts");
+  assert.equal(data.listingCount,1);
+  assert.equal(calls.at(-1).history,false);
+  assert.equal(data.link.key,key);
+  assert.equal(data.link.path,tab.url);
+  const at=data.lastListings;
+  data.listingAt=0;
+  assert.equal((await ctx.run(null,"page")).status,"partial");
+  assert.equal(data.lastListings,at);
+  assert.equal(data.listingError,"website");
+  assert.equal(data.historyError,null);
+  assert(data.lastHistory && !calls.at(-1).listings_checked);
+  data.listingAt=0;
+  assert.equal((await ctx.run(null,"page")).status,"page");
+  assert.equal(data.listingCount,0);
+  assert.equal(data.listingError,null);
+});
+
+test("Background history format failure still permits a verified listing snapshot",async()=>{
+  for (const mode of ["history","listings","limited","rows","offline"]) {
+    let searches=0;
+    const ctx=vm.createContext({AbortSignal,chrome:{runtime:{onMessage:{addListener(){}}}},
+      accountTag:async()=>"a".repeat(64),readRows:rows=>({rows,skipped:0}),fetch:async url=>{
+        if(mode==="offline")throw new TypeError("Failed to fetch");
+        if(url.endsWith("my-account"))return Response.json({name:"seller"});
+        if(url.includes("/history/")){
+          if(mode==="limited")return new Response("",{status:429});
+          return Response.json(mode==="history"?{}:{result:[{sold:123}]});
+        }
+        if(url.includes("/fetch/"))return Response.json({result:[]});
+        searches++;
+        if(mode==="listings")return new Response("",{status:502});
+        return Response.json({id:"test",result:mode==="rows"?["abc"]:[]});
+      }});
+    vm.runInContext(source("trade.js"),ctx);
+    const run=ctx.sync({league:"Standard",account:"a".repeat(64),origin:"https://pathofexile2.com",history:true});
+    if(["limited","offline"].includes(mode)){
+      await assert.rejects(run,mode==="limited"?/limit/:/website/);
+      assert.equal(searches,0);
+      continue;
+    }
+    const result=await run;
+    assert.equal(searches,1);
+    assert.equal(result.batch.history,mode!=="history");
+    assert.equal(!!result.batch.listings_checked,mode==="history");
+    if(mode==="history")assert.equal(result.historyError,"format");
+    else assert.equal(result.listingError,mode==="rows"?"rows":"website");
+  }
+});
+
+test("A paused manual read never initiates listing requests or resets the cooldown",async()=>{
+  const {ctx,chrome,data}=worker();
+  const blocked=data.blocked=Date.now()+60000;
+  chrome.tabs={query:async()=>[{id:1,url:"https://pathofexile2.com/trade/history"}],
+    sendMessage:async(id,{account,league,includeListings})=>{
+      assert.equal(includeListings,false);
+      return {account,league,sales:[{visible:true}]};
+    }};
+  assert.equal((await ctx.run(null,"page")).status,"page");
+  assert.equal(data.blocked,blocked);
+  assert.equal(data.lastListings,undefined);
+});
+
+test("Temporary page fallback after a failed background profile uses the selected account",async()=>{
+  const {ctx,chrome,data,calls}=worker();
+  data.autoPage=true;
+  chrome.runtime.sendMessage=async()=>({error:"website"});
+  const tab={id:10,url:"https://pathofexile2.com/trade/history",active:false,status:"complete"};
+  chrome.tabs={onActivated:{addListener(){},removeListener(){}},
+    create:async()=>tab,get:async()=>tab,remove:async()=>{},
+    sendMessage:async(id,{account,league,includeListings})=>{
+      assert(includeListings);
+      return {account,league,sales:[{visible:true}],listings_checked:true,listings:[]};
+    }};
+  assert.equal((await ctx.run()).status,"page");
+  assert(data.autoPage && data.pageAt>Date.now() && data.lastListings && data.lastHistory);
+  assert(calls.at(-1).listings_checked);
+  await ctx.run();
+  assert.equal(calls.length,2);
 });
