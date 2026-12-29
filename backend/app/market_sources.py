@@ -101,12 +101,14 @@ def cached(league, unique=None, base=None):
                 if not match:
                     return {}
                 return dict(ex=round(match[1], 3), at=match[2], league=league)
-            result = {}
+            from app.sale_market import RateBook
+            result = RateBook()
             for source, name, at, ex, volume in db.execute("""SELECT source,name,at,ex,volume FROM external_prices
                     WHERE league=? AND source IN ('ggg','scout') AND at BETWEEN ? AND ? ORDER BY at DESC""",
                     (league, now-6*3600, now)):
                 if name in CURRENCIES.values() and (source == "scout" or volume >= 10):
                     result.setdefault(name, ex)
+                    result.timestamps.setdefault(name, at)
             return result
     except (OSError, sqlite3.Error):
         return {}

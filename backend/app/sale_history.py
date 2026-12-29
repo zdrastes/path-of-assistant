@@ -10,7 +10,7 @@ import threading
 import time
 
 _LIMIT = 100
-_MARKET_FIELDS = ("league", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability",
+_MARKET_FIELDS = ("league", "quote_basis", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability",
                   "reference_count", "similar", "saved_age", "broad", "refined_from", "screened")
 
 
@@ -55,6 +55,11 @@ class SaleHistory:
                 except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
                     market["plans"] = {}
         return rows
+
+    def publish(self, event):
+        with self._lock:
+            if event["at"] > self._cleared_at:
+                forecast_journal.store(self.journal, [event])
 
     def evidence(self) -> list:
         """Historical predictions for the report and training, never the hot path."""

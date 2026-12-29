@@ -127,10 +127,10 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         result["explanation"] = (notice + " " + (sale.get("explanation") or "")).strip()
     elif sale.get("_signals"):
         signals, outcomes, count = sale["_signals"], [], 0
-        if sale.get("_merchant") and sale.get("_basis"):
+        if sale.get("_basis"):
             try:
                 result["market"], signals, outcomes, count = calibrate(
-                    market, signals, sale["_merchant"], sale["_basis"])
+                    market, signals, sale.get("_merchant") or [], sale["_basis"])
             except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
                 pass  # Corrupt or legacy merchant data must not suppress the market estimate.
         reconcile(result, signals, sale.get("_history") or [], outcomes)

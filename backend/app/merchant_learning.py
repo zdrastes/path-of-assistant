@@ -69,19 +69,15 @@ def examples(data, now):
             continue
         sold = "sold" in row
         elapsed = row.get("elapsed")
-        outcome = None
-        if not row.get("changed"):
-            if sold and elapsed is not None and 0 <= elapsed <= stamp:
-                outcome = elapsed <= DAY
-            elif not sold and stamp + DAY <= row["seen"] <= now:
-                outcome = False
+        from app.sale_outcome import classify
+        outcome, _ = classify(row, now)
         if sold or outcome is not None:
             age = elapsed if sold else row["seen"] - stamp
             horizons = {}
-            if not row.get("changed") and age is not None and age >= 0:
-                for hours in (24, 48, 72):
-                    if sold or age >= hours * 3600:
-                        horizons[str(hours)] = sold and age <= hours * 3600
+            for hours in (24, 48, 72):
+                label, _ = classify(row, now, hours)
+                if label is not None:
+                    horizons[str(hours)] = label
             profile = {**row["profile"], **({"level":row["level"]} if row.get("level") else {})}
             result.append(dict(league=row["league"], profile=profile, sold=sold, at=stamp, anchor=row.get("anchor"),
                                listed=stamp-age if sold and age is not None else (None if sold else stamp),
@@ -131,7 +127,10 @@ def _adjust(market, signals, factor, rates):
 
 
 def calibrate(market, signals, records, basis):
+    from app.model_registry import offer
     raw, rates, item, parsed, spec = basis
+    if not records:
+        return (*offer(market, signals, basis), [], 0)
     rarity = spec["rarity"]
     base = spec.get("base_type") or ((item or {}).get("base_name") or (item or {}).get("name") if rarity == "magic" else parsed.get("base_type"))
     if not base or not market.get("league") or not market.get("targets") or market.get("reference_count"):
@@ -181,6 +180,7 @@ def calibrate(market, signals, records, basis):
         updated = evidence(raw, adjusted, rates, item, parsed, spec)
         if updated:
             market, signals = adjusted, updated
+    market, signals = offer(market, signals, basis)
     horizons, demand = {}, {}
     for key, price in (market.get("plans") or {}).items():
         currency = price["currency"]

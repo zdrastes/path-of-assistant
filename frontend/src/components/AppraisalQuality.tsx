@@ -4,7 +4,45 @@ import {useEffect, useState} from "react";
 import {API_BASE} from "@/lib/api";
 import type {TimingSummary} from "@/lib/appraisalTimings";
 
+type Trial = {
+  task:string; group:string; active:string; previous?:string; reason:string; paired:number; total:number;
+  counts:Record<string,number>; scores:Record<string,{error:number;large?:number}>;
+  bins:{version:string;expected:number;wins:number;n:number}[]; validated:number; threshold?:number;
+};
+type Models = {minimum:number; fallback:boolean; counts:Record<string,{total:number;linked:number}>; groups:Trial[]};
+
+function ModelReport({models,ru}:{models:Models;ru:boolean}) {
+  const t=(a:string,b:string)=>ru?a:b;
+  const task=(s:string)=>s==="price"?t("Цена","Price"):t("Спрос за 24 ч","24h demand");
+  const why:Record<string,string>={
+    collecting:t("Собираем примеры","Collecting examples"), validation:t("Идёт проверка на следующих предметах","Validating on later items"),
+    improved:t("Ошибка снизилась в обоих периодах","Lower error in both periods"),
+    baseline:t("Улучшение не подтверждено","No confirmed gain"), coverage:t("Есть пропуски у v2","Missing v2 predictions"),
+    latency:t("Превышено время расчёта","Too slow"), rollback:t("Возврат к v1 после ухудшения или пропусков","Reverted after regression or missing data"),
+    expired:t("Недостаточно свежих данных","Insufficient recent evidence"),
+  };
+  const percent=(x:number)=>Math.round(1000*x)/10+"%";
+  return <details className="border-t border-[#503222] pt-2">
+    <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Сравнение моделей · 30 дней","Model comparison · 30 days")}</summary>
+    {models.fallback && <p className="text-amber-300">{t("Ошибка проверки. Используется v1.","Check failed. Using v1.")}</p>}
+    <p className="my-1 text-[11px] text-[#cbb5a1]">{t("v1 работает по умолчанию. Для перехода на v2 нужно минимум","v1 is the default. Minimum to switch to v2")} {models.minimum} {t("разных предметов в группе и улучшение в двух периодах.","distinct items per group and an improvement in both periods.")}</p>
+    {["price","demand"].map(k=><div key={k}>{task(k)} · {t("с прогнозом до выставления","forecast before listing")} {models.counts[k]?.linked??0}/{models.counts[k]?.total??0}</div>)}
+    {models.groups.map(g=><div key={g.group+g.task} className="mt-2 border-t border-[#503222] pt-2">
+      <strong>{task(g.task)} · {g.group}</strong>
+      <p className="text-[#edc580]">{g.previous && g.previous+" → "}{g.active} · {why[g.reason]??g.reason}</p>
+      <p>{t("Общая выборка","Paired")} {g.paired}/{g.total} · {t("Проверка","Validation")} {g.validated}</p>
+      <p className="text-[#cbb5a1]">{g.task==="price"?t("Медианная ошибка · промахи свыше 50%","Median error · misses over 50%"):t("Средняя квадратичная ошибка вероятности","Brier score")}</p>
+      {Object.entries(g.counts).map(([v,n])=>{
+        const m=g.scores[v];
+        return <p key={v}>{v==="simple"?t("Простой прогноз","Simple"):v} · {n}/{g.total} · {m ? g.task==="price"?percent(m.error)+" · "+m.large:m.error.toFixed(3):"—"}</p>;
+      })}
+      {g.bins.map((b,i)=><p key={i}>{b.version} · {t("прогноз","forecast")} {percent(b.expected)} · {t("факт","observed")} {b.wins}/{b.n} ({percent(b.wins/b.n)})</p>)}
+    </div>)}
+  </details>;
+}
+
 export interface Quality {
+  models?: Models;
   total: number;
   priced: number;
   timed: number;
@@ -54,6 +92,7 @@ export function AppraisalQuality({data:q,ru}:{data:Quality;ru:boolean}) {
     <p>{t("Оценки с ценой за период","Priced checks in period")} · {q.forecasts}</p>
     <p>{t("Примеры до проверки модели","Samples before model validation")} · {t("цена","price")} {q.price_samples} · {t("спрос за 24 ч","24h demand")} {q.demand_samples}</p>
     <p className="text-[11px] text-[#c1a58d]">{t("Для спроса учитываются и объявления, остававшиеся в продаже сутки.","Demand includes listings still active after one day.")}</p>
+    {q.models && <ModelReport models={q.models} ru={ru}/>}
     <p>{t("Объявления","Listings")} · {q.listings_at ? new Date(q.listings_at*1000).toLocaleString(ru?"ru-RU":"en-US") : t("нет снимка","no snapshot")}
       {q.listings_partial && <span className="text-amber-300"> · {t("неполный снимок","partial snapshot")}</span>}</p>
     {n<q.total && <details open><summary className="cursor-pointer text-[#edc580]">{t("Причины пропусков","Excluded sales")} · {q.total-n}</summary>

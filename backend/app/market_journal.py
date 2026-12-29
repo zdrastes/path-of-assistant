@@ -190,8 +190,9 @@ def accuracy(history, league, since, rates, sales, *, matched=None):
     pairs = []
     for row,(entry,_) in zip(sales,matched):
         if entry and row.get("league",league)==league and row.get("sold",0)>=since:
-            elapsed = row.get("elapsed")
-            pairs.append((entry,dict(status="sold", hours=elapsed/3600 if elapsed is not None else None,
+            from app.sale_outcome import classify
+            observed, _ = classify(row, time.time())
+            pairs.append((entry,dict(status="sold", confirmed=observed,
                                      amount=row["amount"], currency=row["currency"])))
     automatic = {entry.get("journal_id") for entry,_ in pairs if entry.get("journal_id")}
     for entry in history:
@@ -216,9 +217,10 @@ def accuracy(history, league, since, rates, sales, *, matched=None):
             errors.append(abs(expected-actual)/actual)
         hours = outcome.get("hours")
         chance = ((outlook.get("tiers") or {}).get(choice) or {}).get("chance")
-        if (chance in ("high","low") and hours is not None and (status=="sold" or hours>=24)
-                and abs(actual-expected)<.1*expected):
-            predictions.append((chance=="high") == (status=="sold" and hours<=24))
+        observed = outcome.get("confirmed") if "confirmed" in outcome else (
+            status == "sold" and hours <= 24 if hours is not None and (status == "sold" or hours >= 24) else None)
+        if chance in ("high","low") and observed is not None and abs(actual-expected)<.1*expected:
+            predictions.append((chance=="high") == observed)
     return dict(price_n=len(errors), error=statistics.mean(errors)*100 if errors else None,
                 demand_n=len(predictions), correct=sum(predictions))
 

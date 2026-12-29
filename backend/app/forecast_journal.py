@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 DAY = 86400
-VERSION = 1
+VERSION = 2
 log = logging.getLogger(__name__)
 
 
@@ -42,9 +42,10 @@ def snapshot(run, started, observed, profile, sale, rates):
     return dict(journal_id=run, version=VERSION, at=started, observed_at=observed,
                 phase="preview" if sale.get("pending") else "final", source=source,
                 league=league, profile=profile, roll_key=profile["rolls"], roll_base=profile["base"],
-                predicted_ex=ex, sale=dict(
-                    market=dict(league=league, price=price, plans={pick:quote}),
-                    outlook=dict(pick=pick, rates=frozen, tiers={pick:{"chance":tier.get("chance")}})))
+                predicted_ex=ex, trial=outlook.get("trial"), sale=dict(
+                    market=dict(league=league, price=price, plans={**(market.get("plans") or {}), pick:quote},
+                                quote_basis=market.get("quote_basis")),
+                    outlook=dict(pick=pick, rates=frozen, tiers=outlook.get("tiers") or {pick:{"chance":tier.get("chance")}})))
 
 
 def store(path, events):
@@ -56,7 +57,7 @@ def store(path, events):
             db.execute("CREATE TABLE IF NOT EXISTS forecasts(run TEXT, seq INTEGER, at REAL, body TEXT, PRIMARY KEY(run,seq))")
             db.execute("CREATE INDEX IF NOT EXISTS forecast_time ON forecasts(at)")
             db.executemany("INSERT OR IGNORE INTO forecasts VALUES (?,?,?,?)", [
-                (e["journal_id"], i, e["observed_at"], json.dumps(e, allow_nan=False, ensure_ascii=False))
+                (e["journal_id"], e.get("sequence", i), e["observed_at"], json.dumps(e, allow_nan=False, ensure_ascii=False))
                 for i,e in enumerate(events)])
             db.execute("DELETE FROM forecasts WHERE at < ?", (time.time()-90*DAY,))
     except (sqlite3.Error, OSError, TypeError, ValueError):

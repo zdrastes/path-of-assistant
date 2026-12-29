@@ -8,6 +8,12 @@ import { useI18n } from "@/lib/i18n";
 export default function MerchantSales({revision, initiallyOpen = false}: {revision: number; initiallyOpen?: boolean}) {
   const {lang} = useI18n();
   const tr = (ru: string, en: string) => lang === "ru" ? ru : en;
+  const outcomes:Record<string,string> = {
+    sold:tr("Продано за 24 ч","Sold within 24h"), late:tr("Продано позже 24 ч","Sold after 24h"),
+    interval:tr("Интервал пересекает 24 ч","Interval crosses 24h"),
+    gap:tr("Пропуск в истории","Observation gap"), repriced:tr("Отдельно из-за смены цены","Repriced"),
+    unknown:tr("Исход за сутки неизвестен","24h outcome unknown"),
+  };
   const [open, setOpen] = useState(initiallyOpen);
   const [state, setState] = useState<MerchantState>();
   const [key, setKey] = useState("");
@@ -125,6 +131,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
                 : s.visible && s.elapsed == null
                   ? tr("Пока доступна только строка истории", "Only the page receipt is available")
                   : duration(s.elapsed)}{s.changed && tr(" · цена менялась", " · price changed")}</div>
+              {s.outcome_24 && <div className="text-[#cbb5a1]">{outcomes[s.outcome_24]}</div>}
               {(s.level != null || s.sockets != null || !!s.mods?.length) && <details>
                 <summary className="cursor-pointer text-[#edc580]">{tr("Свойства предмета", "Item details")}
                   {s.level != null && " · ilvl " + s.level}

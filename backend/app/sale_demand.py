@@ -160,6 +160,9 @@ def reconcile(sale, signals, history, merchant=()):
 
     tiers = {}
     previous = 3
+    ceiling = alternate_ceiling = 1.0
+    trial = signals.get("trial")
+    comparisons = []
     for key in ("quick", "market", "patient"):
         tier = signals["tiers"].get(key)
         if not tier:
@@ -196,15 +199,15 @@ def reconcile(sale, signals, history, merchant=()):
             rank = 1
         probability = (wins+1)/(n+2) if n>=5 else None
         fitted = signals.get("personal",{}).get("demand",{}).get(key)
-        if fitted is not None and recorded and outcomes is recorded:
+        if n >= 5 and fitted is not None and recorded and outcomes is recorded:
             # Limited weight on a validated private model, with shrinkage for sparse peers.
             share = min(.4, signals["personal"].get("demand_weight",.4), n/(n+5))
             probability = (1-share)*(wins+1)/(n+2)+share*fitted
             if n>=3 and not positive and not negative and rank is not None:
                 rank = 0 if probability < .35 else 2 if probability > .65 else rank
+        limit = previous
         if rank is not None:
-            if not positive:
-                rank = min(previous, rank)
+            rank = min(previous, rank)
             previous = rank
         tiers[key] = {**tier, "chance": "unknown" if rank is None else ("low", "medium", "high")[rank],
                       "wins": wins, "trials": n}
@@ -212,10 +215,30 @@ def reconcile(sale, signals, history, merchant=()):
             tiers[key]["merchant"] = True
         # Beta(1,1) prior keeps small personal samples away from false 0/100% certainty.
         if probability is not None:
-            tiers[key]["probability"] = round(100*probability)
+            if limit < 2:
+                # A cheaper tier supported only by qualitative evidence cannot
+                # justify inventing a numeric upper bound at the next price.
+                if (limit == 0 and probability >= .35 or limit == 1 and probability > .65) and ceiling == 1:
+                    continue
+            ceiling = min(ceiling, probability)
+            selected = ceiling
+            if trial:
+                from app.model_registry import demand, BASE, NEXT, SIMPLE
+                alternate_ceiling = demand(tiers[key], signals, ceiling, alternate_ceiling)
+                comparisons.append(dict(amount=quote["amount"], currency=quote["currency"],
+                                        predictions={BASE: round(ceiling, 2), NEXT: round(alternate_ceiling, 2),
+                                                     SIMPLE: wins/n}))
+                if trial["demand_version"] == NEXT:
+                    selected = alternate_ceiling
+            tiers[key]["probability"] = round(100*selected)
+            if rank is not None:
+                previous = min(limit, 0 if selected < .35 else 2 if selected > .65 else 1)
+                tiers[key]["chance"] = ("low", "medium", "high")[previous]
             if fitted is not None and outcomes is recorded:
                 tiers[key]["model"] = True
 
+    if trial:
+        signals = {**signals, "trial": {**trial, "demand": comparisons}}
     central = tiers["market"]
     quick = eligible("quick")
     best = tiers["quick"] if quick else central

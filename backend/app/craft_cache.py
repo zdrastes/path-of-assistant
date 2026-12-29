@@ -37,6 +37,7 @@ def remember(spec, raw, rates):
         snapshot = {k: raw[k] for k in ("price", "targets", "total", "observations", "reliability") if k in raw}
         if not snapshot.get("observations") and snapshot.get("total") != 0:
             return
+        snapshot["rate_times"] = getattr(rates, "timestamps", {})
         snapshot["rates"] = {k: v for k, v in rates.items() if isinstance(v, (int, float)) and 0 < v < 1e12}
         encoded = json.dumps(snapshot, allow_nan=False, separators=(",", ":"))
         path = _path()

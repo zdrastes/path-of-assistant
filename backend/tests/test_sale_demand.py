@@ -11,11 +11,13 @@ from app.sale_market import estimate
 from app.tools.trade_price import summarize_listings
 
 
-def appraisal(prices, *, own=224, other=266, age=4, total=10000, rates=None, history=(), mods=None):
+def appraisal(prices, *, own=224, other=266, age=4, total=10000, rates=None, history=(), mods=None, quick=None):
     offers = [{"listing": {"price": {"currency": "exalted", "amount": n},
                            "indexed": (datetime.now(timezone.utc) - timedelta(hours=age)).isoformat()},
                "item": {"extended": {"dps": other}, "explicitMods": mods or []}} for n in prices]
     raw = {**summarize_listings(offers, total), "league": "Test"}
+    if quick:
+        raw["targets"]["quick"] = quick
     market = estimate(raw, rates or {})
     signals = evidence(raw, market, rates or {}, {"explicits": []},
                        {"item_class": "Crossbows", "rarity": "Rare", "dps": {"total_dps": own}},
@@ -25,7 +27,7 @@ def appraisal(prices, *, own=224, other=266, age=4, total=10000, rates=None, his
 
 
 def test_dominated_at_market_but_not_at_one_regal():
-    sale = appraisal([1] * 20, rates={"exalted": 1, "regal": .83})
+    sale = appraisal([1] * 20, quick=.83, rates={"exalted": 1, "regal": .83})
     assert sale["decision"] == "list"
     assert sale["outlook"]["tiers"]["market"]["stronger"] == 20
     assert sale["outlook"]["tiers"]["quick"]["stronger"] == 0
@@ -45,7 +47,7 @@ def test_floor_and_missing_evidence_are_distinct():
 
 
 def test_weak_ai_and_old_higher_offers_do_not_veto_a_competitive_trial():
-    sale = appraisal([1] * 20, age=96, rates={"exalted": 1, "regal": .91})
+    sale = appraisal([1] * 20, age=96, quick=.91, rates={"exalted": 1, "regal": .91})
     snap = sale_snapshot({"ai": True, "decision": "skip", "buyer_fit": "weak",
                           "market": sale["market"], "_signals": sale["outlook"]}, pending=False)
     assert snap["decision"] == "list" and snap["outlook"]["pick"] == "quick"

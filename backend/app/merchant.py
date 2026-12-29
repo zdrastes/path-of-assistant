@@ -197,6 +197,10 @@ def receipt_history(data):
             projected[i].update(approximate_elapsed=sales[i]["sold"] - offer["indexed"],
                                 first_seen=offer.get("first_seen", offer["seen"]),
                                 prices=offer.get("prices", []), changed=bool(offer.get("changed")))
+    from app.sale_outcome import classify
+    now = time.time()
+    for entry in projected:
+        entry["outcome_24"] = classify(entry, now)[1]
     return projected
 
 
@@ -352,6 +356,7 @@ class MerchantStore:
                 sales[receipt] = {**row.model_dump(exclude={"id", "details"}), "league": batch.league,
                                   "profile": profile,
                                   "indexed": start,
+                                  **({"gap": True} if offer and offer.get("gap") else {}),
                                   **({"checks":offer["checks"]} if offer and offer.get("checks") else {}),
                                   **({"anchor":offer["anchor"]} if offer and offer.get("anchor") else {}),
                                   **row.display_fields(offer),
@@ -369,6 +374,16 @@ class MerchantStore:
             for receipt, sale in sales.items():
                 ref = receipt.partition(":")[0]
                 last_sale[ref] = max(last_sale.get(ref, 0), sale["sold"])
+            # A previous completed sale of the exact item bounds the next listing.
+            # Never infer a start from a missing search result or a name match.
+            previous_sales = {}
+            for receipt, sale in sorted(sales.items(), key=lambda pair: pair[1]["sold"]):
+                if sale.get("visible"):
+                    continue
+                ref = receipt.partition(":")[0]
+                if not sale.get("indexed") and ref in previous_sales:
+                    sale["start_min"] = previous_sales[ref]
+                previous_sales[ref] = sale["sold"]
             periods = {}
             for row in batch.listings:
                 ref = digest(batch.league + "\n" + row.id)
@@ -385,6 +400,7 @@ class MerchantStore:
                 offers[period] = {
                     **({"anchor":previous["anchor"]} if previous and previous.get("anchor") else {}),
                     **({"checks":previous["checks"]} if previous and previous.get("checks") else {}),
+                    **({"gap": True} if previous and (previous.get("gap") or previous.get("missing")) else {}),
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
                     "prices": price_history(prior, row, now),
                     "name": row.name, "base": row.base,
@@ -393,8 +409,8 @@ class MerchantStore:
                     "level": row.details.level if row.details else None,
                     "sockets": row.details.sockets if row.details else None,
                     "equipment": row.details.stats if row.details else {},
-                    "changed": bool(previous and (previous.get("changed") or
-                                    (previous["amount"], previous["currency"]) != (row.amount, row.currency))),
+                    "changed": bool(prior and (prior.get("changed") or
+                                    (prior["amount"], prior["currency"]) != (row.amount, row.currency))),
                     "indexed": row.indexed, "seen": now, "amount": row.amount, "currency": row.currency}
             if batch.listings or batch.listings_checked:
                 # Only this batch was seen. Older offers may have expired or been removed.
@@ -403,6 +419,11 @@ class MerchantStore:
                                  "partial": partial or (batch.listing_total or 0) > len(periods)
                                             or len(periods) < len(batch.listings),
                                  "periods": [ref + ":" + str(r.indexed) for ref, r in periods.items()]}
+                if not data["stash"]["partial"] and batch.listings_checked:
+                    present = set(data["stash"]["periods"])
+                    for key, offer in offers.items():
+                        if offer["league"] == batch.league and key not in present:
+                            offer["missing"] = True
             if batch.history:
                 partial = batch.partial if batch.history_partial is None else batch.history_partial
                 data.update(synced=now, league=batch.league, history_partial=partial)
@@ -451,6 +472,8 @@ def merchant_router(same_site):
             store.write(data)
         from app.price_training import refresh
         refresh(forget=True)
+        from app import model_registry
+        model_registry.reset(overlay_hub.sale_history)
         return {"key": key}
 
     @router.delete("", dependencies=local)
@@ -465,6 +488,8 @@ def merchant_router(same_site):
             store.write(data)
         from app.price_training import refresh
         refresh(forget=True)
+        from app import model_registry
+        model_registry.reset(overlay_hub.sale_history)
         overlay_hub.publish("sale_history_changed", {})
         return {"ok": True}
     def extension_key(request):

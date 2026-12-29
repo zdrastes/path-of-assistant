@@ -131,8 +131,8 @@ def test_no_rate_or_too_cheap_conversion_never_manufactures_three_prices():
         result = sm.estimate(raw, rates)
         assert result["plans"] == {"market": {"amount": 1, "currency": "exalted"}}
     expensive = sm.estimate(offers([(1, "divine")] * 12), RATES)
-    assert expensive["plans"]["quick"]["amount"] == 270
-    assert expensive["plans"]["quick"]["currency"] == "exalted"
+    assert expensive["plans"] == {"market": {"amount": 1, "currency": "divine"}}
+    assert expensive["quote_basis"]["merged"] == ["quick", "patient"]
 
 
 def test_mixed_prices_compared_only_with_complete_rates_and_preserve_guards():

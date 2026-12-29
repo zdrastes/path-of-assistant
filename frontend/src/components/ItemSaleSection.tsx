@@ -224,8 +224,10 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
                     <span data-chance={chance} className={`mt-auto pt-1 text-[10.5px] font-medium ${{
                       high: "text-emerald-300", medium: "text-amber-200", low: "text-rose-300", unknown: "text-zinc-400",
                     }[chance]}`}>{t(`sale.chance_${chance}`)}
-                      {outlook?.tiers[key]?.probability != null && <span className="block">
-                        ≈ {outlook.tiers[key]?.probability}% · {outlook.tiers[key]?.wins}/{outlook.tiers[key]?.trials}
+                      {outlook?.tiers[key] && <span className="block">
+                        {outlook.tiers[key]?.probability != null && `≈ ${outlook.tiers[key]?.probability}% · `}
+                        {outlook.tiers[key]?.trials ? `${outlook.tiers[key]?.wins}/${outlook.tiers[key]?.trials} ${ru?"за 24 ч":"in 24h"}`
+                          : (ru?"Нет исходов":"No outcomes")}
                       </span>}
                     </span>
                   )}
@@ -239,6 +241,10 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               <strong className="font-mono text-lg leading-6 text-[#ffe0a2]">{amount(quote.amount, quote.currency)}</strong>
             </div>
           ) : <p className="break-words text-amber-200">{unavailable()}</p>}
+          {!!market?.quote_basis?.merged.length && <p className="text-[11px] text-[#cbb5a1]">
+            {ru ? "Совпадающие цены объединены. Отдельная сумма в целой валюте не подтверждена."
+                : "Matching tiers combined. No distinct whole-unit quote supported."}
+          </p>}
           {sale.ai && (
             <div className="border-t border-[#513822] pt-1.5">
               <strong className="text-[#edc580]">{t("sale.ai")} · {sale.destination === "vendor" && !protect
@@ -276,7 +282,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
           )}
           {quick?.discount && plans?.market && (
             <div data-discount className="text-[10.5px] text-[#dfba78]">
-              {t("sale.discount")}{quick.currency !== plans.market.currency && quick.equivalent != null && ` ≈ ${amount(quick.equivalent, plans.market.currency)}`}
+              {market?.quote_basis ? (ru ? "Ниже рынка по объявлениям" : "Lower observed ask") : t("sale.discount")}{quick.currency !== plans.market.currency && quick.equivalent != null && ` ≈ ${amount(quick.equivalent, price?.currency ?? plans.market.currency)}`}
             </div>
           )}
           {price && !plans?.market && (
@@ -344,7 +350,9 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
           {market.league && <span className="text-[#bba797]">{market.league}</span>}
           {market.exchange && (
             <p data-exchange className="w-full text-[10.5px] text-[#cbb5a1]">
-              {market.converted && `${t("sale.converted")} · `}1 {market.exchange.currency} ≈ {amount(market.exchange.amount, "exalted")} · poe.ninja
+              {market.converted && `${t("sale.converted")} · `}1 {market.exchange.currency} ≈ {amount(market.exchange.amount, "exalted")}
+              {market.quote_basis?.times[market.exchange.currency] && " · " +
+                new Date(market.quote_basis.times[market.exchange.currency]*1000).toLocaleString(lang)}
             </p>
           )}
           {!market.error && <p className="w-full text-[10px] text-[#bba797]">{t("value.price_note")}</p>}

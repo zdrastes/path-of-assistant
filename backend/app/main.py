@@ -149,6 +149,8 @@ async def lifespan(_app: FastAPI):
     learners = [asyncio.create_task(market_sources.watch(cached_league, price_check_enabled, mode))
                 for mode in (True, False)]
     learners.append(asyncio.create_task(price_training.watch(cached_league)))
+    from app import model_registry
+    learners.append(asyncio.create_task(model_registry.watch(overlay_hub.sale_history, merchant.store)))
     server_guard = game_watcher.register_server()
     try:
         yield
@@ -1813,6 +1815,14 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
     sale = {**initial, "decision": local_decision(value)}
     run = initial.get("journal_id") or uuid.uuid4().hex
     published = []
+    writes = []
+
+    def freeze(stamp, card, rates):
+        profile = overlay_profile(item, parsed)
+        event = forecast_journal.snapshot(run, started, stamp, profile, card, rates)
+        if event:
+            event["sequence"] = card["revision"]
+        return event
 
     def publish_price(card, translated_value=None):
         card["journal_id"] = run
@@ -1824,6 +1834,12 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             if (card.get("price_reason") or {}).get("ex"):
                 sale.setdefault("_first_price", card["price_reason"])
             published.append((time.time(), card, basis[1] if basis else {}))
+            if (card.get("outlook") or {}).get("trial") and card["pending"]:
+                def record(args):
+                    event = freeze(*args)
+                    if event:
+                        overlay_hub.sale_history.publish(event)
+                writes.append(asyncio.create_task(asyncio.to_thread(record, published[-1])))
 
     def preview(part: dict) -> None:
         sale.update(part)
@@ -1941,9 +1957,11 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 overlay_hub.latest_comparison["sale"] = final
         if published or (not cancelled and ("market" in final or final.get("ai"))):
             try:
+                if writes:
+                    await asyncio.gather(*writes, return_exceptions=True)
                 def persist():
                     profile = overlay_profile(item, parsed)
-                    rows = [forecast_journal.snapshot(run, started, stamp, profile, card, rates)
+                    rows = [freeze(stamp, card, rates)
                             for stamp,card,rates in published]
                     overlay_hub.sale_history.append(started, candidate, value, final,
                         roll_key=profile["rolls"], base=profile["base"],
@@ -2969,7 +2987,8 @@ async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"
     window = time.time() - int(days) * 86400
     usable = [e for e in examples if e["league"] == league and e["at"] >= window]
     stash = data.get("stash") or {}
-    report["quality"].update(price_samples=sum(e["sold"] for e in usable),
+    from app import model_registry
+    report["quality"].update(models=model_registry.report(league), price_samples=sum(e["sold"] for e in usable),
                              demand_samples=sum(e["outcome"] is not None for e in usable),
                              listings_at=stash.get("at") if stash.get("league") == league else None,
                              listings_partial=bool(stash.get("partial")))
@@ -3013,6 +3032,8 @@ async def record_sale_outcome(req: SaleOutcomeRequest):
 @app.delete("/api/overlay/sale-history", dependencies=[Depends(_same_site_request)])
 async def clear_sale_history_endpoint():
     await asyncio.to_thread(overlay_hub.sale_history.clear)
+    from app import model_registry
+    await asyncio.to_thread(model_registry.reset, overlay_hub.sale_history)
     overlay_hub.publish("sale_history_changed", {})
     return {"cleared": True}
 

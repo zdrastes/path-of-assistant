@@ -56,6 +56,30 @@ def appraisal(records, rates=None, spec=None, parsed=None):
                 _basis=(raw, rates, item, parsed, spec), _signals=evidence(raw, market, rates, item, parsed, spec))
 
 
+def test_price_challenger_is_shadow_until_activated(monkeypatch):
+    from app import model_registry as registry
+    source = appraisal([])
+    source["_signals"].update(behind=10, compared=10)
+    original = sale_snapshot(source, pending=False)
+    trial = original["outlook"]["trial"]
+    assert trial["price"]["v1"]["amount"] == original["market"]["plans"]["market"]["amount"] == 10
+    assert trial["price"]["v2"]["amount"] == 9
+    monkeypatch.setattr(registry, "_state", {registry.key("Test","price",trial["group"]):dict(active="v2")})
+    result = sale_snapshot(source, pending=False)
+    assert result["market"]["plans"]["market"]["amount"] == 9
+    assert result["outlook"]["trial"]["demand_version"] == "v1"
+    assert original["market"]["plans"]["market"]["amount"] == 10
+
+
+def test_missing_then_reappearing_does_not_infer_late_sale(ledger):
+    sync(ledger, listings=rows(indexed=NOW-7200))
+    sync(ledger, listings_checked=True, listing_total=0)
+    sync(ledger, listings=rows(indexed=NOW-7200))
+    sync(ledger, sales=rows(sold=NOW))
+    assert len(ledger.feedback()) == 3
+    assert all(r["outcome"] is None for r in ledger.feedback())
+
+
 def test_probability_requires_observed_day_and_smooths_small_samples(ledger):
     offers = [dict(ITEM, id=str(i), indexed=NOW-90000) for i in range(5)]
     sync(ledger, listings=offers)
@@ -68,7 +92,7 @@ def test_quick_regal_receipts_are_scored_in_the_actual_currency(ledger):
     sync(ledger, sales=rows(sold=NOW, amount=1, currency="regal"))
     source = appraisal(ledger.feedback(), {"exalted": 1, "regal": .91})
     raw, rates, item, parsed, spec = source["_basis"]
-    raw["targets"] = dict(quick=1, market=1, patient=1, currency="exalted")
+    raw["targets"] = dict(quick=.91, market=1, patient=1, currency="exalted")
     raw["observations"] = [dict(currency="exalted", amount=1, rolls={})] * 10
     source["market"] = estimate(raw, rates)
     source["_signals"] = evidence(raw, source["market"], rates, item, parsed, spec)

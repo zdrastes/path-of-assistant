@@ -20,6 +20,13 @@ _lock = threading.Lock()
 _UNITS = ("exalted", "chaos", "divine", "regal", "alch", "vaal", "aug", "transmute")
 
 
+class RateBook(dict):
+    """Keep the original observation times out of numeric rate iteration."""
+    def __init__(self, values=(), timestamps=None):
+        super().__init__(values)
+        self.timestamps = dict(timestamps or {})
+
+
 def _fetch(league: str) -> dict:
     response = httpx.get(RATES_URL, params={"league": league, "type": "Currency"}, timeout=2.5)
     response.raise_for_status()
@@ -41,7 +48,7 @@ def _load(league: str) -> dict[str, float]:
                 if isinstance(unit, str) and type(amount) in (float, int) and 1e-12 < amount < 1e12:
                     values[unit] = amount
             base = values["exalted"]
-            rates = {unit: amount / base for unit, amount in values.items()}
+            rates = RateBook({unit: amount / base for unit, amount in values.items()}, dict.fromkeys(values, time.time()))
         except (httpx.HTTPError, KeyError, ValueError, TypeError, OSError):
             rates = {}
         _cache[league] = (time.monotonic() + (_TTL if rates else _RETRY), rates)
@@ -56,28 +63,10 @@ async def rates_for(league: str) -> dict[str, float]:
     if fallback:
         fallback["exalted"] = 1.
     try:
-        return {**fallback, **await asyncio.wait_for(asyncio.to_thread(_load, league), timeout=3)}
+        live = await asyncio.wait_for(asyncio.to_thread(_load, league), timeout=3)
+        return RateBook({**fallback, **live}, {**getattr(fallback, "timestamps", {}), **getattr(live, "timestamps", {})})
     except (TimeoutError, RuntimeError):
         return fallback
-
-
-def _discount(amount: float, currency: str, rates: dict) -> dict | None:
-    """Aim for 10% below an undifferentiated floor, in whole tradable units only."""
-    base = rates.get(currency, 1)
-    choices = []
-    for unit in dict.fromkeys((currency, *_UNITS)):
-        ratio = 1 if unit == currency else rates.get(unit, 0) / base if currency in rates else 0
-        if not ratio or ratio > 1:
-            continue
-        count = round(amount * .90 / ratio)
-        if count <= 0 or (unit != currency and count > 1000):
-            continue
-        equivalent = count * ratio
-        discount = 1 - equivalent / amount
-        if .04999 <= discount <= .20001 and 0 < _fmt_amount(equivalent) < amount:
-            choices.append((abs(discount - .1), {"amount": count, "currency": unit,
-                            "equivalent": _fmt_amount(equivalent), "discount": round(discount * 100)}))
-    return min(choices, key=lambda x: x[0])[1] if choices else None
 
 
 def _listing_options(amount: float, currency: str, rates: dict) -> list[tuple[float, dict]]:
@@ -124,10 +113,6 @@ def _plans(targets: dict | None, rates: dict) -> dict:
                     break
         if len(candidate) > len(plans):
             plans = candidate
-    if plans and targets["quick"] == targets["market"]:
-        market = plans["market"]
-        if discounted := _discount(market["amount"], market["currency"], rates):
-            plans["quick"] = discounted
     return plans
 
 
@@ -247,6 +232,25 @@ def estimate(raw: dict, rates: dict[str, float]) -> dict:
             repeated_plans, result["reference_count"] = repeated
             result["repeated_quotes"] = True
     result["plans"] = plans = repeated_plans or _plans(targets, rates)
+    # A lower native quote must actually exist, even if trimmed out of the quartile.
+    if convert and targets and plans and "quick" not in plans and not result.get("reference_count"):
+        center = targets["market"]
+        lower = [(r["amount"] * rates[r["currency"]], r) for r in observations
+                 if r["currency"] in _UNITS and r["amount"] == int(r["amount"])
+                 and .8 * center <= r["amount"] * rates[r["currency"]] <= .95 * center]
+        if lower:
+            value, row = max(lower, key=lambda pair: pair[0])
+            market = plans["market"]
+            if _fmt_amount(value) < _fmt_amount(market["amount"] * rates[market["currency"]]):
+                plans["quick"] = dict(currency=row["currency"], amount=int(row["amount"]),
+                                      equivalent=_fmt_amount(value), discount=round(100*(1-value/center)))
+    if plans:
+        stamps = getattr(rates, "timestamps", {}) or raw.get("rate_times", {})
+        result["quote_basis"] = dict(
+            originals=[[v, u, n] for (v, u), n in Counter((r["amount"], r["currency"]) for r in observations).items()],
+            rates={u: rates[u] for u in _UNITS if u in rates},
+            times={u: stamps[u] for u in _UNITS if u in rates and u in stamps},
+            merged=[k for k in ("quick", "patient") if k not in plans])
     result["quick_sale"] = ({k: plans["quick"][k] for k in ("amount", "currency")} if "quick" in plans else None)
     if rates and unit in rates:
         quote_units = [plans.get(key, {}).get("currency") for key in ("market", "quick", "patient")]

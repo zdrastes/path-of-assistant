@@ -787,6 +787,7 @@ export interface ItemPriceResult {
     level: "high" | "medium" | "low" | "unknown";
     reason: "competition" | "recent" | "old" | "mixed" | "insufficient";
   };
+  quote_basis?: {merged:string[]; times:Record<string,number>};
   converted?: boolean;
   exchange?: { amount: number; currency: string };
   total?: number;
@@ -811,6 +812,7 @@ export type MerchantReceipt = {
   checks?: PriceCheck[];
   name: string; base: string; league: string; sold: number; elapsed: number | null;
   amount: number; currency: string; changed: boolean;
+  outcome_24?: string;
   approximate_elapsed?: number; first_seen?: number; indexed?: number | null;
   anchor?: {ex:number; at:number; source:string; suggested?:{amount:number;currency:string}};
   mods?: string[]; level?: number | null; sockets?: number | null; visible?: boolean;
