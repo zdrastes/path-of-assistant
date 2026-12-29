@@ -146,7 +146,10 @@ export default function LootPanel({revision}: {revision:number}) {
           </div>
           {(!view.brain || view.available.length < view.levels.length) && <p>{t("Для всех уровней запустите backend/scripts/setup_integrations.py.","For all levels run backend/scripts/setup_integrations.py.")}</p>}
           {view.filter_error && !error && <p className="text-rose-300">{view.filter_error==="edited"?t("Ручные правки сохранены. Переименуйте файл для продолжения.","Manual edits preserved. Rename the file to resume."):t("Проверьте папку и исходный фильтр.","Check the folder and source filter.")}</p>}
-          {view.installed && <p className={saved?"text-emerald-300":"text-[#edc580]"}>{t("В игре выберите или перезагрузите","Select or reload in game")} · {view.filter_name}</p>}
+          {view.installed && <div className="space-y-1">
+            <p className={saved?"text-emerald-300":"text-[#edc580]"}>{t("Выберите в игре","Select in game")} · {view.filter_name}</p>
+            <p><kbd className="font-mono text-[#ffdb92]">Alt+F</kbd> · {t("После уведомления перезагрузите активный фильтр в игре. Нажимайте при закрытом чате.","Reload the active filter in game after the notification. Keep chat closed when pressing this shortcut.")}</p>
+          </div>}
           <p>{view.hero} · poe2brain · {view.brain} {t("баз","bases")}</p>
           {(["craft","liquid","sold","market","guide","hero"] as const).map((key,i)=><div key={key}>
             <strong className={["text-purple-300","text-emerald-300","text-amber-300","text-orange-300","text-pink-300","text-sky-300"][i]}>

@@ -20,7 +20,7 @@ const BUTTON =
 
 /** The overlay's "Build & HUD" settings: the Client.txt tracker and the overlay window itself. */
 export default function OverlaySettingsPanel() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [prefs, setPrefs] = useState<OverlayPreferences | null>(null);
   const [clientLog, setClientLog] = useState<ClientLogState | null>(null);
   const [running, setRunning] = useState(false);
@@ -270,6 +270,10 @@ export default function OverlaySettingsPanel() {
           <div className="flex items-center justify-between gap-2">
             <span>{t("sale.title")}</span>
             <kbd className="font-mono text-[#dfba78]">Alt+E / Ctrl+Alt+C</kbd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>{lang === "ru" ? "Перезагрузить фильтр в игре" : "Reload active item filter"}</span>
+            <kbd className="font-mono text-[#dfba78]">Alt+F</kbd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span>{t("overlay.drawer_key")}</span>

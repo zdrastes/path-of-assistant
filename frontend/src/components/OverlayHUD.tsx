@@ -1085,7 +1085,7 @@ export default function OverlayHUD() {
           <p className="mt-1 text-[11px] text-[#a69590]">
             {t("overlay.hover_body")}
           </p>
-          {isNative && <p className="mt-1 text-[11px] text-[#dfba78]">Alt+E · {t("sale.title")}</p>}
+          {isNative && <p className="mt-1 text-[11px] text-[#dfba78]">Alt+E · {t("sale.title")} · Alt+F · {lang === "ru" ? "Фильтр" : "Filter"}</p>}
           <button
             type="button"
             onClick={handleClipboardButton}

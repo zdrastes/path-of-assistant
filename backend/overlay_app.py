@@ -3,6 +3,7 @@
 - Never modifies Path of Exile 2 game files
 - Never reads game process memory or injects DLLs
 - Alt+E requests one item copy while the game is foreground
+- Alt+F manually reloads the active item filter in PoE 2
 - Uses standard Windows Borderless-Windowed always-on-top WebView2, standard
   RegisterHotKey desktop shortcuts, clipboard text parsing on Ctrl+C, and
   read-only tailing of PoE 2's logs/Client.txt.
@@ -38,6 +39,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.item_parser import ADVANCED_HEADER_RE, is_poe_item_text, strip_advanced_copy  # noqa: E402
+from app import filter_notice  # noqa: E402
 import game_watcher  # noqa: E402
 
 LOG_PATH = BACKEND_DIR / "data" / "overlay.log"
@@ -89,6 +91,7 @@ HOTKEY_TOGGLE_DRAWER = 1
 HOTKEY_APPRAISE = 2
 HOTKEY_DISMISS = 3
 HOTKEY_PROFIT = 4
+HOTKEY_FILTER = 5
 VK_ESCAPE = 0x1B
 
 MOD_ALT = 0x0001
@@ -106,6 +109,7 @@ _FORBIDDEN_HOTKEY_VKS = frozenset({0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x1
 VK_C = 0x43
 VK_E = 0x45
 VK_Q = 0x51
+VK_F = 0x46
 VK_CONTROL = 0x11
 
 CF_UNICODETEXT = 13
@@ -206,6 +210,8 @@ def _validate_hotkey(vk: Any, mods: Any, label: Any) -> Hotkey:
         raise ValueError("Alt+E is reserved for item appraisal. Pick another key.")
     if vk_i == VK_Q and mods_i == MOD_ALT:
         raise ValueError("Alt+Q is reserved for resale crafting. Pick another key.")
+    if vk_i == VK_F and mods_i == MOD_ALT:
+        raise ValueError("Alt+F is reserved for reloading the active item filter. Pick another key.")
     text = str(label or "").strip()[:24] or f"Key {vk_i}"
     return (vk_i, mods_i, text)
 
@@ -623,6 +629,41 @@ def _verified_game_pid() -> int:
     return pid if exe and _is_game_window("", exe) else 0
 
 
+def _filter_game_pid(title: str, exe: str, pid: int) -> int:
+    if title.strip().casefold() != GAME_WINDOW_TITLE:
+        return 0
+    return pid if exe.casefold() in {
+        "pathofexile.exe", "pathofexilesteam.exe", "pathofexile_x64.exe", "pathofexile_x64steam.exe",
+        "pathofexileegs.exe", "pathofexile_x64egs.exe",
+    } else 0
+
+
+def _filter_foreground() -> int:
+    return _filter_game_pid(*_foreground_window_info())
+
+
+def _send_filter_reload(pid: int) -> bool:
+    """One explicit Alt+F, one fixed command. No clipboard access, retries or window activation."""
+    if not IS_WINDOWS or not pid or _filter_foreground() != pid:
+        return False
+    if filter_notice.preferences()[1]:
+        return False
+    # The game may prefill a channel prefix. Select it before typing, independent of keyboard layout.
+    enter = [(0x0D, 0, 0), (0x0D, 0, 2)]
+    events = enter + [(VK_CONTROL, 0, 0), (0x41, 0, 0), (0x41, 0, 2), (VK_CONTROL, 0, 2)]
+    events += [(0, ord(char), flags) for char in "/reloaditemfilter" for flags in (4, 6)]
+    events += enter
+    batch = (_Input * len(events))()
+    for event, (vk, scan, flags) in zip(batch, events):
+        event.type = 1
+        event.data.key.vk, event.data.key.scan, event.data.key.flags = vk, scan, flags
+    if any(_user32.GetAsyncKeyState(key) & 0x8000 for key in (VK_F, 0x12, VK_CONTROL, 0x10, 0x5B, 0x5C, 0x0D)):
+        return False
+    if _filter_foreground() != pid:
+        return False
+    return _user32.SendInput(len(batch), batch, ctypes.sizeof(_Input)) == len(batch)
+
+
 def _send_item_copy(pid: int) -> bool:
     """Translate a single physical Alt+E into the copy chord. Leave the user's Alt key alone."""
     if not IS_WINDOWS or not pid:
@@ -698,6 +739,8 @@ class OverlayController:
         # Items waiting for the compare request, sent by their own thread so a slow backend never
         # stalls the clipboard / focus / topmost poll loop.
         self._clip_compare_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._filter_events: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self._reload_pending: tuple[int, float] | None = None
         self._sale_chord_down = False
         self._sale_copy_until = 0.0
         self._sale_copy_pid = 0
@@ -1145,6 +1188,8 @@ class OverlayController:
     def start_background_services(self) -> None:
         threading.Thread(target=self._init_styles_delayed, daemon=True).start()
         if IS_WINDOWS:
+            threading.Thread(target=filter_notice.watch, args=(self._stop_event, self._filter_events,
+                                                              _filter_foreground), daemon=True).start()
             threading.Thread(target=self._hotkey_loop, daemon=True).start()
             threading.Thread(target=self._clipboard_and_focus_loop, daemon=True).start()
             threading.Thread(target=self._clipboard_compare_loop, daemon=True).start()
@@ -1165,8 +1210,23 @@ class OverlayController:
                 return
             time.sleep(0.15)
 
+    def _poll_filter_hotkey(self, now: float) -> None:
+        # Never schedule commands from the filter watcher. Wait briefly for the physical chord
+        # to be released so Enter cannot become Alt+Enter or go to a different application.
+        if not self._reload_pending:
+            return
+        pid, pressed = self._reload_pending
+        if self._hotkey_paused or self._stop_event.is_set() or _filter_foreground() != pid:
+            self._reload_pending = None
+            return
+        if now - pressed < 1 and any(_user32.GetAsyncKeyState(k) & 0x8000 for k in (0x12, VK_F)):
+            return
+        self._reload_pending = None
+        sent = now - pressed < 1 and _send_filter_reload(pid)
+        self._filter_events.put("sent" if sent else "failed")
+
     def _hotkey_loop(self) -> None:
-        """Register the drawer toggle and the game-only Alt+E appraisal shortcut.
+        """Register the drawer toggle and game-only shortcuts.
 
         RegisterHotKey swallows the key system-wide, so it is held only while PoE 2 or the overlay is in front;
         in every other app (Discord, a browser, an editor) the key types normally. A new binding from the
@@ -1178,6 +1238,8 @@ class OverlayController:
         sale_warned = False
         craft_pid = 0
         craft_warned = False
+        filter_pid = 0
+        filter_warned = False
         esc_registered = False
 
         def _release() -> None:
@@ -1188,7 +1250,7 @@ class OverlayController:
 
         def _sync_registration() -> None:
             nonlocal registered, warned, sale_pid, sale_warned, esc_registered
-            nonlocal craft_pid, craft_warned
+            nonlocal craft_pid, craft_warned, filter_pid, filter_warned
             hotkey = self._hotkey
             title, exe, pid = _foreground_window_info()
             want = not self._hotkey_paused and _hotkey_allowed(title, exe, pid)
@@ -1219,6 +1281,17 @@ class OverlayController:
                 elif not craft_warned:
                     logger.warning("Alt+Q is already in use. Use the Craft tab instead.")
                     craft_warned = True
+            target = _filter_game_pid(title, exe, game_pid)
+            if filter_pid and filter_pid != target:
+                _user32.UnregisterHotKey(None, HOTKEY_FILTER)
+                self._reload_pending = None
+                filter_pid = 0
+            if target and not filter_pid:
+                if _user32.RegisterHotKey(None, HOTKEY_FILTER, MOD_ALT | MOD_NOREPEAT, VK_F):
+                    filter_pid, filter_warned = target, False
+                elif not filter_warned:
+                    self._filter_events.put("conflict")
+                    filter_warned = True
             if registered is not None and (not want or registered != hotkey):
                 _release()
             if want and registered is None:
@@ -1239,6 +1312,7 @@ class OverlayController:
                 if tick % 4 == 0 or esc_registered or self._mode != "mini":
                     _sync_registration()
                 tick += 1
+                self._poll_filter_hotkey(time.monotonic())
                 if _user32.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
                     hk_id = int(msg.wParam)
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
@@ -1246,6 +1320,9 @@ class OverlayController:
                         self._sale_requests.put((sale_pid, time.monotonic(), "appraise"))
                     elif hk_id == HOTKEY_PROFIT and craft_pid and not self._hotkey_paused:
                         self._sale_requests.put((craft_pid, time.monotonic(), "profit"))
+                    elif hk_id == HOTKEY_FILTER and filter_pid and not self._hotkey_paused:
+                        if self._reload_pending is None and _filter_foreground() == filter_pid:
+                            self._reload_pending = (filter_pid, time.monotonic())
                     elif hk_id == HOTKEY_DISMISS and esc_registered:
                         if self._mode != "mini" and not self._hotkey_paused and _foreground_is_game_or_overlay():
                             self.set_mode("mini")
@@ -1265,6 +1342,8 @@ class OverlayController:
                 _user32.UnregisterHotKey(None, HOTKEY_APPRAISE)
             if craft_pid:
                 _user32.UnregisterHotKey(None, HOTKEY_PROFIT)
+            if filter_pid:
+                _user32.UnregisterHotKey(None, HOTKEY_FILTER)
             _release()
 
     def _clipboard_compare_loop(self) -> None:
