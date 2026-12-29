@@ -12,8 +12,10 @@ interface Row extends Price {
 }
 interface View {
   league: string; paired: boolean; at: number | null; items: Row[]; stale: boolean; partial: boolean;
-  installed: boolean; filter_name: string; brain: number; hero?: string; ready: boolean;
-  groups: Record<"craft" | "sold" | "hero", string[]>;
+  installed: boolean; filter_name: string; brain: number; hero?: string; level: number;
+  strictness: string; levels: string[]; available: string[]; automatic: boolean;
+  modified: number | null; filter_error: string | null;
+  groups: Record<"craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]>;
 }
 
 const clean = (x: unknown) => typeof x === "string" ? x.replace(/[\x00-\x1f]/g," ").trim().slice(0,180) : "";
@@ -64,6 +66,10 @@ export default function LootPanel({revision}: {revision:number}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [saved,setSaved] = useState(false);
+  const [selection,select] = useState<string>();
+  const [auto,setAuto] = useState<boolean>();
+  const strictness = selection ?? view?.strictness ?? "Semi-Strict";
+  const automatic = auto ?? view?.automatic ?? false;
   const [page,setPage] = useState(1);
   useEffect(() => {
     const ctl = new AbortController();
@@ -73,6 +79,13 @@ export default function LootPanel({revision}: {revision:number}) {
       .catch(()=>{if (!ctl.signal.aborted) setError("load");});
     return () => ctl.abort();
   }, [revision,version]);
+  useEffect(() => {
+    if (!view?.automatic) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) refresh(n => n+1);
+    }, 300000);
+    return () => window.clearInterval(id);
+  }, [view?.automatic]);
   const rows = mode === "file" ? imported : view?.items;
   const matches = useMemo(() => (rows || []).filter(r => (!old || r.indexed && Date.now()/1000-r.indexed>=86400)
     && [r.base,r.name,r.tab,r.league,...r.mods].join(" ").toLowerCase().includes(query.trim().toLowerCase())),[rows,query,old]);
@@ -94,10 +107,17 @@ export default function LootPanel({revision}: {revision:number}) {
   async function saveFilter() {
     setBusy(true);setError("");setSaved(false);
     try {
-      const r=await fetch(API_BASE+"/api/loot/filter",{method:"POST"});
+      const r=await fetch(API_BASE+"/api/loot/filter",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({strictness,automatic})});
       const body=await r.json();
-      if (!r.ok) setError(body.detail==="edited" ? "edited" : "folder");
-      else {setView(body);setSaved(true);}
+      if (!r.ok) {
+        setError(body.detail==="edited" ? "edited" : "folder");
+        if (view?.automatic && !automatic) {
+          const status=await fetch(API_BASE+"/api/loot",{cache:"no-store"});
+          if(status.ok) setView(await status.json());
+        }
+      }
+      else {setView(body);select(undefined);setAuto(undefined);setSaved(true);}
     } catch {setError("folder");} finally {setBusy(false);}
   }
   return <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs leading-relaxed text-[#decebb]">
@@ -108,17 +128,35 @@ export default function LootPanel({revision}: {revision:number}) {
     {error && <p role="alert" className="text-rose-300">{error==="file" ? t("Нужен JSON POE2Stash с объявлениями одного аккаунта, до 16 МБ.","Choose a POE2Stash JSON file for one account, up to 16 MB.") : error==="edited" ? t("Файл изменён вручную. Переименуйте его перед созданием новой версии.","File edited externally. Rename it before creating another.") : error==="folder" ? t("Проверьте папку PoE 2 и исходный фильтр.","Check the game folder and source filter.") : t("Не удалось обновить данные.","Could not refresh data.")}</p>}
     {view && <>
       <details className={panel}>
-        <summary className="cursor-pointer font-semibold text-[#ffe0a6]"><ListFilter className="mr-1 inline" size={14}/> NeverSink · Semi-Strict · {view.installed?t("создан","saved"):t("настроить","configure")}</summary>
+        <summary className="cursor-pointer font-semibold text-[#ffe0a6]"><ListFilter className="mr-1 inline" size={14}/> NeverSink · {view.strictness} · {view.filter_error?t("проверьте файл","check file"):view.automatic?t("авто","auto"):view.installed?t("вручную","manual"):t("настроить","configure")}</summary>
         <div className="mt-2 space-y-2 break-words">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex flex-wrap items-center gap-2">{t("Строгость","Strictness")}
+              <select className="rounded border border-[#81532c] bg-[#211610] px-2 py-1 text-[#ffdb92]" disabled={busy} value={strictness}
+                onChange={e=>{select(e.target.value);setSaved(false);}}>
+                {view.levels.map((s,i)=><option key={s} value={s} disabled={!view.available.includes(s)}>{i} · {s}</option>)}
+              </select>
+            </label>
+            <label className="flex items-center gap-2"><input type="checkbox" className="accent-[#d4a450]" disabled={busy} checked={automatic}
+              onChange={e=>{setAuto(e.target.checked);setSaved(false);}}/>{t("Обновлять каждые 5 минут","Refresh every 5 minutes")}</label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={busy || ((!view.brain || !view.available.includes(strictness)) && !(view.automatic && !automatic))} onClick={saveFilter} className={button}>{view.installed?t("Обновить фильтр","Update filter"):t("Создать фильтр","Create filter")}</button>
+            {view.modified && <span className="text-[#ccae8f]">{t("Файл","File")} · {stamp(view.modified)}</span>}
+          </div>
+          {(!view.brain || view.available.length < view.levels.length) && <p>{t("Для всех уровней запустите backend/scripts/setup_integrations.py.","For all levels run backend/scripts/setup_integrations.py.")}</p>}
+          {view.filter_error && !error && <p className="text-rose-300">{view.filter_error==="edited"?t("Ручные правки сохранены. Переименуйте файл для продолжения.","Manual edits preserved. Rename the file to resume."):t("Проверьте папку и исходный фильтр.","Check the folder and source filter.")}</p>}
+          {view.installed && <p className={saved?"text-emerald-300":"text-[#edc580]"}>{t("В игре выберите или перезагрузите","Select or reload in game")} · {view.filter_name}</p>}
           <p>{view.hero} · poe2brain · {view.brain} {t("баз","bases")}</p>
-          {(["craft","sold","hero"] as const).map((key,i)=><div key={key}>
-            <strong className={["text-purple-300","text-amber-300","text-sky-300"][i]}>{[t("Положительный расчёт крафта за 6 ч","Positive craft EV in 6h"),t("От двух продаж за 7 дней","2+ sales in 7 days"),t("Базы героя и гайда","Hero and guide bases")][i]}</strong>
+          {(["craft","liquid","sold","market","guide","hero"] as const).map((key,i)=><div key={key}>
+            <strong className={["text-purple-300","text-emerald-300","text-amber-300","text-orange-300","text-pink-300","text-sky-300"][i]}>
+              {[t("Выгодный крафт · 6 ч","Positive craft EV · 6h"),t("Высокий спрос за 24 ч","High 24h demand"),
+                t("От двух продаж за 7 дней","2+ sales in 7 days"),t("Оценка от 1 regal · 1 ч","Appraised at 1+ regal · 1h"),
+                t("Цели гайда","Guide targets"),t("Экипировка героя","Equipped bases")+(view.level>8?" · ilvl ≥ "+Math.min(82,view.level-8):"")][i]}
+            </strong>
             <p>{view.groups[key].join(" · ") || "—"}</p>
           </div>)}
-          <p>{t("Цвет рамки отмечает базу. Проверьте свойства через Alt+E и выгоду через Alt+Q. Набор баз обновляется по кнопке.","Borders identify bases. Use Alt+E and Alt+Q for the actual item. Regenerate to refresh highlights.")}</p>
-          <button type="button" disabled={!view.ready||busy} onClick={saveFilter} className={button}>{view.installed?t("Обновить фильтр","Update filter"):t("Создать фильтр","Create filter")}</button>
-          {!view.ready && <p>{t("Установите таблицы через backend/scripts/setup_integrations.py.","Install data via backend/scripts/setup_integrations.py.")}</p>}
-          {view.installed && <p className={saved?"text-emerald-300":"text-[#edc580]"}>{t("В игре выберите в настройках фильтра предметов","Select in game under Item Filters")} · {view.filter_name}</p>}
+          <p>{t("При совпадении важнее цвет выше в списке. Рамка отмечает базу. Цену вещи проверьте через Alt+E, крафт через Alt+Q.","First matching color wins. Borders identify bases. Use Alt+E for the item price and Alt+Q for crafting.")}</p>
         </div>
       </details>
       <div className="flex flex-wrap items-center gap-1">

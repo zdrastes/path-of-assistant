@@ -137,6 +137,7 @@ async def lifespan(_app: FastAPI):
     forget_old_links()
     poll_task = asyncio.create_task(_client_log_poll_loop())
     sync_task = asyncio.create_task(_watch_character())
+    filter_task = asyncio.create_task(_watch_filter())
     server_guard = game_watcher.register_server()
     try:
         yield
@@ -145,7 +146,8 @@ async def lifespan(_app: FastAPI):
             game_watcher.kernel.CloseHandle(server_guard)
         poll_task.cancel()
         sync_task.cancel()
-        await asyncio.gather(sync_task, return_exceptions=True)
+        filter_task.cancel()
+        await asyncio.gather(sync_task, filter_task, return_exceptions=True)
         try:
             await poll_task
         except asyncio.CancelledError:
@@ -2498,10 +2500,19 @@ def _loot_dashboard():
     view = loot.listings(data, now)
     league = view.get("league") or cached_league()
     view.update(league=league, hero=build.get("title"), brain=len(poe2brain.bases()),
-                filter_name=loot.FILTER_NAME, ready=poe2brain.FILTER.is_file() and bool(poe2brain.bases()),
-                installed=(loot.game_folder()/loot.FILTER_NAME).is_file(),
+                level=int(build.get("level") or 0), **loot.status(),
                 groups=loot.highlights(build, guide, data, overlay_hub.sale_history.read(), league, now))
     return view
+
+
+async def _watch_filter():
+    await asyncio.sleep(10)
+    while True:
+        try:
+            await asyncio.to_thread(loot.update, _loot_dashboard, background=True)
+        except Exception:
+            logger.debug("Adaptive filter refresh postponed", exc_info=True)
+        await asyncio.sleep(300)
 
 
 @app.get("/api/loot", dependencies=[Depends(_same_site_request)])
@@ -2510,19 +2521,21 @@ async def loot_dashboard(request: Request):
     return await asyncio.to_thread(_loot_dashboard)
 
 
+class FilterOptions(BaseModel):
+    strictness: str = Field(max_length=32)
+    automatic: bool
+
+
 @app.post("/api/loot/filter", dependencies=[Depends(_same_site_request)])
-async def install_loot_filter(request: Request):
+async def install_loot_filter(request: Request, options: FilterOptions | None = None):
     merchant.guard_local(request)
-    view = await asyncio.to_thread(_loot_dashboard)
-    if not view["ready"]:
-        raise HTTPException(409, "assets")
+    choice = (options.strictness, options.automatic) if options else None
     try:
-        await asyncio.to_thread(loot.save_filter, view["groups"])
+        return await asyncio.to_thread(loot.update, _loot_dashboard, choice)
     except FileExistsError:
         raise HTTPException(409, "edited")
     except (OSError, ValueError):
         raise HTTPException(400, "folder")
-    return {**view, "installed": True}
 
 
 class CraftExpense(BaseModel):

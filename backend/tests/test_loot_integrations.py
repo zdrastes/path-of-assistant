@@ -19,7 +19,7 @@ def test_personal_filter_uses_exact_bases_and_preserves_manual_edits(tmp_path, m
     data = dict(sales={str(i):dict(league="A",sold=99,name="Fine B Ring",visible=True) for i in range(2)})
     history = [dict(at=90,base="C Ring",sale=dict(market=dict(league="B"),margin=2))]
     groups = loot.highlights(hero,None,data,history,"A",100)
-    assert groups == dict(hero=["A Ring"],sold=["B Ring"],craft=[])
+    assert groups == dict(hero=["A Ring"],sold=["B Ring"],craft=[],liquid=[],market=[],guide=[])
     loot.save_filter(groups)
     target = tmp_path/loot.FILTER_NAME
     assert target.read_bytes().endswith(raw) and b"Hide" not in target.read_bytes()

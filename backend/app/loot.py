@@ -1,6 +1,7 @@
 """Views of the local merchant ledger and a separate, opt-in NeverSink filter."""
 from collections import Counter
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -8,9 +9,12 @@ import tempfile
 import threading
 import time
 
-from app import poe2brain, market_journal
+from app import poe2brain, market_journal, neversink
 
-FILTER_NAME = "Path of Assistant - Semi-Strict.filter"
+FILTER_NAME = "Path of Assistant - Adaptive.filter"
+BASE = re.compile(r"[A-Za-z0-9 '’()-]{2,85}")
+GENERATE = threading.Lock()
+last_error = None
 LOCK = threading.Lock()
 DAY = 86400
 
@@ -47,67 +51,129 @@ def listings(data, now):
                 stale=not stamp or now-stamp > 1800, partial=snapshot.get("partial", True))
 
 
+def _market_signal(sale):
+    market = sale.get("market") or {}
+    quality = market.get("reliability") or {}
+    outlook = sale.get("outlook") or {}
+    group = outlook.get("group") or []
+    if (market.get("error") or sale.get("decision") == "skip"
+            or any(quality.get(k, True) for k in ("low_confidence", "partial", "mixed_currency"))
+            or len(group) < 4 or group[1] not in ("Normal", "Magic", "Rare") or group[2] or group[3]
+            or outlook.get("sample", 0) < 5):
+        return None
+    key = outlook.get("pick") or "market"
+    tier = (outlook.get("tiers") or {}).get(key) or {}
+    quote = (market.get("plans") or {}).get(key) or {}
+    rates = outlook.get("rates") or {}
+    unit = quote.get("currency")
+    # Use the rates at appraisal time. Never assume a cross-rate.
+    rate = 1 if unit == "regal" else rates.get(unit)
+    floor = 1 if unit == "regal" else rates.get("regal")
+    if not rate or not floor or not quote.get("amount") or tier.get("chance") == "low":
+        return None
+    value = quote["amount"] * rate / floor
+    if value >= 1:
+        return value, tier.get("chance") == "high"
+
+
 def highlights(build, guide, data, history, league, now):
-    allowed = {n.casefold(): n for n in poe2brain.bases() if re.fullmatch(r"[A-Za-z0-9 '’()-]{2,85}", n)}
+    allowed = {n.casefold(): n for n in poe2brain.bases() if BASE.fullmatch(n)}
+
     def exact(name):
         return allowed.get((name or "").strip().casefold())
 
     equipped = (build.get("variants") or [{}])[0].get("items") or []
-    hero = {exact(i.get("base_type")) for i in equipped}
+    hero = {exact(i.get("base_type")) for i in equipped} - {None}
+    level = int(build.get("level") or 0)
+    targets = set()
     stages = (guide or {}).get("stages") or []
     if stages:
         stage = stages[min(guide.get("stage") or 0, len(stages)-1)]
         for entries in stage.get("slots", {}).values():
-            hero.update(exact(e.get("base")) for e in entries if not e.get("unique"))
-    hero.discard(None)
-    sold = Counter()
+            for e in entries:
+                levels = e.get("levels")
+                if levels and level and not levels[0] <= level <= levels[1]:
+                    continue
+                if not e.get("unique") and (base := exact(e.get("base"))):
+                    targets.add(base)
+    sold, fast = Counter(), Counter()
     for row in data.get("sales", {}).values():
-        if row.get("league") != league or not 0 <= now-row["sold"] <= 7*DAY:
+        if not league or row.get("league") != league or not 0 <= now-row["sold"] <= 7*DAY:
             continue
         base = exact(row.get("base"))
         if not base and row.get("visible"):
-            # A page receipt may have only a full name. Match the longest exact base suffix.
             parts = row["name"].split()
             base = next((name for i in range(len(parts)) if (name := exact(" ".join(parts[i:])))), None)
         if base:
             sold[base] += 1
+            if row.get("elapsed") is not None and 0 <= row["elapsed"] <= DAY:
+                fast[base] += 1
     craft = {name for base in market_journal.profitable_bases(league, now) if (name := exact(base))}
-    for record in history:
+    liquid = {b for b, count in fast.items() if count >= 2}
+    prices, seen = {}, set()
+    for record in sorted(history, key=lambda r: r["at"], reverse=True):
         sale = record["sale"]
-        if (0 <= now-record["at"] <= 6*3600 and (sale.get("market") or {}).get("league") == league
-                and (sale.get("margin") or 0) > 0):
-            base = exact(record.get("roll_base") or record.get("base"))
-            if base:
-                craft.add(base)
-    return dict(craft=sorted(craft)[:12], sold=[name for name,n in sold.most_common(12) if n >= 2],
-                hero=sorted(hero)[:24])
+        age = now-record["at"]
+        if not league or not 0 <= age <= 6*3600 or (sale.get("market") or {}).get("league") != league:
+            continue
+        base = exact(record.get("roll_base")) or exact(record.get("base"))
+        if not base:
+            continue
+        if (sale.get("margin") or 0) > 0:
+            craft.add(base)
+        if age <= 3600 and base not in seen:
+            seen.add(base)
+            signal = _market_signal(sale)
+            if signal:
+                prices[base] = signal[0]
+                if signal[1]:
+                    liquid.add(base)
+    return dict(craft=sorted(craft)[:12], liquid=sorted(liquid)[:12],
+                sold=[name for name,n in sold.most_common(12) if n >= 2],
+                market=sorted(prices, key=prices.get, reverse=True)[:12],
+                guide=sorted(targets)[:24], hero=sorted(hero)[:24])
 
 
-def render_filter(groups):
-    raw = poe2brain.FILTER.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != poe2brain.FILTER_SHA:
+COLORS = dict(craft="193 135 255", liquid="84 238 163", sold="255 201 86",
+              market="255 146 92", guide="255 147 203", hero="108 204 255")
+
+
+def render_filter(groups, strictness="Semi-Strict", level=0):
+    source, digest = neversink.source(strictness)
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Unexpected filter version")
-    lines = ["# Path of Assistant | NeverSink Semi-Strict | local highlights"]
+    lines = [f"# Path of Assistant | NeverSink {strictness} | local highlights"]
     seen = set()
-    for key, rgb in (("craft", "193 135 255"), ("sold", "255 201 86"), ("hero", "108 204 255")):
-        bases = [b for b in groups[key] if b not in seen]
-        for base in bases:
-            if base not in poe2brain.bases() or not re.fullmatch(r"[A-Za-z0-9 '’()-]{2,85}", base):
+    for key, rgb in COLORS.items():
+        for base in groups.get(key, []):
+            if base not in poe2brain.bases() or not BASE.fullmatch(base):
                 raise ValueError("Invalid base")
+            if base in seen:
+                continue
             seen.add(base)
             lines.extend(["", "Show # " + key, '    BaseType == "' + base + '"',
-                          "    Rarity Normal Magic Rare", "    SetBorderColor " + rgb + " 255",
-                          "    SetFontSize 42"])
+                          "    Rarity Normal Magic Rare"])
+            if key == "hero" and level > 8:
+                lines.append(f"    ItemLevel >= {min(82, int(level) - 8)}")
+            lines.extend(["    SetBorderColor " + rgb + " 255", "    SetFontSize 42"])
     body = ("\n".join(lines)+"\n\n").encode() + raw.removeprefix(b"\xef\xbb\xbf")
     return b"# POA-SHA256 " + hashlib.sha256(body).hexdigest().encode() + b"\n" + body
 
 
-def save_filter(groups):
+def _replace(path, payload):
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        file = Path(temp) / "new.tmp"
+        file.write_bytes(payload)
+        file.replace(path)
+
+
+def save_filter(groups, strictness="Semi-Strict", level=0):
     folder = game_folder()
     if not folder.is_dir():
         raise FileNotFoundError("Game directory unavailable")
     path = folder / FILTER_NAME
-    payload = render_filter(groups)
+    payload = render_filter(groups, strictness, level)
     with LOCK:
         if path.is_symlink():
             raise FileExistsError("Custom file")
@@ -120,11 +186,61 @@ def save_filter(groups):
             header, _, body = previous.partition(b"\n")
             if header != b"# POA-SHA256 " + hashlib.sha256(body).hexdigest().encode():
                 raise FileExistsError("Custom file")
-            backup = poe2brain.DATA / ("previous-" + hashlib.sha256(previous).hexdigest()[:16] + ".filter")
-            if not backup.exists():
-                with backup.open("xb") as stream:
-                    stream.write(previous)
-        with tempfile.TemporaryDirectory(dir=folder) as temp:
-            file = Path(temp) / "filter.tmp"
-            file.write_bytes(payload)
-            file.replace(path)
+            _replace(poe2brain.DATA / "previous-adaptive.filter", previous)
+            if path.is_symlink() or path.read_bytes() != previous:
+                raise FileExistsError("Concurrent edit")
+        _replace(path, payload)
+
+
+def settings():
+    try:
+        config = json.loads((poe2brain.DATA / "adaptive.json").read_text(encoding="utf-8"))
+        if isinstance(config, dict) and config.get("strictness") in neversink.LEVELS:
+            return config["strictness"], config.get("automatic") is True
+    except (OSError, ValueError):
+        pass
+    return "Semi-Strict", False
+
+
+def status():
+    strictness, automatic = settings()
+    path = game_folder() / FILTER_NAME
+    installed = path.is_file()
+    return dict(strictness=strictness, automatic=automatic, filter_name=FILTER_NAME,
+                levels=neversink.LEVELS, available=[s for s in neversink.LEVELS if neversink.source(s)[0].is_file()],
+                installed=installed, modified=path.stat().st_mtime if installed else None,
+                filter_error=last_error)
+
+
+def update(dashboard, options=None, *, background=False):
+    """Serialise generation and option changes, including across both app windows."""
+    global last_error
+    with GENERATE:
+        strictness, automatic = settings()
+        previous, was_auto = strictness, automatic
+        if background and not automatic:
+            return
+        if options is not None:
+            strictness, automatic = options
+        if strictness not in neversink.LEVELS:
+            raise ValueError("Unknown strictness")
+        config = json.dumps(dict(strictness=strictness, automatic=automatic)).encode()
+        # Stopping the timer must work even when a template is missing or the file was edited.
+        if options and not automatic and was_auto:
+            paused = json.dumps(dict(strictness=previous, automatic=False)).encode()
+            _replace(poe2brain.DATA / "adaptive.json", paused)
+        try:
+            view = dashboard()
+            if not view["brain"] or strictness not in view["available"]:
+                raise ValueError("Missing filter data")
+            save_filter(view["groups"], strictness, view["level"])
+            if options:
+                _replace(poe2brain.DATA / "adaptive.json", config)
+        except FileExistsError:
+            last_error = "edited"
+            raise
+        except (ValueError, OSError):
+            last_error = "folder"
+            raise
+        last_error = None
+        return {**view, **status()}

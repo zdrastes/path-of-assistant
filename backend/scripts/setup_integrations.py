@@ -6,11 +6,12 @@ import tempfile
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.poe2brain import DATABASE, FILTER, BRAIN_SHA, FILTER_SHA
+from app.poe2brain import DATABASE, BRAIN_SHA
+from app.neversink import sources
 
 SOURCES = (
     (DATABASE, BRAIN_SHA, "https://raw.githubusercontent.com/lifan-builds/poe2brain/2aa82d160839643521a53375e90ae59f2e63acc2/data/poe2.sqlite"),
-    (FILTER, FILTER_SHA, "https://raw.githubusercontent.com/NeverSinkDev/NeverSink-Filter-for-PoE2/1060872099223f442448b5769f0685e58861c1e3/NeverSink%27s%20filter%202%20-%202-SEMI-STRICT.filter"),
+    *sources(),
 )
 
 
@@ -37,6 +38,8 @@ def install(dest, digest, url, local=None):
 if __name__ == "__main__":
     if len(sys.argv) not in (1, 3):
         raise SystemExit("setup_integrations.py [local-sqlite local-filter]")
-    for index, source in enumerate(SOURCES):
+    # Retain offline setup with an existing SQLite and Semi-Strict pair.
+    selected = SOURCES if len(sys.argv) == 1 else (SOURCES[0], SOURCES[3])
+    for index, source in enumerate(selected):
         install(*source, local=sys.argv[index+1] if len(sys.argv) == 3 else None)
         print("Verified", source[0].name)
