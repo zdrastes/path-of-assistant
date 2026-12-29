@@ -31,7 +31,11 @@ function StepReview({ attempt, card, ru, done }: { attempt: Attempt; card: Craft
     setStatus("busy");
     try {
       const r = await fetch(API_BASE + "/api/economy/cost", { method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ id: attempt.id, league: before.league, base: before.source?.base, material: chosen || "manual", ex }) });
+        body: JSON.stringify({ id: attempt.id, league: before.league, base: before.source?.base, material: chosen || "manual", ex,
+          output: card.source?.level && /^(normal|magic|rare)$/i.test(card.source.rarity) ? {
+            level:card.source.level, rarity:card.source.rarity.toLowerCase(), mods:card.source.mods.slice(0,20),
+            baseline:before.simulator?.base && before.simulator.base>0 ? before.simulator.base : undefined
+          } : undefined }) });
       if (!r.ok) throw Error();
       done();
     } catch { setStatus("error"); }
@@ -40,6 +44,7 @@ function StepReview({ attempt, card, ru, done }: { attempt: Attempt; card: Craft
     <strong className="text-[#edc580]">{t("База совпадает. Это та же вещь?", "Same base. Is this your previous item?")}</strong>
     {added.map((s,i) => <p key={"a"+i} className="text-emerald-300">+ {s}</p>)}
     {lost.map((s,i) => <p key={"l"+i} className="text-rose-300">− {s}</p>)}
+    <p className="text-[#bca693]">{t("Если подтвердить расход, приложение сопоставит результат с продажей по базе, уровню и свойствам.","Saving the expense allows matching by base, level and rolls.")}</p>
     <p>{card.action === "craft" ? t("Есть следующий шаг. Проверьте расчёт ниже.","Next step available. Check the estimate below.") : t("Остановитесь. Продолжение пока не окупается или не оценено.","Stop. Further profit is negative or unknown.")}</p>
     {before.simulator?.base != null && card.simulator?.base != null && ex>0 && <p className="text-[#edc580]">
       {t("Изменение оценки за вычетом расхода","Estimated change after cost")} · {(card.simulator.base-before.simulator.base-ex).toLocaleString(ru?"ru-RU":"en",{maximumFractionDigits:3,signDisplay:"always"})} ex

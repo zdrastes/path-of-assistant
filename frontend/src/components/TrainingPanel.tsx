@@ -6,10 +6,12 @@ import {API_BASE} from "@/lib/api";
 import {useI18n} from "@/lib/i18n";
 
 type PrivateFit = {count:number; tested:number; trained?:boolean; active:boolean; error?:number; baseline?:number;
-  mean_error?:number; mean_baseline?:number; groups?:Record<string,{n:number;weight:number}>};
+  errors?:{base:string;at:number;predicted:number;actual:number;error:number;factors:string[]}[];
+  mean_error?:number; mean_baseline?:number; groups?:Record<string,{n:number;weight:number;pooled?:boolean}>};
 type Ensemble = {asks:number; paired:number; pretrained:boolean; relative:boolean; weights:Record<string,Record<string,number>>};
 interface Report {
   personal?:{at:number; converted:number; price:PrivateFit; demand:PrivateFit; ensemble?:Ensemble};
+  crafts?:import("@/lib/api").CraftOutcome[];
   league:string; enabled:boolean; running:boolean; error?:string;
   sales:number; profiles:number; timed:number;
   horizons:Record<string,{wins:number;missed:number}>;
@@ -101,6 +103,16 @@ export default function TrainingPanel(){
             </div>
             <p>{t("Всего примеров","Samples")} · {fit.count} · {t("Проверено на новых","Held out")} · {fit.tested}</p>
             {price && fit.mean_error!=null && fit.mean_baseline!=null && <p>{t("Средняя ошибка","Mean error")} · {metric(fit.mean_error)} · {t("Базовая","Baseline")} {metric(fit.mean_baseline)}</p>}
+            {!!fit.errors?.length && <details>
+              <summary className="cursor-pointer text-[#edc584]">{t("Самые большие ошибки цены","Largest price misses")}</summary>
+              <p className="text-[#bca693]">{t("Прогноз пересчитан по более ранним сделкам. Свойства ниже влияли на прогноз. Причина расхождения может быть другой.","Replayed on earlier sales. Listed rolls influenced the prediction but may not explain the error.")}</p>
+              {fit.errors.map((e,i)=><div className="border-t border-[#493022] py-1" key={i}>
+                <span className="float-right text-amber-300">{metric(e.error)}</span>
+                <b className="capitalize">{e.base}</b> · {stamp(e.at)}
+                <div>{t("Прогноз","Estimate")} {e.predicted} ex → {t("Продано","Sold")} {e.actual} ex</div>
+                {e.factors.length>0&&<div className="text-[#bca693]">{e.factors.join(" · ")}</div>}
+              </div>)}
+            </details>}
             {fit.groups && Object.keys(fit.groups).length>0 && <details>
               <summary className="cursor-pointer text-[#edc584]">{t("Проверка по группам","Group performance")}</summary>
               {Object.entries(fit.groups).sort((a,b)=>b[1].n-a[1].n).map(([group,g])=>{
@@ -108,7 +120,7 @@ export default function TrainingPanel(){
                 const names:Record<string,string>={rare:"Редкие",magic:"Волшебные",normal:"Обычные",unique:"Уникальные",Rings:"кольца",Belts:"пояса",Amulets:"амулеты",Boots:"обувь",Helmets:"шлемы",Gloves:"перчатки","Body Armours":"нательные доспехи",Shields:"щиты",Jewels:"самоцветы"};
                 return <div key={group} className="flex flex-wrap justify-between gap-1">
                   <span>{ru?names[rarity]||rarity:rarity} · {ru?names[kind]||kind:kind}</span>
-                  <span>{t("Проверено","Tests")} {g.n} · {t("Вес","Weight")} {(100*g.weight).toFixed(1)}%</span>
+                  <span>{t("Проверено","Tests")} {g.n} · {t("Вес","Weight")} {(100*g.weight).toFixed(1)}%{g.pooled&&t(" · смежные группы"," · pooled")}</span>
                 </div>;
               })}
             </details>}
@@ -116,8 +128,18 @@ export default function TrainingPanel(){
           </div>;
         })}
         <p className="text-[#bca693]">{t("Проверяем по времени после первых 12 примеров. Меньше ошибка — лучше. Для цены нужно от 5 проверок в группе, для спроса от 6 с разными исходами. Нужен выигрыш более 10% у простого прогноза. У цены дополнительно проверяем среднюю ошибку. Похожие сделки учитываются сразу.","Checks start after 12 examples, in time order. Lower is better. Price needs 5 tests per group, demand needs 6 with both outcomes. Each must beat its baseline by over 10%. We also check mean price error. Similar sales contribute immediately.")}</p>
+        <p className="text-[#bca693]">{t("При 2–4 проверках цены или 2–5 проверках спроса возможна подсказка родственных групп той же редкости. Нужно от 8 общих проверок и преимущество в обеих выборках. Вес до 8% для цены и до 6% для спроса.","Smaller groups may borrow from related items of the same rarity with 2 local and 8 pooled tests and gains on both sets. Price weight ≤8%, demand ≤6%.")}</p>
       </>}
     </div>
+    <details className={box}>
+      <summary className="cursor-pointer text-[#ffdb88]">{t("Продажи после крафта","Crafted sales")} · {data.crafts?.length??0}</summary>
+      <p>{t("Подтвердите расход после повторного Alt+Q. Для сопоставления нужны время выставления, уровень и минимум два свойства. Разница учитывает цену продажи, оценку до шага и расход на этот шаг. Сюда не входят непроданные вещи.","Confirm a step after another Alt+Q. Matching needs an indexed listing, level and at least two rolls. Net compares the sale with the pre-step estimate and material cost. Unsold items are excluded.")}</p>
+      {data.crafts?.map((c,i)=><div key={i} className="border-t border-[#493022] py-1">
+        <b>{c.base}</b> · {c.material} · {c.hours} {t("ч","h")}
+        <p>{t("Продано","Sold")} {Number(c.revenue.toFixed(3))} ex · {t("Расход","Cost")} {c.cost} ex</p>
+        <p>{c.profit==null?t("Нет исходной оценки","No starting value"):t("До шага ≈ ","Before ≈ ")+c.baseline+" ex · Δ "+c.profit+" ex"}</p>
+      </div>)}
+    </details>
     <div className={box}>
       <strong className="text-[#ffdb88]">{t("Проверка по объявлениям","Validation against asks")}</strong>
       <p>{data.running?t("Обучение в фоне…","Training…"):data.error?t("CatBoost недоступен. Работает локальный поиск.","CatBoost unavailable. Local search is active."):data.models.length?t("Обновлено ","Updated ")+stamp(data.models[0].at):t("Ожидание первой проверки","Awaiting first run")}</p>

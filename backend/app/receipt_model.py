@@ -131,6 +131,41 @@ def factor(center, prices, outcomes):
     return max(1-limit,min(1+limit,ratio)),weight,used
 
 
+def family(category):
+    kind = category.split("_")[0]
+    if kind in ("Rings","Amulets","Belts"):
+        return "jewellery"
+    if kind in ("Helmets","Gloves","Boots","Body","Shields"):
+        return "armour"
+    if category.startswith(("One_Hand_","Two_Hand_")) or kind in ("Daggers","Spears","Quarterstaves"):
+        return "melee"
+    if kind in ("Crossbows","Bows"):
+        return "ranged"
+    if kind in ("Wands","Staves","Sceptres","Foci"):
+        return "caster"
+    return category
+
+
+def family_weight(label,groups,demand):
+    """Only borrow support where both the target and its wider family beat the control."""
+    from statistics import mean
+    from app.sale_ensemble import weight
+    local = groups[label]
+    if not 2<=len(local)<(6 if demand else 5):
+        return 0
+    rarity,kind = label.split("/",1)
+    if rarity=="unique" or mean(e for e,_,_ in local)>=.9*mean(c for _,c,_ in local):
+        return 0
+    pooled = [row for key,rows in groups.items() if key.startswith(rarity+"/")
+              and family(key.split("/",1)[1])==family(kind) for row in rows]
+    if len(pooled)<8:
+        return 0
+    err,ctrl,y = zip(*pooled)
+    if demand:
+        return .06 if len(set(y))==2 and mean(err)<=.24 and mean(err)<.9*mean(ctrl) else 0
+    return min(.08,weight(err,ctrl)) if median([r[0] for r in local])<=.35 else 0
+
+
 def features(profile, ask=None):
     raw = profile["rolls"]
     values = utility(raw)
@@ -147,6 +182,7 @@ def features(profile, ask=None):
     data.update(defence=defence, life_res=life*total("elemental_res","+#% to chaos resistance"),
                 life_defence=life*defence, damage_speed=damage*total("#% increased attack speed"),
                 skill_levels=math.log1p(sum(v for k,v in values.items() if "level of all" in k)))
+    data["family:"+family(category(base))] = 1
     if profile["unique"]:
         data["unique:"+profile["unique"]] = 1
     for k,v in values.items():
@@ -211,7 +247,7 @@ def train(rows, now, regressor, demand=False):
     report = dict(count=len(rows), tested=0, active=False)
     if len(rows)<12:
         return report
-    errors, controls, targets = [], [], []
+    errors, controls, mistakes = [], [], []
     groups = defaultdict(list)
     for past,test in folds(rows):
         model,keys = fit_tree(past,test[0][0],regressor,demand)
@@ -220,31 +256,52 @@ def train(rows, now, regressor, demand=False):
         old = [r[2] for r in past]
         base = mean(old) if demand else median(old)
         preds = model.predict([[f.get(k,0) for k in keys] for _,f,_ in test],thread_count=1)
-        for (_,values,actual),pred in zip(test,preds):
+        for (stamp,values,actual),pred in zip(test,preds):
             def loss(p):
                 return (min(1,max(0,p))-actual)**2 if demand else abs(math.exp(p-actual)-1)
             errors.append(float(loss(pred)))
             controls.append(float(loss(base)))
-            targets.append(actual)
+
             label = next(k[7:] for k in values if k.startswith("rarity:")) + "/" + next(k[6:] for k in values if k.startswith("class:"))
             groups[label].append((errors[-1],controls[-1],actual))
+            if not demand:
+                # Diagnostics are out of sample. Zeroing one feature family is a sensitivity
+                # check, not an assertion that the mod caused the observed sale price.
+                base_name=next(k[5:] for k in values if k.startswith("base:"))
+                cols=[k for k in keys if k.startswith("roll:") and k in values][:12]
+                impact=[]
+                if cols:
+                    probes=[[values.get(k,0) if k!=col and not (k.startswith("pair:") and col[5:] in k)
+                             else 0 for k in keys] for col in cols]
+                    alternatives=model.predict(probes,thread_count=1)
+                    impact=sorted(((abs(float(pred-v)),k[5:]) for v,k in zip(alternatives,cols)
+                                   if abs(pred-v)>.001),reverse=True)
+                mistakes.append(dict(base=base_name,at=stamp,predicted=round(math.exp(pred),4),
+                                     actual=round(math.exp(actual),4),error=round(errors[-1],4),
+                                     factors=[k for _,k in impact[:3]]))
     report["tested"] = len(errors)
     if errors:
         score = mean if demand else median
         report.update(error=round(score(errors),4),baseline=round(score(controls),4),
                       mean_error=round(mean(errors),4),mean_baseline=round(mean(controls),4))
-    weights = {}
+    if mistakes:
+        report["errors"] = sorted(mistakes,key=lambda r:-r["error"])[:10]
+    weights,borrowed = {},set()
     for label,results in groups.items():
         err,ctrl,y = zip(*results)
         if demand:
             w = min(.35,len(y)/50) if len(y)>=6 and len(set(y))==2 and mean(err)<.9*mean(ctrl) and mean(err)<=.24 else 0
         else:
             w = weight(err,ctrl)
+        if not w:
+            w = family_weight(label,groups,demand)
+            if w:
+                borrowed.add(label)
         if w:
             weights[label] = round(w,4)
     model,keys = fit_tree(rows,now,regressor,demand)
     report["trained"] = model is not None
-    report["groups"] = {k:dict(n=len(v),weight=weights.get(k,0)) for k,v in groups.items()}
+    report["groups"] = {k:dict(n=len(v),weight=weights.get(k,0),pooled=k in borrowed) for k,v in groups.items()}
     if weights and model is not None:
         report["active"] = True
         report["model"] = export_trees(model,keys)

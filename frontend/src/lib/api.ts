@@ -331,7 +331,9 @@ export interface AbyssInfo {
   goals:{side:string;level:number;weight:number;label:string}[];
   routes:{name:string;echo:boolean;floor:number;cost:number|null;weights:number;units:{id:string;price?:number}[]}[];
 }
+export type CraftOutcome = {base:string;material:string;cost:number;sold:number;revenue:number;baseline:number|null;hours:number;profit:number|null};
 export interface CraftResult {
+  outcomes?: CraftOutcome[];
   abyss?: AbyssInfo;
   league?: string;
   source?: { base: string; level: number; rarity: string; mods: string[] };
@@ -802,7 +804,9 @@ export interface RollComparison {
 }
 
 export type SaleTier = "quick" | "market" | "patient";
+export type PriceCheck = {at:number;market:number;stage:number;cheaper?:number|null;count?:number|null};
 export type MerchantReceipt = {
+  checks?: PriceCheck[];
   name: string; base: string; league: string; sold: number; elapsed: number | null;
   amount: number; currency: string; changed: boolean;
   approximate_elapsed?: number; first_seen?: number; indexed?: number | null;
@@ -811,6 +815,8 @@ export type MerchantReceipt = {
   prices?: { at: number; amount: number; currency: string }[];
 };
 export type MerchantState = {
+  listings_at?:number;
+  monitor?:{status:string;checked?:number;received:number;blocked?:number;next:number;history_error?:string;listing_error?:string};
   linked: boolean; paired: boolean; synced: number | null; league: string | null; partial: boolean; sales: MerchantReceipt[];
 };
 export async function merchantRequest(action: "read" | "connect" | "unlink" | "erase") {

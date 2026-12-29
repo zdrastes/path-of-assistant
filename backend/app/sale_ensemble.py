@@ -99,7 +99,7 @@ def special_prices(pending,league):
             continue
 
 
-def nearby(profile, samples, stamp):
+def nearby(profile, samples, stamp, ask=None):
     from app.local_appraisal import similarity
     own = rm.utility(profile["rolls"])
     peers = []
@@ -120,10 +120,11 @@ def nearby(profile, samples, stamp):
     prices = sorted(p for _,_,p in best)
     if prices[3*len(prices)//4]>5*prices[len(prices)//4]:
         return None
-    return dict(ex=median(prices),at=max(at for _,at,_ in best),source="archive",count=len(best))
+    return dict(ex=median(prices),at=max(at for _,at,_ in best),source="archive",count=len(best),
+                cheaper=sum(v<ask for v in prices) if ask else None)
 
 
-def capture(offers, history, league):
+def capture(offers, history, league, archive=None):
     """Freeze available references once. Missing evidence is never replaced with the seller's ask."""
     from app.price_training import collect
     pending = [row for row in offers if row.get("profile") and row["league"]==league
@@ -140,7 +141,7 @@ def capture(offers, history, league):
         return
     # Look up only pre-listing observations, grouped once per merchant sync.
     groups = defaultdict(list)
-    for sample in corpus(collect(league, time.time())):
+    for sample in corpus(archive if archive is not None else collect(league, time.time())):
         groups[segment(sample[1])].append(sample)
     for offer in pending:
         p = offer["profile"]

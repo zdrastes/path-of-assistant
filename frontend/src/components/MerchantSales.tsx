@@ -23,7 +23,20 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
     const timer = setInterval(() => setNow(Date.now()), 60000);
     return () => clearInterval(timer);
   }, [open]);
-  const stale = state?.paired && state.synced && now / 1000 - state.synced > 1800;
+  const monitor=state?.monitor;
+  const blocked=monitor?.blocked && monitor.blocked>now/1000;
+  const stale = !blocked && state?.paired && state.synced && now / 1000 - state.synced > 1800;
+  const disconnected=!!monitor && now/1000-monitor.received>720;
+  const reason=(code:string)=>({
+    ok:tr("Синхронизация работает","Sync active"),page:tr("Получено со страницы","Synced from page"),
+    partial:tr("Неполные данные","Partial results"),limit:tr("Ограничение сайта","Site rate limit"),
+    login:tr("Проверьте вход на сайт","Check website login"),account:tr("Аккаунт не совпадает","Account mismatch"),
+    profile:tr("Не удалось проверить профиль","Profile unavailable"),website:tr("Сайт недоступен","Site unavailable"),
+    tab:tr("Не удалось прочитать вкладку","Could not read tab"),offline:tr("Сервер был отключён","Server was offline"),
+    unconfirmed:tr("Сервер не подтвердил запись","Write not confirmed"),waiting:tr("Ожидание","Waiting"),
+    rows:tr("Не удалось прочитать предметы","Cannot read items"),format:tr("Изменился формат ответа","Unexpected format"),
+    receipts:tr("Нет доступной истории","History unavailable")
+  } as Record<string,string>)[code]??code;
   useEffect(() => {
     let ignore = false;
     if (open) merchantRequest("read").then(s => {
@@ -68,6 +81,16 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
             tr("Жду первую загрузку", "Waiting for first sync")}</span>
           <span>{tr("Продано", "Sold")} · {state.sales.length}</span>
         </div>
+        {state.paired && <div role="status" className="rounded border border-[#50321d] bg-black/20 p-2 text-[#cbb49f]">
+          <strong className={blocked||disconnected?"text-amber-300":"text-[#efce94]"}>{!monitor||disconnected?
+            tr("Нет свежего сигнала от расширения","Waiting for extension heartbeat"):blocked?
+            tr("Пауза сайта до ","Site cooldown until ")+stamp(monitor.blocked!):reason(monitor.status)}</strong>
+          {monitor?.checked && <p>{tr("Последняя проверка","Last check")} · {stamp(monitor.checked)}</p>}
+          {state.listings_at && <p>{tr("Объявления","Listings")} · {stamp(state.listings_at)}</p>}
+          {monitor && !disconnected && <p>{tr("Следующая проверка","Next check")} · {monitor.next>now/1000?stamp(monitor.next):tr("ожидание ответа","pending")}</p>}
+          {monitor?.history_error && <p>{tr("История","History")} · {reason(monitor.history_error)}</p>}
+          {monitor?.listing_error && <p>{tr("Объявления","Listings")} · {reason(monitor.listing_error)}</p>}
+        </div>}
         {!!stale && <div role="status" className="rounded border border-[#765128] bg-[#2c1c12] p-2 text-amber-300">{tr(
           "История не обновлялась больше 30 минут. Проверьте вход на pathofexile2.com и статус в расширении «Продажи PoE 2».",
           "No history update in 30 minutes. Check your pathofexile2.com session and the extension status.")}</div>}
@@ -83,6 +106,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
               {s.base && s.name && s.name !== s.base && <div>{s.base}</div>}
               <div className="text-[#bca693]">{tr("Продано", "Sold")} · {stamp(s.sold)} · {s.league}</div>
               {s.indexed != null && <div className="text-[#bca693]">{tr("Объявление в поиске с", "Indexed since")} {stamp(s.indexed)}</div>}
+              {s.checks?.map(c=><div key={c.at} className="text-[#bca693]">{tr("Проверка после выставления","After listing")} · {stamp(c.at)} · ≈ {Number(c.market.toFixed(3))} ex</div>)}
               {s.anchor && <div className="text-[#bca693]">
                 {tr("Рынок до выставления","Market before listing")} · {Number(s.anchor.ex.toFixed(3))} ex · {stamp(s.anchor.at)}
                 {s.anchor.suggested && <div>{tr("Рекомендация","Suggested")} · {s.anchor.suggested.amount} {s.anchor.suggested.currency}</div>}

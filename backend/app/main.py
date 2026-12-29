@@ -2734,6 +2734,9 @@ def _loot_dashboard():
     build = (session or {}).get("loaded_build") or {}
     guide = session_store.get_guide(session) if session else None
     now = time.time()
+    analysis = merchant.store.analysis
+    if data.get("paired") and analysis.get("stamp")== (data.get("stash") or {}).get("at"):
+        data["reviews"] = analysis.get("reviews",{})
     view = loot.listings(data, now)
     league = view.get("league") or cached_league()
     view.update(league=league, hero=build.get("title"), brain=len(poe2brain.bases()),
@@ -2819,7 +2822,15 @@ async def install_loot_filter(request: Request, options: FilterOptions | None = 
         raise HTTPException(400, "folder")
 
 
+class CraftOutput(BaseModel):
+    level: int = Field(ge=1,le=100)
+    rarity: str = Field(pattern=r"^(normal|magic|rare)$")
+    mods: list[merchant.Text] = Field(max_length=20)
+    baseline: float | None = Field(default=None,gt=0,lt=1e10,allow_inf_nan=False)
+
+
 class CraftExpense(BaseModel):
+    output: CraftOutput | None = None
     id: str = Field(pattern=r"^[a-zA-Z0-9-]{10,64}$")
     league: str = Field(min_length=1, max_length=128)
     base: str = Field(min_length=1, max_length=180)

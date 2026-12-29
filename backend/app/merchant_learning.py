@@ -50,7 +50,13 @@ def item_profile(row, previous=None):
     profile = dict(base=_name(row.base), rarity=data.rarity, corrupted=data.corrupted,
                    unique=_name(row.name) if data.rarity == "unique" else "")
     if previous and all(previous.get(k) == v for k, v in profile.items()):
-        rolls = {**previous["rolls"], **rolls}
+        # Old bilingual snapshots can contain both translations of the same roll.
+        # Keep a localized key only if we cannot reproduce its translated value.
+        prior = dict(previous["rolls"])
+        for key,v in previous["rolls"].items():
+            if not key.isascii() and rolls.get(market_text(key,True).lower())==v:
+                prior.pop(key)
+        rolls = {**prior, **rolls}
     if not rolls and not profile["unique"] and data.rarity != "normal":
         return None
     return {**(previous if previous and all(previous.get(k)==v for k,v in profile.items()) else {}),

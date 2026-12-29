@@ -154,6 +154,12 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
 
   return (
     <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
+      {result.outcomes?.length ? <details className="rounded border border-[#594026] p-2 text-xs">
+        <summary className="cursor-pointer text-[#edc580]">{tr("Мои продажи после крафта на этой базе","My crafted sales on this base")} · {result.outcomes.length}</summary>
+        {result.outcomes.map((o,i)=><div key={i} className="mt-1">{o.material} · {o.revenue.toFixed(2)} ex · {o.hours} {tr("ч","h")}
+          <div>{tr("Расход","Cost")} {o.cost} ex · {o.profit==null?tr("Цена до крафта неизвестна","Starting value unknown"):tr("Разница с оценкой до крафта","Net vs starting estimate")+" "+o.profit+" ex"}</div></div>)}
+        <p>{tr("Только сопоставленные продажи. Неудачные попытки без продажи сюда не входят.","Matched sales only. Unsold attempts excluded.")}</p>
+      </details>:null}
       {treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
       {treeWins&&saved&&<p className="text-xs text-amber-200">{tr("Проверьте сохранённые цены перед крафтом","Verify saved prices before crafting")} · {age}</p>}
       {!treeWins&&<section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">

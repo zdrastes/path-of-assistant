@@ -11,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 interface Price { amount: number; currency: string }
 interface Row extends Price {
   name: string; base: string; indexed: number; mods: string[]; marketBase?:string; marketMods?:string[];
+  review?:import("./ListingReview").Review; checks?:import("@/lib/api").PriceCheck[];
   tab?: string; estimate?: Price; league?: string;
   rarity?:string; corrupted?:boolean; level?:number; first_seen?:number; prices?:(Price & {at:number})[];
 }

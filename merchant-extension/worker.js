@@ -11,18 +11,42 @@ function listingRetryAt(saved) {
   if (saved.listingError !== "limit" || !saved.listingAt || saved.retriedPageAt === saved.pageAt) return Infinity;
   return Math.max(saved.listingAt, saved.blocked || 0);
 }
-async function schedule() {
-  const saved = await storage.get(["next","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt"]);
-  const {next,autoPage,retryFeed,pageAt,blocked} = saved;
-  const now = Date.now();
+function dueAt(saved, now) {
+  const {next,autoPage,retryFeed,pageAt,blocked,retryAt} = saved;
   const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed, listingRetryAt(saved)) : next;
-  const when = Math.max(blocked || 0, due || 0);
+  return Math.max(blocked || 0, retryAt || 0, due || 0);
+}
+async function schedule() {
+  const saved = await storage.get(["next","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt","retryAt"]);
+  const now = Date.now();
+  const when = dueAt(saved,now);
   await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
 }
 storage.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
+// A heartbeat goes only to the paired localhost server. It never advances either feed.
+async function report() {
+  const s = await storage.get(["link","next","autoPage","retryFeed","pageAt","blocked","listingAt",
+    "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError"]);
+  if (!s.link || !code.test(s.link.key)) return;
+  const now=Date.now(), due=dueAt(s,now);
+  const fields={status:s.blocked>now?"limit":s.status||"waiting",
+    next:Math.ceil((due>now?due:now+5*minute)/1000),
+    blocked:s.blocked>now?Math.ceil(s.blocked/1000):null,
+    checked:s.attempted||s.checked?Math.floor((s.attempted||s.checked)/1000):null,
+    history_error:s.historyError||null,listing_error:s.listingError||null};
+  await fetch("http://127.0.0.1:"+s.link.key.slice(0,4)+"/api/overlay/merchant/monitor",{
+    method:"POST",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(4000),
+    headers:{"Content-Type":"application/json","X-Poa-Link":s.link.key,"X-Poa-Account":s.link.account},
+    body:JSON.stringify(fields)
+  }).catch(()=>{});
+}
+async function tick() {
+  try { await run(); } finally { await report(); }
+}
 async function startSchedule() {
+  await chrome.alarms.create("merchant-local",{periodInMinutes:5});
   await schedule();
-  await run();
+  await tick();
 }
 chrome.runtime.onStartup.addListener(startSchedule);
 chrome.runtime.onInstalled.addListener(startSchedule);
@@ -82,7 +106,7 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
-const syncFields = ["checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
+const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
   "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount"];
 
 // A successful read of one feed must never advance the other feed's clock.
@@ -93,7 +117,10 @@ async function deliver(link, signal, res, source, extra = {}) {
   const now = Date.now();
   const status = wait ? "limit" : historyError || listingError ? "partial"
     : source === "page" ? "page" : batch.partial ? "partial" : "ok";
-  await storage.set({status, checked:now, background:source !== "page", ...extra,
+  // 84 listings take nine fetch pages plus searches. Scale down full scans, keep receipts at 20 min.
+  const interval = Math.min(20,Math.max(5,Math.ceil((batch.listings?.length||0)/25)*5))*minute;
+  await storage.set({status, checked:now, background:source !== "page", ...extra, failures:0,retryAt:0,
+    ...(batch.listings_checked && interval>5*minute ? {next:now+interval,listingAt:now+interval} : {}),
     ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:null,
         detailCount:(batch.sales || []).filter(s=>s.details).length}
       : historyError ? {historyError} : {}),
@@ -175,12 +202,13 @@ async function run(key, action = "") {
   active = new AbortController();
   const {signal} = active;
   try {
-    const saved = await storage.get(["link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt"]);
+    const saved = await storage.get(["retryAt","link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt"]);
     if (!saved.link && !key) return;
     const scheduled = !key && !action;
     const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
     const retryListings = fallback && saved.pageAt > Date.now() && listingRetryAt(saved) <= Date.now();
-    if (scheduled && (saved.blocked > Date.now() || (!retryListings && (fallback ? saved.pageAt : saved.next) > Date.now()))) return;
+    if (scheduled && (saved.retryAt>Date.now() || saved.blocked > Date.now() || (!retryListings && (fallback ? saved.pageAt : saved.next) > Date.now()))) return;
+    await storage.set({attempted:Date.now()});
     const link = key ? await pair(key) : {...saved.link};
     // The local server must accept the key before any website request.
     if (!(await send(link, signal)).ready) throw new Error("offline");
@@ -240,7 +268,9 @@ async function run(key, action = "") {
   } catch (e) {
     if (signal.aborted) return;
     const status = ["format","key","account","login","profile","tab","offline","unconfirmed","limit","rows"].includes(e.message) ? e.message : "website";
-    await storage.set({status});
+    const failures=Math.min(4,((await storage.get("failures")).failures||0)+1);
+    const retryAt=Date.now()+Math.min(30,5*2**(failures-1))*minute;
+    if (!signal.aborted) await storage.set({status,failures,retryAt});
     return {status};
   } finally {
     active = null;
@@ -257,17 +287,20 @@ async function stop() {
   ]);
 }
 
-chrome.alarms.onAlarm.addListener(a => { if (a.name === "merchant") void run(); });
+chrome.alarms.onAlarm.addListener(a => {
+  if (a.name === "merchant") void tick();
+  if (a.name === "merchant-local") void report();
+});
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
-  if (msg.type === "start" && code.test(msg.key)) run(msg.key).then(reply);
-  else if (msg.type === "modern") run(null,"modern").then(reply);
-  else if (msg.type === "enable") run(null,"enable").then(reply);
+  if (msg.type === "start" && code.test(msg.key)) run(msg.key).then(reply).then(report);
+  else if (msg.type === "modern") run(null,"modern").then(reply).then(report);
+  else if (msg.type === "enable") run(null,"enable").then(reply).then(report);
   else if (msg.type === "disable") {
     active?.abort();
     storage.remove(["autoPage","retryFeed","lastTab"]).then(schedule).then(() => reply({}));
   }
-  else if (msg.type === "page") run(null,"page").then(reply);
+  else if (msg.type === "page") run(null,"page").then(reply).then(report);
   else if (msg.type === "stop") stop().then(() => reply({}));
   else return;
   return true;

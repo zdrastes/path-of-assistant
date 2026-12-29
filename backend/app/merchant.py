@@ -21,6 +21,19 @@ Text = Annotated[str, Field(max_length=180, pattern=r"^[^\x00-\x1f]*$")]
 Stamp = Annotated[int, Field(gt=1600000000, le=4102444800)]
 
 
+Status = Annotated[str, Field(pattern=r"^[a-z_]{1,24}$")]
+
+
+class Monitor(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Status
+    next: Stamp
+    checked: Stamp | None = None
+    blocked: Stamp | None = None
+    history_error: Status | None = None
+    listing_error: Status | None = None
+
+
 class Details(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     rarity: Literal["normal", "magic", "rare", "unique"]
@@ -147,6 +160,9 @@ class MerchantStore:
     def __init__(self, path: Path):
         self.path = path
         self.lock = threading.Lock()
+        self.monitor = None
+        self.analysis = {}
+        self.analysis_lock = threading.Lock()
 
     def load(self):
         try:
@@ -165,6 +181,11 @@ class MerchantStore:
         tmp.replace(self.path)
 
     def capture(self, league):
+        # Serialize off-thread passes. A sync queued during startup must see the latest ledger.
+        with self.analysis_lock:
+            self._capture(league)
+
+    def _capture(self, league):
         """Read the archive outside the ledger lock. Preserve intervening sales and unlinks."""
         from app.sale_ensemble import capture
         import sqlite3
@@ -175,16 +196,20 @@ class MerchantStore:
         todo = {(group,key):r for group in ("offers","sales") for key,r in data.get(group,{}).items()
                 if r.get("indexed") and r.get("league")==league and not r.get("anchor")
                 and r.get("profile") and time.time()-r["indexed"] < 30*86400}
-        if not todo:
-            return
         try:
-            capture(list(todo.values()),overlay_hub.sale_history.read(),league)
+            from app import resale, price_training
+            archive = price_training.collect(league,int(time.time()))
+            capture(list(todo.values()),overlay_hub.sale_history.read(),league,archive)
+            reviews,results = resale.build(data,league,archive)
         except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
             return
         with self.lock:
             latest = self.load()
             if not latest.get("paired") or latest.get("link")!=data.get("link"):
                 return
+            if latest.get("stash")==data.get("stash") and latest.get("synced")==data.get("synced"):
+                self.analysis = dict(league=league,at=int(time.time()),stamp=(data.get("stash") or {}).get("at"),
+                                     reviews=reviews,crafts=results)
             changed = False
             for (group,key),r in todo.items():
                 dest = latest.get(group,{}).get(key)
@@ -192,6 +217,19 @@ class MerchantStore:
                         and dest.get("profile")==r["profile"]):
                     dest["anchor"] = r["anchor"]
                     changed = True
+            for key,review in reviews.items():
+                dest=latest.get("offers",{}).get(key)
+                if (not dest or review["action"]=="stale" or not review.get("market")
+                        or dest.get("seen")!=data["offers"][key]["seen"]):
+                    continue
+                # Preserve actual observation times. Never turn later checks into original anchors.
+                snapshots=dest.setdefault("checks",[])
+                stage=max(review["checkpoints"],default=0)
+                if not snapshots or stage!=snapshots[-1]["stage"] or snapshots[-1]["changes"]!=review["changes"]:
+                    snapshots.append({k:review.get(k) for k in ("at","observed","market","cheaper","count","changes","ask")}
+                                     | dict(stage=stage))
+                    dest["checks"]=snapshots[-12:]
+                    changed=True
             if changed:
                 self.write(latest)
 
@@ -250,6 +288,7 @@ class MerchantStore:
                 sales[receipt] = {**row.model_dump(exclude={"id", "details"}), "league": batch.league,
                                   "profile": profile,
                                   "indexed": start,
+                                  **({"checks":offer["checks"]} if offer and offer.get("checks") else {}),
                                   **({"anchor":offer["anchor"]} if offer and offer.get("anchor") else {}),
                                   "mods": row.details.mods if row.details else (offer or {}).get("mods", []),
                                   "level": row.details.level if row.details else (offer or {}).get("level"),
@@ -270,6 +309,7 @@ class MerchantStore:
                 prior = previous or earlier
                 offers[period] = {
                     **({"anchor":previous["anchor"]} if previous and previous.get("anchor") else {}),
+                    **({"checks":previous["checks"]} if previous and previous.get("checks") else {}),
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
                     "prices": price_history(prior, row, now),
                     "name": row.name, "base": row.base, "mods": row.details.mods if row.details else (previous or {}).get("mods", []),
@@ -311,7 +351,8 @@ def merchant_router(same_site):
         with store.lock:
             data = store.load()
             return {"linked": bool(data.get("link")), "paired": data.get("paired", False),
-                    "synced": data.get("synced"),
+                    "synced": data.get("synced"), "listings_at": (data.get("stash") or {}).get("at"),
+                    "monitor": store.monitor if data.get("paired") else None,
                     "league": data.get("league"), "partial": data.get("partial", False),
                     "sales": receipt_history(data)}
 
@@ -324,6 +365,8 @@ def merchant_router(same_site):
         key = f"{port}." + secrets.token_urlsafe(24)
         with store.lock:
             data = store.load()
+            store.monitor = None
+            store.analysis = {}
             data["link"] = digest(key)
             data["paired"] = False
             store.write(data)
@@ -336,6 +379,8 @@ def merchant_router(same_site):
         guard_local(request)
         with store.lock:
             data = {} if erase else store.load()
+            store.monitor = None
+            store.analysis = {}
             data.pop("link", None)
             data.pop("paired", None)
             store.write(data)
@@ -343,14 +388,31 @@ def merchant_router(same_site):
         refresh(forget=True)
         overlay_hub.publish("sale_history_changed", {})
         return {"ok": True}
-
-    @router.post("/sync")
-    def sync(request: Request, background: BackgroundTasks, batch: Batch | None = None):
+    def extension_key(request):
         key = request.headers.get("x-poa-link", "")
         port = key.partition(".")[0]
         if (request.headers.get("origin") != ORIGIN or len(port) != 4 or not port.isdecimal()
                 or not 8765 <= int(port) <= 8775 or request.headers.get("host") != f"127.0.0.1:{port}"):
             raise HTTPException(403)
+        return key
+
+    @router.post("/monitor")
+    def monitor(request: Request, state: Monitor, background: BackgroundTasks):
+        key = extension_key(request)
+        with store.lock:
+            data = store.load()
+            if (not data.get("paired") or not secrets.compare_digest(data.get("link",""),digest(key))
+                    or not data.get("account") or data["account"]!=request.headers.get("x-poa-account")):
+                raise HTTPException(403)
+            store.monitor = dict(state.model_dump(), received=int(time.time()))
+            league = (data.get("stash") or {}).get("league") or data.get("league")
+            if league and time.time()-store.analysis.get("at",0)>900:
+                background.add_task(store.capture,league)
+        return {"ok": True}
+
+    @router.post("/sync")
+    def sync(request: Request, background: BackgroundTasks, batch: Batch | None = None):
+        key = extension_key(request)
         result = store.sync(key, batch, request.headers.get("x-poa-account"))
         if batch is not None:
             if batch.listings or result.get("added"):

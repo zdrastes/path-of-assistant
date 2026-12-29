@@ -52,6 +52,7 @@ def listings(data, now):
                            base=o.get("base") or profile.get("base") or "", mods=o.get("mods") or [],
                            league=league, rarity=profile.get("rarity"), corrupted=profile.get("corrupted"),
                            first_seen=o.get("first_seen"), prices=o.get("prices", []),
+                           review=data.get("reviews",{}).get(key), checks=o.get("checks",[]),
                            indexed=o["indexed"], amount=o["amount"], currency=o["currency"]))
     return dict(league=league, paired=bool(data.get("paired")), at=stamp, items=result, total=snapshot.get("total"),
                 stale=not stamp or now-stamp > 1800, partial=snapshot.get("partial", True))

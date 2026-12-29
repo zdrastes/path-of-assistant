@@ -440,6 +440,13 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                               (sale.get("_basis") or ({},))[0].get("league") or sale.get("_local_league"))
             card["source"] = dict(base=item.get("base_name"), level=parsed.get("item_level"),
                                   rarity=item.get("rarity"), mods=item.get("explicits") or [])
+            # Computed once per merchant refresh. Never scan the ledger on the hotkey.
+            from app.merchant import store
+            cache = store.analysis
+            if card["league"] and cache.get("league")==card["league"]:
+                attempts = [r for r in cache["crafts"] if r["base"]==(card["source"]["base"] or "").casefold()]
+                if attempts:
+                    card["outcomes"] = attempts[:5]
             quotes = ("", {})
             if materials:
                 try:

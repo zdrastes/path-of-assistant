@@ -49,6 +49,8 @@ def status():
                                        rates={"exalted":1}, sales=sales)
     return dict(league=league, enabled=price_check_enabled(), running=price_training.running,
                 personal=receipt_model.report(league) if snapshot.get("paired") else None,
+                crafts=merchant.store.analysis.get("crafts",[])[:40] if snapshot.get("paired")
+                and merchant.store.analysis.get("league")==league else [],
                 error=price_training.error, feeds=feeds, imports=imports, exchanges=exchanges,
                 models=sorted(models,key=lambda m:-m["count"]), horizons=horizons, accuracy=accuracy,
                 sales=len(sales), profiles=sum(bool(s.get("profile")) for s in sales),

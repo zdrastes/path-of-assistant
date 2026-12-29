@@ -154,10 +154,32 @@ def expenses(league, entry=None):
         db.execute("CREATE TABLE IF NOT EXISTS costs(id TEXT PRIMARY KEY, league TEXT, base TEXT,"
                    " at REAL, ex REAL, material TEXT)")
         if entry:
-            db.execute("INSERT OR IGNORE INTO costs VALUES(?,?,?,?,?,?)",
-                       (entry.id, league, entry.base, time.time(), entry.ex, entry.material))
+            inserted = db.execute("INSERT OR IGNORE INTO costs VALUES(?,?,?,?,?,?)",
+                                  (entry.id, league, entry.base, time.time(), entry.ex, entry.material))
+            output = getattr(entry,"output",None)
+            if inserted.rowcount and output:
+                from app.resale import normalized
+                db.execute("CREATE TABLE IF NOT EXISTS craft_outputs(id TEXT PRIMARY KEY, result TEXT)")
+                value = dict(level=output.level,rarity=output.rarity,baseline=output.baseline,
+                             rolls=normalized(output.mods))
+                db.execute("INSERT INTO craft_outputs VALUES(?,?)",(entry.id,json.dumps(value,allow_nan=False)))
         return db.execute("SELECT at, base, ex, material FROM costs WHERE league=? AND at>=? ORDER BY at DESC",
                           (league, time.time()-30*DAY)).fetchall()
+
+
+def craft_steps(league,now):
+    path = craft_cache._path()
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.1)) as db:
+            return [dict(json.loads(result),at=at,base=base.casefold(),ex=ex,material=mat)
+                    for result,at,base,ex,mat in db.execute(
+                        "SELECT result,at,base,ex,material FROM costs JOIN craft_outputs USING(id) "
+                        "WHERE league=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 500",
+                        (league,now-30*DAY,now))]
+    except (sqlite3.Error,ValueError):
+        return []
 
 
 def accuracy(history, league, since, rates, sales):

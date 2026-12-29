@@ -126,7 +126,10 @@ test("A failed second page cannot replace the last usable snapshot with only ten
 test("Alarms follow the next available slot across restart, fallback, and rate limits",async()=>{
   const {ctx,data,chrome}=worker();
   let alarm;
-  chrome.alarms.create=(name,opts)=>{assert.equal(name,"merchant");alarm=opts;};
+  chrome.alarms.create=(name,opts)=>{
+    if (name==="merchant-local") return assert.equal(opts.periodInMinutes,5);
+    assert.equal(name,"merchant");alarm=opts;
+  };
   const now=Date.now();
   data.autoPage=true;
   data.pageAt=now+1200000;
@@ -524,4 +527,53 @@ test("Temporary page fallback after a failed background profile uses the selecte
   assert(calls.at(-1).listings_checked);
   await ctx.run();
   assert.equal(calls.length,2);
+});
+
+test("Paused startup reports the exact deadline to localhost but makes no trade requests",async()=>{
+  const {ctx,data,calls}=worker();
+  data.blocked=Date.now()+10800000;
+  data.status="limit";
+  let report;
+  ctx.fetch=async(url,opts)=>{
+    assert.equal(url,"http://127.0.0.1:8765/api/overlay/merchant/monitor");
+    report=JSON.parse(opts.body);
+    assert(!opts.body.includes(data.link.key));
+    return Response.json({ok:true});
+  };
+  await ctx.tick();
+  assert.equal(report.status,"limit");
+  assert.equal(report.next,Math.ceil(data.blocked/1000));
+  assert.equal(calls.length,0);
+});
+test("A large stash spaces full scans, then recovers after a transient local failure",async()=>{
+  const {ctx,data,chrome}=worker();
+  ctx.fetch=async()=>{throw Error("offline")};
+  await ctx.run();
+  assert(data.retryAt>Date.now());
+  data.retryAt=0;
+  ctx.fetch=async()=>Response.json({ready:true,added:0});
+  chrome.runtime.sendMessage=async()=>({batch:{history:true,listings_checked:true,listings:Array(84).fill({})}});
+  await ctx.run();
+  assert(data.next>Date.now()+14*60000);
+  assert(!data.retryAt && !data.failures);
+});
+
+test("After cooldown a full sync resumes once and a heartbeat cannot initiate site traffic",async()=>{
+  const {ctx,data,chrome}=worker();
+  let requests=0, notifications=0, delivered=0;
+  ctx.fetch=async(url,opts)=>{
+    if(url.endsWith("/monitor")) notifications++;
+    else if(opts.body!=="null") delivered++;
+    return Response.json({ready:true,added:0});
+  };
+  chrome.runtime.sendMessage=async()=>{requests++;return {batch:{history:true,sales:[],listings_checked:true,listings:[]}};};
+  data.blocked=Date.now()+10000;
+  await ctx.tick();
+  assert.equal(requests,0);
+  data.blocked=Date.now()-1;
+  await ctx.tick();await ctx.report();await ctx.tick();
+  assert.equal(requests,1);
+  assert.equal(delivered,1);
+  assert.equal(notifications,4);
+  assert(data.lastListings && data.lastHistory);
 });

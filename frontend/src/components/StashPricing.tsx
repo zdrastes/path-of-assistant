@@ -4,9 +4,11 @@ import {useEffect,useMemo,useState} from "react";
 import {API_BASE} from "@/lib/api";
 import {estimateStash,reprice,rewards,type Catalog} from "@/lib/stashPricing";
 import type {Finishing,FinishItem} from "@/lib/finishing";
+import ListingReview,{type Review} from "./ListingReview";
+import type {PriceCheck} from "@/lib/api";
 
 export default function StashPricing({items,finishing,league,ru,version,live}:{live:boolean;
-  items:(FinishItem&{name:string})[]; finishing?:Finishing; league:string; ru:boolean; version:number;
+  items:(FinishItem&{name:string;review?:Review;checks?:PriceCheck[]})[]; finishing?:Finishing; league:string; ru:boolean; version:number;
 }){
   const t=(a:string,b:string)=>ru?a:b;
   const [book,setBook]=useState<Catalog>(),[input,setInput]=useState(""),[query,setQuery]=useState(""),[limit,setLimit]=useState(25);
@@ -31,7 +33,8 @@ export default function StashPricing({items,finishing,league,ru,version,live}:{l
   return <section className="space-y-2 rounded border border-[#664329] bg-[#170e0b] p-2">
     <strong className="text-[#ffdb95]">{t("Оценка сундука","Stash valuation")} · {league}</strong>
     <p>{t("По вашим ценам","Listed")} · {listed.length}/{items.length} ≈ {fmt(listed.reduce((n,r)=>n+r.ask!,0))} ex</p>
-    <details className="border-t border-[#513721] pt-1">
+    <ListingReview items={items} live={live} ru={ru}/>
+    {!items.some(item=>item.review)&&<details className="border-t border-[#513721] pt-1">
       <summary className="cursor-pointer text-[#edc580]">{t("Переоценка","Reprice")} · {live?suggestions.length:"—"}</summary>
       <p className="my-1 text-[11px] text-[#c8ac89]">{!live?t("Нужен свежий полный снимок торговца.","Requires a fresh complete merchant snapshot."):
         t("Сверяем с архивом каждые 5 минут. Снижение после суток, проверка без цены через три дня. Измените цену в игре вручную.","Local check every 5 min. Lower after a day, review missing quotes after three days. Change prices in game.")}</p>
@@ -43,7 +46,7 @@ export default function StashPricing({items,finishing,league,ru,version,live}:{l
           {"unit" in rec && " → "+rec.amount+" "+rec.unit}{price!=null&&" · ≈ "+fmt(price)+" ex"}</p>
       </div>)}
       {suggestions.length>limit&&<button type="button" onClick={()=>setLimit(n=>n+25)}>{t("Ещё","More")}</button>}
-    </details>
+    </details>}
     <details>
       <summary className="cursor-pointer text-[#edc580]">{t("По аналогам","Comparable offers")} · {matches.length}/{items.length} ≈ {fmt(matches.reduce((n,r)=>n+r.market!,0))} ex</summary>
       <p className="my-1 text-[11px] text-[#c8ac89]">{t("Оценены только вещи с тремя и более аналогами за 6 ч. Сверяем базу, редкость и числовые моды ±10%. Проверьте гнёзда и защиту через Alt+E.","3+ peers in 6h, same base, rarity and numeric rolls ±10%. Verify sockets and defence via Alt+E.")}</p>

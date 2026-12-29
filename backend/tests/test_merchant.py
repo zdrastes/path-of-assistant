@@ -180,3 +180,18 @@ def test_link_uses_running_instance_port(pair):
     headers["X-Poa-Link"] = key
     assert client.post(BASE+"/sync", headers=headers, json=BATCH).status_code == 403
     assert c.post(BASE+"/sync", headers=headers, json=BATCH).status_code == 200
+
+def test_monitor_auth_and_pause_independent_of_sales(pair):
+    c,h=pair
+    status=dict(status="limit",next=NOW+10800,blocked=NOW+10800,checked=NOW)
+    assert c.post(BASE+"/monitor",headers=h,json=status).status_code==403
+    assert c.post(BASE+"/sync",headers=h,json=BATCH).is_success
+    h={**h,"X-Poa-Account":ACCOUNT}
+    before=c.get(BASE).json()
+    assert c.post(BASE+"/monitor",headers=h,json=status).is_success
+    state=c.get(BASE).json()
+    assert state["monitor"]["blocked"]==NOW+10800 and state["synced"]==before["synced"]
+    assert c.post(BASE+"/monitor",headers={**h,"X-Poa-Account":"b"*64},json=status).status_code==403
+    assert c.post(BASE+"/monitor",headers=h,json=dict(status,key="unexpected")).status_code==422
+    c.delete(BASE)
+    assert not c.get(BASE).json().get("monitor")
