@@ -173,7 +173,6 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   return (
     <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
       <CraftAlternatives result={result} ru={ru} left={limit} free={budget?.free??null}/>
-      {!busy&&<TrackItem control={tracking} ru={ru}/>}
       {compared&&budget&&<p className="text-xs">{tr("Свободно","Free")} {num(budget.free)} ex · {tr("Остаток лимита 20%","Remaining 20% limit")} {limit==null?"—":num(limit)+" ex"}</p>}
       {!compared&&check&&<div className={"rounded border border-[#604225] p-2 text-xs "+(stop?"text-amber-200":"text-emerald-200")}>
         <strong>{budget?.decision==="within"?tr("В пределах лимита","Within limit"):budget?.decision==="limit"?tr("Риск выше лимита","Risk exceeds limit"):budget?.decision==="funds"?tr("Не хватает на материалы","Insufficient funds"):tr("Риск или баланс не подтверждён","Risk or funds unconfirmed")}</strong>
@@ -265,6 +264,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           {!row.outcomes && <p>{sim.goals[row.goal].label}{row.other!=null && " + "+sim.goals[row.other].label} · {num(row.probability*100)}% · ≈ {num(row.price)} ex</p>}
         </details>)}
       </section>}
+      {!busy&&<TrackItem control={tracking} ru={ru}/>}
       {!compared&&sim?.tree&&!treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
       {result.abyss && <AbyssPanel key={JSON.stringify(result.abyss.mods)+result.source?.base} data={result.abyss} ru={ru} />}
       {result.equipment && <EquipmentPreview data={result.equipment} ru={ru} craft />}

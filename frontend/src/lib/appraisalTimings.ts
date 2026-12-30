@@ -44,7 +44,7 @@ export type TimingStart = {
   started_ms: number;
 };
 type Metric = {count: number; p50: number | null; p95: number | null};
-export type TimingSummary = {rows: (Pick<TimingStart, "key" | "cache"> & {
+export type TimingSummary = {runtime?:Record<string,{failed?:number;count:number;p50:number|null;p95:number|null}>;rows: (Pick<TimingStart, "key" | "cache"> & {
   count: number; first: Metric; refined: Metric; final: Metric;
   cancelled: number; no_result: number; market_limit: number; translation_failed: number; pending: number;
 })[]};

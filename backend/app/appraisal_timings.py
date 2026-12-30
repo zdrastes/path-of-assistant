@@ -114,4 +114,5 @@ def summary():
                 **{name: sum(r["reason"] == name for r in group) for name in ("market_limit", "translation_failed")},
                 "pending": sum(r["outcome"] is None for r in group),
             })
-    return {"rows": result}
+    from app.hot_priority import runtime
+    return {"rows": result, "runtime": runtime(_metric)}

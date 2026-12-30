@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
-from app import appraisal_timings, forecast_journal
+from app import appraisal_timings, forecast_journal, hot_priority
 from app.item_profile import overlay_profile
 import webbrowser
 from contextlib import asynccontextmanager
@@ -1278,6 +1278,7 @@ async def _with_skill_details(build: dict | None) -> dict | None:
 async def chat_endpoint(req: ChatRequest, request: Request):
     history = [m.model_dump() for m in req.messages]
     if req.craft and req.craft.mode == "profit":
+        hot_priority.foreground()
         from app.craft_profit import profit_plan
         return _chat_response(profit_plan(req.craft, _craft_market, _translate_for_chat))
     # An unknown session would be answered without the reply ever being saved.
@@ -1618,7 +1619,7 @@ async def _add_item_value(comparison: dict[str, Any], english_text: str | None) 
     if not english_text:
         return
     try:
-        item = await asyncio.to_thread(pob_engine.item_mods, english_text)
+        item = await hot_priority.measured("local", asyncio.to_thread(pob_engine.item_mods, english_text))
         value = assess_item(item)
     except Exception:  # noqa: BLE001 - an extra on the card; the comparison itself is done
         logger.warning("Could not judge the item for other builds", exc_info=True)
@@ -1934,7 +1935,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
         async with asyncio.TaskGroup() as group:
             market = group.create_task(_sale_market(item, parsed, value, preview))
             first_prediction = group.create_task(predict_local())
-            advice = group.create_task(_sale_advice(item, parsed, value, sale["craft"]))
+            advice = group.create_task(hot_priority.measured("ai", lambda: _sale_advice(item, parsed, value, sale["craft"])))
             history = group.create_task(feedback(overlay_hub.sale_history.read))
             def read_outcomes():
                 league = cached_league()
@@ -2096,7 +2097,9 @@ async def _overlay_translated_character_dps(
         if translated.get("ok"):
             translation = ((overlay_hub.latest_comparison or {}).get("translation") if prepared
                            else _translation_info(translated))
-            pob_calc = await asyncio.to_thread(pob_engine.compare_item, build_xml, translated["text"])
+            if stamp is not None and overlay_hub.latest_comparison_at != stamp:
+                return
+            pob_calc = await hot_priority.compare(pob_engine.compare_item, build_xml, translated["text"])
             if not pob_calc:
                 reason = _engine_failure_reason()
         else:
@@ -2280,6 +2283,8 @@ async def _compare_item(
     if publish:
         if req.timing and req.timing.id in _dismissed:
             raise HTTPException(409, "Dismissed comparison.")
+        if req.source == "appraise":
+            hot_priority.foreground()
         _comparison_ticket += 1
         ticket = _comparison_ticket
         _dismiss_appraisal()
@@ -3039,7 +3044,7 @@ def _chain_view(request, change=None, expected=None):
     ledger = wallet.report(league,_with_chains(league,data,book),panel,rates or {})
     if ledger.get("allocation_rows"):
         book = craft_chain.report(league,data,allocations=ledger["allocation_rows"])
-    return dict(scope=scope,league=league,chains=book["chains"],receipts=book["receipts"])
+    return dict(scope=scope,league=league,chains=book["chains"],receipts=book["receipts"],outcomes=book["outcomes"])
 
 
 @app.get("/api/chains",dependencies=[Depends(_same_site_request)])

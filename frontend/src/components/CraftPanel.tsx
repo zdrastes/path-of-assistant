@@ -53,6 +53,15 @@ export function useCraftPlan(profile: string) {
   function forSale(item: string, rawTiming?: unknown) {
     const start = timingStart(rawTiming);
     if (!item.trim() || item.length > 12000) {
+      active.current?.abort();
+      active.current=null;
+      setBusy(false);
+      setResult(null);
+      setAnswer("");
+      setTiming(undefined);
+      setForm({...blank,mode:"profit",item:""});
+      setEditing(true);
+      setError(ru?"Скопируйте один предмет целиком.":"Copy one complete item.");
       recordTiming(start, "no_result");
       return;
     }
@@ -82,6 +91,7 @@ export function useCraftPlan(profile: string) {
       : (ru ? "Выбрать полезное улучшение для моего билда" : "Find a useful upgrade for my build"));
     let text = "";
     let finished = false;
+    let hasCard = false;
     try {
       await streamChat([{ role: "user", content: goal }], "auto", "wiki_only", (event) => {
         if (controller.signal.aborted) return;
@@ -93,14 +103,15 @@ export function useCraftPlan(profile: string) {
             setStatus(event.craft_status);
           }
           if (profit && event.craft_result) {
+            hasCard=true;
             setResult({ ...event.craft_result, forItem:input.item, forProfile:profile, calculatedAt:Date.now(), retryAt: Date.now() + event.craft_result.retry * 1000 });
           }
-          text += event.text;
+          text += event.text??"";
           setAnswer(text);
         } else if (event.type === "error") {
           finished = true;
           setError(event.message);
-        } else if (event.type === "done" && text.trim()) finished = true;
+        } else if (event.type === "done" && (text.trim() || hasCard)) finished = true;
       }, controller.signal, profit ? null : session, undefined, profit ? null : build, undefined, undefined,
       { mode: input.mode, item: input.item.trim(), budget: profit ? "" : input.budget.trim(), language: lang, detailed: full });
       if (!finished && !controller.signal.aborted) {
@@ -242,9 +253,9 @@ export default function CraftPanel({ plan, session, build, items = [], compared 
         ? (ru ? "ИИ проверяет механику и источники…" : "Checking mechanics and sources…")
         : (ru ? "ИИ составляет быстрый план…" : "Preparing quick plan…")}</div>}
       {!editing && plan.cached && <p className="text-[11px] text-[#c5aa91]">{ru ? "План из памяти · не старше 10 минут" : "Cached plan · up to 10 minutes old"}</p>}
-      {!editing && error && <p role="alert" className="break-words text-rose-300">{error}</p>}
-      {!editing && answer && (profit && plan.result ? (
-        <CraftDecision result={plan.result} ru={ru} busy={busy} onRetry={() => plan.forSale(form.item)}>
+      {error && <p role="alert" className="break-words text-rose-300">{error}</p>}
+      {!editing && (answer || (profit && plan.result)) && (profit && plan.result ? (
+        <CraftDecision key={plan.result.forItem} result={plan.result} ru={ru} busy={busy} onRetry={() => plan.forSale(form.item)}>
           <MarkdownRenderer content={answer} />
         </CraftDecision>
       ) : <div data-craft-answer className="max-w-full overflow-x-auto break-words rounded border border-[#49321e] bg-[#120c0d] p-3"><MarkdownRenderer content={answer} /></div>)}

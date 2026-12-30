@@ -9,7 +9,7 @@ import statistics
 import threading
 import time
 
-from app import forecast_journal
+from app import forecast_journal, model_observations
 from app.sale_outcome import classify
 
 BASE, NEXT, SIMPLE = "v1", "v2", "simple"
@@ -88,22 +88,18 @@ def _values(task, trial, event, entry):
 
 def samples(data, history, now):
     # The merchant digest is per league and item. Relistings cannot span folds.
-    latest, events = {}, []
-    for table in ("offers", "sales"):
-        for ref, row in data.get(table, {}).items():
-            events.append(row)
-            stamp = row.get("sold") or row.get("indexed")
-            if stamp and 0 <= now-stamp <= 30*86400:
-                ident = ref.partition(":")[0]
-                if stamp >= latest.get(ident, (0,))[0]:
-                    latest[ident] = stamp, len(events)-1
-    selected = {i for _, i in latest.values()}
+    events, selected, _ = model_observations.observations(data,now)
     groups, counts = defaultdict(list), defaultdict(lambda: dict(total=0, linked=0))
     for i, (entry, _) in enumerate(forecast_journal.links(history, events)):
         if i not in selected:
             continue
         event = events[i]
         trial = (entry or {}).get("trial")
+        if entry:
+            stamp = entry.get("observed_at",0)
+            basis = (entry["sale"].get("market") or {}).get("quote_basis") or {}
+            if not 0<stamp<=now or any(t and t>stamp for t in (basis.get("times") or {}).values()):
+                continue
         outcome, _ = classify(event, now)
         for task in ("price", "demand"):
             if task == "price" and not event.get("sold") or task == "demand" and outcome is None:
@@ -139,11 +135,13 @@ def metrics(task, rows):
         if task == "price":
             scores[v] = dict(error=statistics.median(losses), large=sum(x > .5 for x in losses))
         else:
-            scores[v] = dict(error=statistics.mean(losses))
+            scores[v] = dict(error=statistics.mean(losses),calibration=abs(
+                statistics.mean(r["values"][v]-r["outcome"] for r in rows)))
     return scores
 
 
 def evaluate(task, rows, prior, now):
+    rows = [r for r in rows if 0 < r["predicted"] < r["at"] <= now]
     usable = sorted((r for r in rows if all(valid(r, task, v) for v in VERSIONS)), key=lambda r:r["at"])
     counts = {v: sum(valid(r, task, v) for r in rows) for v in VERSIONS}
     missing = any(valid(r, task, BASE) and not valid(r, task, NEXT) for r in rows)
@@ -151,6 +149,11 @@ def evaluate(task, rows, prior, now):
     result = dict(active=prior.get("active", BASE), previous=prior.get("previous"), since=prior.get("since", 0),
                   reason=prior.get("reason", "collecting"), counts=counts, total=len(rows), paired=len(usable),
                   scores=metrics(task, usable) if usable else {}, bins=[], validated=0)
+    latencies = sorted(r["ms"] for r in rows if math.isfinite(r["ms"]))
+    result.update(coverage=len(usable)/len(rows) if rows else 0,
+                  p95_ms=latencies[math.ceil(.95*len(latencies))-1] if latencies else None,
+                  actual=dict(wins=sum(r["outcome"] is True for r in usable),
+                              misses=sum(r["outcome"] is False for r in usable)))
     if task == "demand":
         for v in (BASE, NEXT):
             for lo, hi in ((0,.35),(.35,.65),(.65,1.01)):
@@ -189,7 +192,12 @@ def evaluate(task, rows, prior, now):
             scores = metrics(task, batch)
             return all(scores[NEXT]["error"] + threshold < scores[v]["error"]
                        and scores[NEXT].get("large",0) <= scores[v].get("large",0) for v in (BASE,SIMPLE))
-        if wins(dev) and wins(test):
+        # A low Brier score must not hide a materially biased probability.
+        def calibrated(batch):
+            m=metrics(task,batch)
+            return task!="demand" or (len({r["outcome"] for r in batch})==2
+                   and m[NEXT]["calibration"]<=m[BASE]["calibration"]+.02)
+        if wins(dev) and wins(test) and calibrated(dev) and calibrated(test):
             result.update(active=NEXT, previous=BASE, reason="improved", since=now)
         else:
             result["reason"] = "baseline"
@@ -220,26 +228,27 @@ def save(path, groups):
 
 
 _counts = {}
+_audit = {}
 _error = False
 
 
 def report(league):
-    return dict(fallback=_error, minimum=MIN_DEV+MIN_TEST,
+    return dict(fallback=_error, minimum=MIN_DEV+MIN_TEST,audit=_audit.get(league),
                 counts={task:c for (name,task),c in _counts.items() if name == league},
                 groups=[dict(task=task, group=group, **item) for k,item in _state.items()
                         for name,task,group in [json.loads(k)] if name == league])
 
 
 def reset(history):
-    global _state, _counts, _generation, _error
+    global _state, _counts, _generation, _error, _audit
     with _lock:
         _generation += 1
-        _state, _counts, _error = {}, {}, False
+        _state, _counts, _error, _audit = {}, {}, False, {}
         history.path.with_suffix(".models.json").unlink(missing_ok=True)
 
 
 def refresh(history, merchant):
-    global _state, _counts, _error
+    global _state, _counts, _error, _audit
     epoch = _generation
     path = history.path.with_suffix(".models.json")
     try:
@@ -249,10 +258,12 @@ def refresh(history, merchant):
         if not data.get("paired"):
             with _lock:
                 if epoch == _generation:
-                    _state, _counts, _error = {}, {}, False
+                    _state, _counts, _error, _audit = {}, {}, False, {}
             return
         now = time.time()
-        groups, counts = samples(data, history.evidence(), now)
+        entries = history.evidence()
+        groups, counts = samples(data, entries, now)
+        _, audit = model_observations.training(data, now, entries)
         result = {}
         for k in sorted(groups.keys() | prior.keys()):
             result[k] = evaluate(json.loads(k)[1], groups.get(k, []), prior.get(k, {}), now)
@@ -260,15 +271,17 @@ def refresh(history, merchant):
             if epoch == _generation:
                 if result != prior:
                     save(path, result)
-                _state, _counts, _error = result, counts, False
+                _state, _counts, _error, _audit = result, counts, False, audit
     except Exception:
         logging.getLogger(__name__).warning("Model comparison unavailable, using v1", exc_info=True)
         with _lock:
             if epoch == _generation:
-                _state, _counts, _error = {}, {}, True
+                _state, _counts, _error, _audit = {}, {}, True, {}
 
 
 async def watch(history, merchant):
+    from app.hot_priority import wait_for_idle
     while True:
+        await wait_for_idle()
         await asyncio.to_thread(refresh, history, merchant)
         await asyncio.sleep(120)

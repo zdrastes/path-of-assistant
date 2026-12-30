@@ -3,6 +3,8 @@ import threading
 import time
 import uuid
 
+from app import hot_priority
+
 
 class LatestFrame:
     def __init__(self, stop, channel, read=None):
@@ -21,7 +23,7 @@ class LatestFrame:
             self.current = key
             with self.condition:
                 self.pending = None
-        if not key or self.stop.is_set():
+        if not key or self.stop.is_set() or hot_priority.foreground_busy():
             return
         if probe._epoch!=epoch:
             return
@@ -53,7 +55,7 @@ class LatestFrame:
                     job = None
 
     def process(self, context, frame, stream, label, valid):
-        if not valid():
+        if not valid() or hot_priority.foreground_busy():
             return
         start = time.monotonic()
         if not self.read:

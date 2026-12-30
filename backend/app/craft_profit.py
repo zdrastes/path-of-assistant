@@ -5,7 +5,7 @@ import math
 import re
 import statistics
 
-from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special, craft_review, craft_alternatives
+from app import hot_priority, abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special, craft_review, craft_alternatives
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -364,7 +364,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
     advice = lookup = materials = simulation = market_task = None
     try:
         raw = spec.item.strip()
-        facts = await asyncio.to_thread(inspect_item, raw)
+        facts = await hot_priority.measured("local", asyncio.to_thread(inspect_item, raw))
         missing = []
         translating = not facts and looks_like_item_copy(raw) and not is_english_item(raw)
         if translating:
@@ -416,7 +416,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             return
         limited = item.get("type") in {"Flask", "Charm"}
         if not special_only and not limited and space["status"] != "base":
-            advice = asyncio.create_task(ai_advice(item, parsed, value, space))
+            advice = asyncio.create_task(hot_priority.measured("ai", lambda: ai_advice(item, parsed, value, space)))
             if replace:
                 lookup = asyncio.create_task(asyncio.to_thread(craft_replace.scenarios, item, parsed, value, space, targets, ru))
 

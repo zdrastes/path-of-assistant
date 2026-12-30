@@ -125,7 +125,11 @@ def run_training(league):
     now = int(time.time())
     from app.merchant import store
     archive = collect(league, now)
-    personal = receipt_model.learn(store.feedback(),league,now,CatBoostRegressor,archive)
+    from app.model_observations import training
+    with store.lock:
+        data = store.load()
+    receipts, _ = training(data,now) if data.get("paired") else ([],{})
+    personal = receipt_model.learn(receipts,league,now,CatBoostRegressor,archive)
     reports = []
     for (category, rarity), rows in archive.items():
         report = fit(rows, now, CatBoostRegressor)
@@ -185,7 +189,10 @@ async def watch(current_league):
             league = await asyncio.to_thread(current_league)
             if league:
                 from app.merchant import store
+                from app.hot_priority import wait_for_idle
+                await wait_for_idle()
                 await asyncio.to_thread(store.capture,league)
+                await wait_for_idle()
                 running, error = True, None
                 generation = receipt_model.generation
                 proc = await asyncio.create_subprocess_exec(

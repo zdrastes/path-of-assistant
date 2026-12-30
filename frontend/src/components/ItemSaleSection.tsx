@@ -4,6 +4,7 @@ import { Coins, ExternalLink, Hammer, Loader2, RefreshCw } from "lucide-react";
 import { ItemSale, OverlayItemValue, openTradeLink } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { priceForDisplay, usePaintTiming } from "@/lib/appraisalTimings";
+import {saleSummary} from "@/lib/compactCard";
 import PriceDesk from "./PriceDesk";
 import EquipmentPreview from "./EquipmentPreview";
 import { ModList } from "./ItemValueSection";
@@ -27,17 +28,20 @@ function ageLabel(seconds: number, ru: boolean) {
 /** Above the fold even when the equipment comparison pushes the sale panel out of view. */
 export function VisiblePrice({sale, ru}: {sale: ItemSale; ru: boolean}) {
   const price = priceForDisplay(sale, ru);
+  const summary=saleSummary(sale,ru);
   const market = sale.market;
   const limited = market?.error === "rate_limited" || market?.error === "trade_site_blocked" || market?.saved_age != null ||
     (market && "partial_limit" in market && market.partial_limit === true);
   const reason = market?.error === "translation_failed" ? "translation_failed" : limited ? "market_limit" : undefined;
   const ref = usePaintTiming<HTMLParagraphElement>(sale.timing, !!price, !!price?.refined,
     sale.pending ? undefined : price ? "final" : "no_result", reason);
-  if (!price && sale.pending) return null;
+  if (!price && sale.pending) return <span className="text-[#ffdb88]">{ru?"Уточняю цену…":"Checking price…"}</span>;
   return <p ref={ref} className="mt-0.5 text-[#ffdb88]" data-visible-price={price?.source}>
     {price ? <>
-      <strong>≈ {price.amount.toLocaleString(ru ? "ru-RU" : "en", {maximumSignificantDigits: 4})} {price.currency}</strong>
-      {" · "}{price.source}{sale.pending && (ru ? " · предварительно" : " · preliminary")}
+      <strong className="font-mono text-sm">≈ {price.amount.toLocaleString(ru ? "ru-RU" : "en", {maximumSignificantDigits: 4})} {price.currency}</strong>
+      {" · "}{ru?"Шанс за 24 ч":"24h chance"} {summary.chance}
+      <span className="block text-[11px] text-[#cbb5a1]">{price.source}{summary.evidence&&" · "+summary.evidence}
+        {(summary.estimate||sale.refining||sale.rates_pending)&&(ru?" · ориентир":" · estimate")}</span>
     </> : reason === "translation_failed" ? (ru ? "Не удалось перевести предмет" : "Translation failed")
       : limited ? (ru ? "Лимит торговли · цены нет" : "Trade limit · no price")
       : (ru ? "Нет оценки цены" : "No price estimate")}

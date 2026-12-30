@@ -8,6 +8,7 @@ import json
 background = ContextVar("background_trade", default=False)
 _active = ContextVar("active_trade", default=None)
 _queues = {}
+MAX_JOBS = 8
 
 
 @dataclass
@@ -16,6 +17,7 @@ class Job:
     run: object
     low: bool
     readers: int = 0
+    running: bool = False
 
 
 def abandoned():
@@ -28,6 +30,7 @@ async def _drain(scope, jobs):
         while jobs:
             key = min(jobs, key=lambda k: jobs[k].low)
             job = jobs[key]
+            job.running = True
             token = _active.set(job)
             try:
                 if job.readers:
@@ -61,6 +64,18 @@ async def shared(spec, guard, client, data, run):
         _workers.add(worker)
         worker.add_done_callback(_workers.discard)
     if key not in jobs:
+        if len(jobs) >= MAX_JOBS:
+            # Do not interrupt an HTTP request already counted against the guard.
+            # Evict abandoned work first, then queued background work for hotkeys.
+            waiting = [k for k,j in jobs.items() if not j.running]
+            victim = next((k for k in waiting if not jobs[k].readers),None)
+            if victim is None and not background.get():
+                victim = next((k for k in waiting if jobs[k].low),None)
+            limited = {"error":"rate_limited","retry_after_seconds":1,
+                       "message":"Local trade queue full. No request sent."}
+            if victim is None:
+                return limited
+            jobs.pop(victim).future.set_result(limited)
         jobs[key] = Job(loop.create_future(), run, background.get())
     job = jobs[key]
     job.low &= background.get()

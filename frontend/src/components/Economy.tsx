@@ -105,11 +105,11 @@ function Advice({data,ru,route}:{data:OverlayComparisonResult;ru:boolean;route?:
   }[action];
   const craftable=sale?.craft && !["locked","unique"].includes(sale.craft.status);
   return <div data-find-advice={action} className="rounded border border-[#483124] bg-[#180f0d] px-2.5 py-1.5 text-xs text-[#decebb]">
-    <strong className={color}>{label}</strong>
+    <strong className={color+" text-sm"}>{label}</strong>
+    {sale && <VisiblePrice sale={sale} ru={ru} />}
     <p className="text-[11px]">{reason}</p>
     {dps && !dps.attack_unavailable && dps.dps_before!=null && dps.dps_after!=null &&
       <p>{dps.weapon && Object.keys(dps.weapon.short).length ? t("Потенциал","Potential") : "DPS"} {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</p>}
-    {sale && <VisiblePrice sale={sale} ru={ru} />}
     {route ? <p className="text-purple-200">{route.kind==="rune"?route.target:material(route.unit,ru)} · {t("в среднем","expected")} +{Number(route.ev.toPrecision(3))} ex</p>
       : (sale?.margin??0)>0 ? <p className="text-purple-200">{t("Крафт по архиву, до проверки риска","Saved craft before risk check")} ≈ +{Number(sale!.margin!.toPrecision(3))} ex</p>
       : craftable && action!=="checkCraft" && action!=="vendor" && <p className="text-[#cbb5a1]">{t("Варианты крафта · Alt+Q","Craft options · Alt+Q")}</p>}

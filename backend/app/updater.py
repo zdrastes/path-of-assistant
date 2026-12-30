@@ -62,6 +62,10 @@ PROTECTED_DATA_PREFIXES = (
     "sale_history.",
     "trade_data_cache.json",
     "craft_weights.local.json",
+    "wallet.sqlite3",
+    "craft_chains.sqlite3",
+    "route-",
+    "panels-",
     "update_pending.txt",
 )
 
@@ -371,7 +375,8 @@ def _replace_files(stage: Path, backup: Path, root: Path) -> set[str]:
     changed: set[str] = set()
     done: list[str] = []
     try:
-        for rel in sorted(staged | dropped):
+        # Publish the extension version only once all its scripts are in place.
+        for rel in sorted(staged | dropped, key=lambda p: (p=="merchant-extension/manifest.json",p)):
             target = (root / rel).resolve()
             if is_protected_path(rel) or not target.is_relative_to(root):
                 continue

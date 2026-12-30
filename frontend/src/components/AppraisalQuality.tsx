@@ -6,10 +6,11 @@ import type {TimingSummary} from "@/lib/appraisalTimings";
 
 type Trial = {
   task:string; group:string; active:string; previous?:string; reason:string; paired:number; total:number;
-  counts:Record<string,number>; scores:Record<string,{error:number;large?:number}>;
+  counts:Record<string,number>; coverage?:number;p95_ms?:number;actual?:{wins:number;misses:number};scores:Record<string,{error:number;large?:number;calibration?:number}>;
   bins:{version:string;expected:number;wins:number;n:number}[]; validated:number; threshold?:number;
 };
-type Models = {minimum:number; fallback:boolean; counts:Record<string,{total:number;linked:number}>; groups:Trial[]};
+type AuditRow={total:number;usable:number;wins:number;misses:number;excluded:Record<string,number>};
+type Models = {audit?:{price:AuditRow;demand:AuditRow;manual:number;forecasts:number};minimum:number; fallback:boolean; counts:Record<string,{total:number;linked:number}>; groups:Trial[]};
 
 function ModelReport({models,ru}:{models:Models;ru:boolean}) {
   const t=(a:string,b:string)=>ru?a:b;
@@ -21,9 +22,21 @@ function ModelReport({models,ru}:{models:Models;ru:boolean}) {
     latency:t("Превышено время расчёта","Too slow"), rollback:t("Возврат к v1 после ухудшения или пропусков","Reverted after regression or missing data"),
     expired:t("Недостаточно свежих данных","Insufficient recent evidence"),
   };
+  const reasons:Record<string,string>={future:"Из будущего",duplicate:"Повторное выставление",no_profile:"Нет характеристик",no_rate:"Нет курса на дату события",unconfirmed:"Нет подтверждения",unsold:"Нет продажи",repriced:"Цена менялась",gap:"Перерыв наблюдения",unknown:"Исход неизвестен",interval:"Неточный срок",open:"Сутки не прошли"};
   const percent=(x:number)=>Math.round(1000*x)/10+"%";
   return <details className="border-t border-[#503222] pt-2">
     <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Сравнение моделей · 30 дней","Model comparison · 30 days")}</summary>
+    {models.audit&&<div className="space-y-1 py-1">
+      <p>{t("Отдельно от сделок","Separate from trades")} · {t("Прогнозы","Forecasts")} {models.audit.forecasts} · {t("Ручные отметки","Manual labels")} {models.audit.manual}</p>
+      {(["price","demand"] as const).map(key=>{
+        const row=models.audit![key];
+        return row&&<details key={key}>
+          <summary className="cursor-pointer text-[#edc580]">{task(key)} · {t("Пригодно","Usable")} {row.usable}/{row.total}</summary>
+          {key==="demand"&&<p>{t("Продано за сутки","Sold in 24h")} {row.wins} · {t("Не продано за сутки","Unsold at 24h")} {row.misses}</p>}
+          {Object.entries(row.excluded).filter(([,n])=>n>0).map(([k,n])=><p key={k}>{ru?reasons[k]||k:k} · {n}</p>)}
+        </details>;
+      })}
+    </div>}
     {models.fallback && <p className="text-amber-300">{t("Ошибка проверки. Используется v1.","Check failed. Using v1.")}</p>}
     <p className="my-1 text-[11px] text-[#cbb5a1]">{t("v1 работает по умолчанию. Для перехода на v2 нужно минимум","v1 is the default. Minimum to switch to v2")} {models.minimum} {t("разных предметов в группе и улучшение в двух периодах.","distinct items per group and an improvement in both periods.")}</p>
     {["price","demand"].map(k=><div key={k}>{task(k)} · {t("с прогнозом до выставления","forecast before listing")} {models.counts[k]?.linked??0}/{models.counts[k]?.total??0}</div>)}
@@ -31,10 +44,12 @@ function ModelReport({models,ru}:{models:Models;ru:boolean}) {
       <strong>{task(g.task)} · {g.group}</strong>
       <p className="text-[#edc580]">{g.previous && g.previous+" → "}{g.active} · {why[g.reason]??g.reason}</p>
       <p>{t("Общая выборка","Paired")} {g.paired}/{g.total} · {t("Проверка","Validation")} {g.validated}</p>
+      {g.coverage!=null&&<p>{t("Покрытие","Coverage")} {percent(g.coverage)} · p95 {g.p95_ms??"—"} {t("мс","ms")}</p>}
+      {g.task==="demand"&&g.actual&&<p>{t("Успехи / промахи за сутки","24h wins / misses")} · {g.actual.wins} / {g.actual.misses}</p>}
       <p className="text-[#cbb5a1]">{g.task==="price"?t("Медианная ошибка · промахи свыше 50%","Median error · misses over 50%"):t("Средняя квадратичная ошибка вероятности","Brier score")}</p>
       {Object.entries(g.counts).map(([v,n])=>{
         const m=g.scores[v];
-        return <p key={v}>{v==="simple"?t("Простой прогноз","Simple"):v} · {n}/{g.total} · {m ? g.task==="price"?percent(m.error)+" · "+m.large:m.error.toFixed(3):"—"}</p>;
+        return <p key={v}>{v==="simple"?t("Простой прогноз","Simple"):v} · {n}/{g.total} · {m ? g.task==="price"?percent(m.error)+" · "+m.large:m.error.toFixed(3):"—"}{m?.calibration!=null?" · "+t("Ошибка калибровки ","Calibration error ")+percent(m.calibration):""}</p>;
       })}
       {g.bins.map((b,i)=><p key={i}>{b.version} · {t("прогноз","forecast")} {percent(b.expected)} · {t("факт","observed")} {b.wins}/{b.n} ({percent(b.wins/b.n)})</p>)}
     </div>)}
@@ -120,6 +135,10 @@ export function TimingReport({revision,ru}:{revision:number;ru:boolean}) {
   const rows=stats?.rows.filter(row=>row.count);
   return <details className={box}>
     <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Скорость оверлея","Overlay speed")} · Alt+E / Alt+Q</summary>
+    {stats?.runtime&&<div className="mt-1 border-b border-[#51331e] pb-1">
+      <p>{t("После запуска · медиана / p95, мс","Since startup · median / p95, ms")}</p>
+      {Object.entries(stats.runtime).map(([k,v])=><p key={k}>{({local:t("Разбор","Parsing"),network:t("Запрос торговли","Trade request"),ai:t("Совет","Advice"),pob:"PoB2"} as Record<string,string>)[k]??k} · {v.p50??"—"} / {v.p95??"—"} · n={v.count} · {t("ошибки","failed")} {v.failed??0}</p>)}
+    </div>}
     {rows?.length ? <>
       <p className="text-[11px] text-[#c1a58d]">{t("Последние 1 000 вызовов за всё время. От нажатия до показа, мс. Первая проверка после запуска показана отдельно.","Last 1,000 calls across all periods. Key to display in ms. First check after startup shown separately.")}</p>
       {rows.map(r=><div key={r.key+r.cache} className="space-y-1 border-t border-[#51331e] pt-2">

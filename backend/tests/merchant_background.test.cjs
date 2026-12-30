@@ -787,6 +787,8 @@ test("Only a paired newer local package reloads once, retaining a site cooldown"
   await updated.ctx.installed();
   assert.equal(last.version,"1.12.0");
   assert.equal(last.revision,target.revision);
+  assert.equal(updated.data.verifiedPackage,target.version);
+  assert.deepEqual(updated.data.link,link);
   assert.equal(loads,1);
   assert.equal(updated.data.blocked,blocked);
 });

@@ -871,7 +871,8 @@ async def _request(
         return None, _state_unavailable(guard, link)
     what = f"Trade {policy}"
     try:
-        resp = await send()
+        from app.hot_priority import measured
+        resp = await measured("network", send())
     except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
         kind = "timed out" if isinstance(exc, httpx.TimeoutException) else f"failed ({type(exc).__name__})"
         return None, {"error": "network_error", "message": f"{what} request {kind}; no price was read. Try again later."}

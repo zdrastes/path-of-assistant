@@ -6,13 +6,13 @@ import {allowance,type Wallet} from "@/lib/wallet";
 
 type Source=NonNullable<CraftResult["source"]>;
 type Option={material:string;ex:number|null};
-type Chain={id:string;version:number;base:string;at:number;source:Source;start:Source;options:Option[];
+type Chain={review?:"receipt"|"interval";id:string;version:number;base:string;at:number;source:Source;start:Source;options:Option[];
   purchase:number|null;estimate:number|null;current:number|null;cost:number|null;profit:number|null;gain:number|null;
   steps:{id:string;before_ex:number|null;after_ex:number|null;before:Source;after:Source;auto:boolean;at:number;material:string;ex:number}[];
   allocations:{id:string;amount:number;currency:string;ex:number|null}[];
   sale:{amount:number;currency:string;id:string;at:number;ex:number|null}|null;
   pending:{reason:string;source:Source;materials:string[]}|null};
-type Book={league:string;scope:string;chains:Chain[];receipts:{id:string;at:number;name:string;base:string;amount:number;currency:string}[]};
+type Book={outcomes?:{total:number;usable:number;excluded:Record<string,number>;gains:number;losses:number;net:number|null};league:string;scope:string;chains:Chain[];receipts:{id:string;at:number;name:string;base:string;amount:number;currency:string}[]};
 const endpoint=API_BASE+"/api/chains";
 const field="max-w-full rounded border border-[#674326] bg-[#170e0a] px-2 py-1 text-xs text-[#ffdb95] disabled:opacity-50";
 const money=(n:number|null|undefined)=>n==null?"—":n.toLocaleString("ru",{maximumFractionDigits:4})+" ex";
@@ -122,7 +122,7 @@ function Details({c,control,ru}:{c:Chain;control:Control;ru:boolean}){
       {c.steps.map(s=><p key={s.id} className="border-t border-[#513721]">{date(s.at)} · {s.material} · {money(s.ex)} {s.auto?"Auto":""}<br/>{s.after.name} · {s.after.rarity} · {s.after.mods.join(" · ")} · {s.after.runes?.join(" · ")} · {money(s.before_ex)} → {money(s.after_ex)}</p>)}
       {c.allocations.map(a=><p key={a.id}>{t("Сверка","Reconciled")} · {a.amount} {a.currency} · {money(a.ex)}</p>)}
     </details>
-    {c.sale?<p className="text-[#ffdb95]">{t("Продано","Sold")} {c.sale.amount} {c.sale.currency} ({money(c.sale.ex)}) · {t("Прибыль","Profit")} {money(c.profit)} · {t("Выгода крафта","Craft gain")} {money(c.gain)}</p>:
+    {c.review?<p className="text-amber-200">{t("Проверьте сделку и даты расходов","Review receipt and expense dates")}</p>:c.sale?<p className="text-[#ffdb95]">{t("Продано","Sold")} {c.sale.amount} {c.sale.currency} ({money(c.sale.ex)}) · {t("Прибыль","Profit")} {money(c.profit)} · {t("Выгода крафта","Craft gain")} {money(c.gain)}</p>:
       !p&&sales.length>0&&<div><select className={field} value={receipt} onChange={e=>choose(e.target.value)}>
         <option value="">{t("Выберите свою продажу","Choose sale")}</option>
         {sales.map(s=><option key={s.id} value={s.id}>{date(s.at)} · {s.name} {s.amount} {s.currency}</option>)}
@@ -155,12 +155,19 @@ export function TrackItem({control,ru}:{control:Control;ru:boolean}){
 
 export default function CraftHistory({ru}:{ru:boolean}){
   const control=useChains();
+  const stats=control.book?.outcomes;
+  const labels:Record<string,string>={pending:"Шаг ждёт проверки",open:"Нет продажи",receipt:"Сделка не подтверждена",no_step:"Нет расходов на крафт",purchase:"Неизвестна цена покупки",interval:"Спорный срок расхода",unknown:"Нет курса или полных затрат"};
   const t=(a:string,b:string)=>ru?a:b;
   return <details className="space-y-2 rounded border border-[#654222] p-2 text-xs">
     <summary className="cursor-pointer text-[#ffdb95]">{t("История крафта","Craft history")} · {control.book?.chains.length??"—"}</summary>
+    {stats&&<div className="space-y-1">
+      <p>{t("Подтверждённые цепочки","Confirmed chains")} · {stats.usable}/{stats.total}</p>
+      {stats.net!=null?<p>{t("Прибыль","Gains")} {money(stats.gains)} · {t("Убыток","Losses")} {money(stats.losses)} · {t("Итого","Net")} {money(stats.net)}</p>:<p>{t("Пока нет подтверждённого итога","No confirmed result yet")}</p>}
+      {Object.entries(stats.excluded).map(([k,n])=><p key={k}>{ru?labels[k]??k:k} · {n}</p>)}
+    </div>}
     {control.error&&<p>{t("Ошибка сверки","Reconciliation failed")}</p>}
     {!control.book?.chains.length&&<p>{t("Откройте вещь по Alt+Q и начните отслеживание.","Use Alt+Q and start tracking.")}</p>}
-    {control.book?.chains.map(c=><details key={c.id}><summary className="cursor-pointer">{c.base} · #{c.id.slice(0,6)} · {c.sale?t("Продано","Sold"):c.pending?t("Проверить","Review"):t("В работе","Open")} · {money(c.profit)}</summary>
+    {control.book?.chains.map(c=><details key={c.id}><summary className="cursor-pointer">{c.base} · #{c.id.slice(0,6)} · {c.review?t("Проверить","Review"):c.sale?t("Продано","Sold"):c.pending?t("Проверить","Review"):t("В работе","Open")} · {money(c.profit)}</summary>
       <Details c={c} key={c.version} control={control} ru={ru}/></details>)}
   </details>;
 }

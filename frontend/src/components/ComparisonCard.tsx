@@ -151,7 +151,7 @@ export default function ComparisonCard({
   );
   return (
     <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
-      <QuickVerdict data={comparison} craft={craftSnapshot} text={rawText} ru={lang === "ru"} />
+      <QuickVerdict key={comparison.sale?.journal_id??rawText} data={comparison} craft={craftSnapshot} text={rawText} ru={lang === "ru"} />
       <div className={compact ? "hidden" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className={itemOnly ? "hidden" : "flex items-center gap-2"}>
           <span

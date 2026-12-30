@@ -17,7 +17,7 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "reloaded","historyCount","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal",
+    "verifiedPackage","reloaded","historyCount","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal",
     "listingError","historyError","historyPartial","listingsPartial","retryAt","tabIssue","pageAt"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
@@ -45,6 +45,7 @@ async function render(status) {
     })[data.tabIssue],
     usingTab && data.pageAt>Date.now() && ("Автопроверка не раньше " + stamp(Math.max(data.pageAt, data.retryAt||0, data.blocked||0))),
     "Расширение v"+chrome.runtime.getManifest().version+(data.reloaded?" · автообновление "+stamp(data.reloaded):""),
+    data.link && data.verifiedPackage===chrome.runtime.getManifest().version && "Сервер подтвердил версию расширения после обновления.",
     data.lastTab && ("Последняя автозагрузка · " + stamp(data.lastTab)),
     data.link && ("Продажи · " + (data.lastHistory ? stamp(data.lastHistory) + " · новых " + data.added +
       (data.historyPartial ? " · частично" : "") : "ещё не загружены")),

@@ -1,6 +1,7 @@
 import type { CraftResult } from "@/lib/api";
 import { chooseRoute, fitsBudget, type RouteOption } from "@/lib/craftAlternatives";
 import { material } from "./CraftCalculator";
+import {firstOperation} from "@/lib/compactCard";
 
 export default function CraftAlternatives({result,ru,left,free}:{result:CraftResult;ru:boolean;left:number|null;free:number|null}){
   const data=result.alternatives;
@@ -28,14 +29,26 @@ export default function CraftAlternatives({result,ru,left,free}:{result:CraftRes
       <p>{t("Безубыточность при продаже промаха от","Break-even miss price")} {n(Math.max(0,r.required))} ex</p>
     </>}
   </details>;
+  const cached=result.saved_age!=null||result.archive_age!=null||result.saved_rates;
+  const reason=!known?t("Проверьте баланс и историю вещи.","Check balance and item history.")
+    : data.truncated?t("Поиск не завершён.","Search incomplete.")
+    : data.rows.some(r=>r.ev>0&&r.conditional)?t("Не хватает точных весов или цен.","Missing verified weights or prices.")
+    : above.some(r=>r.ev>0)?t("Прибыльные варианты превышают лимит.","Profitable routes exceed the limit.")
+    : t("Расходы и риск промаха перекрывают выгоду.","Costs and failed rolls outweigh gains.");
   const unsure=!known||data.truncated||data.rows.some(r=>r.ev>0&&r.conditional);
   return <section className="space-y-1 rounded border border-[#6c4827] bg-[#190f09] p-2 text-xs">
-    <p className="text-[#ffdb95]">{t("Продать сейчас","Sell now")} · {n(data.base)} ex</p>
-    <strong className={pick?"text-emerald-300":"text-amber-200"}>{pick?
-      t("Следующий шаг","Next step")+" · "+(pick.kind==="tree"?material(pick.unit,ru):label(pick))+" · "+signed(pick.ev):
+    <strong className={"block break-words text-sm "+(pick&&!cached?"text-emerald-300":"text-amber-200")}>{pick?
+      (cached?t("Сначала обновите цены","Refresh quotes first"):t("Следующий шаг","Next step"))+" · "+
+      (pick.kind==="rune"?pick.target:firstOperation(pick).map(u=>material(u,ru)).join(" → ")):
       unsure||result.action==="hold"||result.action==="vendor"?t("Остановиться и проверить данные","Stop and verify"):
       t("Продать без дальнейших затрат","Sell without spending more")}</strong>
-    <p>{t("В среднем сверх продажи сейчас. Прошлые затраты учтены отдельно.","Expected gain over selling now. Past costs tracked separately.")}</p>
+    <p className="text-[#ffdb95]">{t("Как есть","As is")} ≈ {n(data.base)} ex
+      {pick&&<> · {t("Выгода в среднем","Expected gain")} {signed(pick.ev)}</>}
+    </p>
+    {pick?<><p>{pick.firstCost==null?t("Материалы в среднем","Mean materials"):t("Расход на шаг","Step cost")} ≈ {n(pick.firstCost??pick.cost)} ex · {t("Под риском","At risk")} {n(pick.exposure)} ex</p>
+      <p className="text-[11px]">{cached?t("Цены из архива. Не тратьте валюту до проверки.","Saved quotes. Verify before spending."):
+        t("Один шаг → Alt+Q. Остановитесь, если выгода ≤ 0 или риск выше лимита.","One step → Alt+Q. Stop at no gain or over budget.")}</p>
+    </>:<p>{t("Расход сейчас · 0 ex","Spend now · 0 ex")} · {reason}</p>}
     <details>
       <summary className="cursor-pointer text-[#edc580]">{t("Сравнить маршруты","Compare routes")} · {data.rows.length}</summary>
       {visible.map(row)}

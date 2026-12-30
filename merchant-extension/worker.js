@@ -71,7 +71,7 @@ async function considerReload(link,target) {
 async function report() {
   const s = await storage.get(["link","next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt",
     "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError",
-    "loadedPackage","reloadAttempt","reloaded","historyPartial","listingsPartial","windowWait"]);
+    "loadedPackage","reloadAttempt","reloaded","verifiedPackage","historyPartial","listingsPartial","windowWait"]);
   if (!s.link || !code.test(s.link.key)) return;
   const now=Date.now(), due=dueAt(s,now);
   const version=chrome.runtime.getManifest().version;
@@ -91,7 +91,12 @@ async function report() {
   }).catch(()=>null);
   if (!response?.ok) return;
   const data=await response.json().catch(()=>null);
-  if (data?.ok) await considerReload(s.link,data.extension);
+  if (data?.ok) {
+    await considerReload(s.link,data.extension);
+    if (!reloading && s.verifiedPackage!==version && fields.revision && fields.revision===data.extension?.revision &&
+        version===data.extension?.version && (await storage.get("link")).link?.key===s.link.key)
+      await storage.set({verifiedPackage:version});
+  }
   if (data?.ok && data.recheck===true && !active && !reloading && (await storage.get("link")).link?.key===s.link.key)
     await run(null,"recheck");
 }
@@ -111,7 +116,7 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    const recover = ["1.13.4","1.13.5","1.13.6"].includes(reloadAttempt.version) ? ["tab","website","login"].includes(status)
+    const recover = ["1.13.4","1.13.5","1.13.6","1.13.7"].includes(reloadAttempt.version) ? ["tab","website","login"].includes(status)
       : reloadAttempt.version==="1.13.3" ? status==="tab"
       : ["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && status==="login";
     if (recover && autoPage && link?.path?.startsWith(poe2+"/")) {
@@ -192,7 +197,7 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
-const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed","tabIssue",
+const syncFields = ["verifiedPackage","attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed","tabIssue",
   "historyCount","lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
   "historyPartial","listingsPartial","windowWait","pageSignedOut"];
 

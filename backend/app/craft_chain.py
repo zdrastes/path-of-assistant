@@ -222,6 +222,38 @@ def _close(chains, sales, req):
     return used
 
 
+def outcomes(chains, sales, now):
+    """Only recorded operations backed by a current receipt, never simulated EV."""
+    from collections import Counter
+    excluded=Counter()
+    amounts=[]
+    for c in chains:
+        sale=c["sale"]
+        receipt=sales.get(sale["id"]) if sale else None
+        if c["pending"]:
+            excluded["pending"]+=1
+        elif not sale:
+            excluded["open"]+=1
+        elif (not receipt or sale["at"]>now or sale["at"]!=receipt["sold"]
+              or receipt["amount"]!=sale["amount"] or receipt["currency"]!=sale["currency"]):
+            c.update(profit=None,gain=None,review="receipt")
+            excluded["receipt"]+=1
+        elif not c["steps"] and not c["allocations"]:
+            excluded["no_step"]+=1
+        elif c["purchase"] is None:
+            excluded["purchase"]+=1
+        elif any(not c["at"]<=r["at"]<=sale["at"] for r in c["allocations"]):
+            c.update(profit=None,gain=None,review="interval")
+            excluded["interval"]+=1
+        elif c["cost"] is None or sale["ex"] is None:
+            excluded["unknown"]+=1
+        else:
+            amounts.append(c["profit"])
+    return dict(total=len(chains),usable=len(amounts),excluded=dict(excluded),
+                gains=sum(x for x in amounts if x>0),losses=sum(x for x in amounts if x<0),
+                net=sum(amounts) if amounts else None)
+
+
 def report(league,data,change=None,allocations=None,*,now=None):
     if not league:
         raise ValueError("league")
@@ -269,4 +301,5 @@ def report(league,data,change=None,allocations=None,*,now=None):
     receipts = [dict(id=k,at=r["sold"],name=r.get("name"),base=r.get("base"),amount=r["amount"],currency=r["currency"])
                 for k,r in sales.items() if k not in used]
     return dict(chains=sorted(chains.values(),key=lambda c:c["at"],reverse=True),chain_ids=list(chains),
-                craft_expenses=expenses,purchases=purchases,receipts=receipts)
+                craft_expenses=expenses,purchases=purchases,receipts=receipts,
+                outcomes=outcomes(chains.values(),sales,now))

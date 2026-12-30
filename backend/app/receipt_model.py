@@ -197,17 +197,17 @@ def features(profile, ask=None):
     return data
 
 
-def datasets(records, league):
+def datasets(records, league, *, decisions=False):
     prices, demand = [], []
     for r in records:
         if r["league"] != league:
             continue
         if r["sold"] and r.get("sale_ex"):
-            prices.append((r["at"],features(r["profile"]),math.log(r["sale_ex"])))
+            prices.append((r["at"],features(r["profile"]),math.log(r["sale_ex"])) + ((r.get("listed"),) if decisions else ()))
         if r["outcome"] is not None and r.get("ask_ex"):
             # Start of exposure is the decision time. Keep labels unavailable until observed.
             stamp = min(r["at"],r["listed"]+DAY) if r["sold"] else r["listed"]+DAY
-            demand.append((stamp,features(r["profile"],r["ask_ex"]),int(r["outcome"])))
+            demand.append((stamp,features(r["profile"],r["ask_ex"]),int(r["outcome"])) + ((r["listed"],) if decisions else ()))
     return sorted(prices,key=lambda r:r[0]),sorted(demand,key=lambda r:r[0])
 
 
@@ -223,6 +223,17 @@ def folds(rows):
             end += 1
         yield rows[:i],rows[i:end]
         i = end
+
+
+def prospective(rows):
+    # Some labels arrive after later items have already been listed. A chronological
+    # split on outcome timestamps alone would train on information from the future.
+    for past,test in folds(rows):
+        batch = [r for r in test if len(r)==3 or r[3] and 0<r[3]<=r[0]]
+        if not batch:
+            continue
+        cutoff = min(r[3] if len(r)>3 else r[0] for r in batch)
+        yield [r[:3] for r in past if r[0]<cutoff], [r[:3] for r in batch], cutoff
 
 
 def fit_tree(sample, now, regressor, demand=False):
@@ -249,8 +260,8 @@ def train(rows, now, regressor, demand=False):
         return report
     errors, controls, mistakes = [], [], []
     groups = defaultdict(list)
-    for past,test in folds(rows):
-        model,keys = fit_tree(past,test[0][0],regressor,demand)
+    for past,test,cutoff in prospective(rows):
+        model,keys = fit_tree(past,cutoff,regressor,demand)
         if model is None:
             continue
         old = [r[2] for r in past]
@@ -299,7 +310,7 @@ def train(rows, now, regressor, demand=False):
                 borrowed.add(label)
         if w:
             weights[label] = round(w,4)
-    model,keys = fit_tree(rows,now,regressor,demand)
+    model,keys = fit_tree([r[:3] for r in rows],now,regressor,demand)
     report["trained"] = model is not None
     report["groups"] = {k:dict(n=len(v),weight=weights.get(k,0),pooled=k in borrowed) for k,v in groups.items()}
     if weights and model is not None:
@@ -311,7 +322,9 @@ def train(rows, now, regressor, demand=False):
 
 def learn(records, league, now, regressor, archive=None):
     from app import sale_ensemble
-    prices,demand = datasets(records,league)
+    records=[r for r in records if r.get("league")==league and not r.get("imported")
+             and 0<r.get("at",0)<=now and (not r.get("listed") or r["listed"]<=now)]
+    prices,demand = datasets(records,league,decisions=True)
     mix = sale_ensemble.learn([r for r in records if r["league"]==league],archive or {},now,regressor)
     return dict(league=league,at=now,price=train(prices,now,regressor),
                 demand=train(demand,now,regressor,True),ensemble=mix,

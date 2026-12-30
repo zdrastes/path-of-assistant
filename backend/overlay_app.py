@@ -40,7 +40,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.item_parser import ADVANCED_HEADER_RE, is_poe_item_text, strip_advanced_copy  # noqa: E402
-from app import filter_notice  # noqa: E402
+from app import filter_notice, hot_priority  # noqa: E402
 from app.game_panel_probe import PanelProbe  # noqa: E402
 import game_watcher  # noqa: E402
 
@@ -743,7 +743,7 @@ class OverlayController:
         self._last_clip_at = 0.0
         # Items waiting for the compare request, sent by their own thread so a slow backend never
         # stalls the clipboard / focus / topmost poll loop.
-        self._clip_compare_queue: queue.Queue[tuple[str, str] | tuple[str, str, dict]] = queue.Queue()
+        self._clip_compare_queue: queue.Queue[tuple[str, str] | tuple[str, str, dict]] = hot_priority.Latest()
         self._timing_events: queue.Queue[dict] = queue.Queue(maxsize=64)
         self._dismiss_queue: queue.SimpleQueue[dict] = queue.SimpleQueue()
         self._timing_lock = threading.RLock()
@@ -760,7 +760,7 @@ class OverlayController:
         self._sale_copy_pid = 0
         self._copy_source = "appraise"
         self._delivery = 0
-        self._sale_requests: queue.SimpleQueue[tuple[int, float, str]] = queue.SimpleQueue()
+        self._sale_requests = hot_priority.Latest()
         # Geometry changes come from the JS bridge, hotkey and clipboard threads: serialise them.
         self._geom_lock = threading.RLock()
         # One remembered anchor shared by mini, compare and drawer, persisted so a restart reopens in the same spot.
@@ -1411,6 +1411,7 @@ class OverlayController:
     def _start_timing(self, source: str, pressed_at: float) -> dict:
         # Timestamp back to WM_HOTKEY, including the hand-off to the clipboard thread.
         started = time.time_ns() // 1_000_000 - round((time.monotonic() - pressed_at) * 1000)
+        hot_priority.foreground()
         timing = {"started_ms": started, "id": uuid.uuid4().hex,
                   "key": "alt_q" if source == "profit" else "alt_e",
                   "cache": "warm" if source in self._timing_seen else "cold"}
