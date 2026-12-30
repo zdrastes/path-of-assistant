@@ -11,7 +11,7 @@ import time
 
 _LIMIT = 100
 _MARKET_FIELDS = ("league", "quote_basis", "total", "price", "plans", "liquidity", "converted", "exchange", "error", "reliability",
-                  "reference_count", "similar", "saved_age", "broad", "refined_from", "screened")
+                  "reference_count", "reference_issue", "lower_quotes", "similar", "saved_age", "broad", "refined_from", "screened")
 
 
 class SaleHistory:

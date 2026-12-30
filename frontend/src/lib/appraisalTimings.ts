@@ -19,6 +19,7 @@ export function newerCard<T extends {sale?: ItemSale | null}>(current: T | null,
 
 export function priceForDisplay(sale: ItemSale, ru: boolean) {
   const market = sale.market;
+  if (market?.reference_issue && !sale.price_reason?.local) return;
   const plan = market?.plans?.[sale.outlook?.pick ?? "market"] ?? market?.plans?.market;
   const quote = plan ?? market?.quick_sale ?? (market?.price && {
     amount: market.price.median, currency: market.price.currency,

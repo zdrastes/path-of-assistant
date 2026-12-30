@@ -100,7 +100,8 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
     prediction = sale.get("_prediction")
     if market.get("league") and (sale.get("scout") or {}).get("league") != market["league"]:
         result.pop("scout", None)
-    if prediction and (not market.get("league") or prediction["league"] == market["league"]):
+    if (prediction and not (market.get("reference_issue") and prediction.get("from_live"))
+            and (not market.get("league") or prediction["league"] == market["league"])):
         from app.local_appraisal import personalize
         if sale.get("_basis") and sale.get("_merchant"):
             try:
@@ -114,7 +115,7 @@ def sale_snapshot(sale: dict, *, pending: bool) -> dict:
         details = ", ".join(str(s).removeprefix("stat: ") for s in rejected if s)
         message = "Не удалось точно сопоставить свойства с фильтрами торговли"
         result["market"] = {**market, "message": message + (f" — {details}." if details else ".")}
-    if market.get("similar") or "saved_age" in market or market.get("broad"):
+    if market.get("similar") or "saved_age" in market or market.get("broad") or market.get("reference_issue"):
         result["decision"] = "check"
     elif count := market.get("reference_count"):
         # Wide spreads only support reference quotes, never a confident 24-hour forecast.

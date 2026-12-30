@@ -207,7 +207,26 @@ def market_midpoint(sorted_amounts):
     return _fmt_amount(statistics.median(sorted_amounts[len(sorted_amounts)//10:]))
 
 
-def estimate(raw: dict, rates: dict[str, float]) -> dict:
+def _lower_quotes(observations, rates, convert, unit, midpoint):
+    """Lower competing asks, after ignoring the cheapest decile as possible bait.
+
+    This is count/range evidence, never a sale forecast or a discounted target.
+    """
+    rows = sorted((r["amount"] * (rates[r["currency"]] if convert else 1),
+                   r["amount"], r["currency"])
+                  for r in observations if convert or r["currency"] == unit)
+    if len(rows) < MIN_LISTINGS_FOR_CONFIDENCE or rows[0][0] <= 0 or rows[-1][0] <= 4 * rows[0][0]:
+        return None
+    cheaper = [r for r in rows[max(1, len(rows) // 10):] if r[0] <= .8 * midpoint]
+    if len(cheaper) < 2:
+        return None
+    same_unit = len({r[2] for r in cheaper}) == 1
+    return dict(currency=cheaper[0][2] if same_unit else unit,
+                min=_fmt_amount(cheaper[0][1 if same_unit else 0]),
+                max=_fmt_amount(cheaper[-1][1 if same_unit else 0]), count=len(cheaper))
+
+
+def estimate(raw: dict, rates: dict[str, float], *, ordinary_gear=False) -> dict:
     """Never modify the guard's cache. Only combine currencies if every rate is known."""
     result = {k: v for k, v in raw.items() if k not in ("observations", "roll_medians")}
     price = raw.get("price")
@@ -216,7 +235,8 @@ def estimate(raw: dict, rates: dict[str, float]) -> dict:
     observations = raw.get("observations") or []
     main = price["currency"]
     units = {entry["currency"] for entry in observations}
-    convert = len(units) > 1 and units.issubset(rates)
+    convert = len(units) > 1 and all(type(rates.get(u)) in (int, float)
+                                      and 0 < rates[u] < math.inf for u in units)
     unit = "exalted" if convert else main
     sample = [(row["amount"] * (rates[row["currency"]] if convert else 1), row.get("listed"))
               for row in observations if convert or row["currency"] == main]
@@ -238,13 +258,33 @@ def estimate(raw: dict, rates: dict[str, float]) -> dict:
             targets = {"quick": _fmt_amount(lo), "market": median, "patient": _fmt_amount(hi), "currency": unit}
         result["targets"] = targets
         result["converted"] = True
-    result["liquidity"] = _liquidity(sample, raw.get("total", 0), targets)
     reliability = result.get("reliability") or {}
+    broad_gear = ordinary_gear and (raw.get("broad") or raw.get("similar"))
+    if broad_gear and len(units) > 1 and not convert and not raw.get("error"):
+        # A majority quoted in one currency is not a comparable market yet.
+        result["reference_issue"] = "missing_rates"
+        result["reliability"] = {**reliability, "mixed_currency": True}
+        result["targets"] = targets = None
+    eligible = (not raw.get("error") and (convert or len(units) == 1)
+                and not any(reliability.get(k, True) for k in ("partial", "low_confidence", "mixed_currency")))
+    lower = _lower_quotes(observations, rates, convert, unit, result["price"]["median"]) if broad_gear and eligible else None
+    if lower:
+        # A wide broad sample with multiple non-bait cheaper asks does not
+        # justify promoting the more expensive majority to a recommended price.
+        result["targets"] = targets = None
+    result["liquidity"] = _liquidity(sample, raw.get("total", 0), targets)
     repeated_plans = None
-    if (not targets and not raw.get("error") and (convert or len(units) == 1)
-            and not any(reliability.get(k, True) for k in ("partial", "low_confidence", "mixed_currency"))):
+    if not targets and eligible and not result.get("reference_issue"):
         band = _reference_band(sample, unit)
-        if band:
+        if lower:
+            independent = reliability.get("sellers") == len(sample) and not reliability.get("anonymous")
+            if independent and band and band[0]["patient"] <= .8 * result["price"]["median"]:
+                targets, result["reference_count"] = band
+            else:
+                result["reference_issue"] = "lower_quotes" if independent else "weak_sellers"
+                if independent:
+                    result["lower_quotes"] = lower
+        elif band:
             targets, result["reference_count"] = band
         elif convert and (repeated := _repeated_quotes(observations, rates)):
             repeated_plans, result["reference_count"] = repeated

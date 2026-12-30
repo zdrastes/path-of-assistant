@@ -792,6 +792,8 @@ export interface ItemPriceResult {
   screened?: number;
   refined_from?: number;
   broad?: boolean;
+  reference_issue?: "lower_quotes" | "missing_rates" | "weak_sellers";
+  lower_quotes?: { currency: string; min: number; max: number; count: number };
   error?: string;
   message?: string;
   url?: string;

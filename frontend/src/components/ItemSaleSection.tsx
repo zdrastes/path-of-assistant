@@ -44,6 +44,12 @@ export function VisiblePrice({sale, ru}: {sale: ItemSale; ru: boolean}) {
         {(summary.estimate||sale.refining||sale.rates_pending)&&(ru?" · ориентир":" · estimate")}</span>
     </> : reason === "translation_failed" ? (ru ? "Не удалось перевести предмет" : "Translation failed")
       : limited ? (ru ? "Лимит торговли · цены нет" : "Trade limit · no price")
+      : market?.reference_issue ? <>
+        {ru ? "Нет надёжной цены" : "No reliable price"}
+        {market.lower_quotes && <span className="block text-[11px] text-[#cbb5a1]">
+          {ru ? "Дешевле по объявлениям" : "Lower asks"} · {market.lower_quotes.min.toLocaleString(ru ? "ru-RU" : "en")}–{market.lower_quotes.max.toLocaleString(ru ? "ru-RU" : "en")} {market.lower_quotes.currency}
+        </span>}
+      </>
       : (ru ? "Нет оценки цены" : "No price estimate")}
   </p>;
 }
@@ -88,6 +94,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
     : target && decision !== "skip"
     ? t(decision === "list" ? "sale.list_at" : "sale.reference", { price: amount(target.amount, target.currency) })
     : reason?.local && model ? (ru ? "Ориентир ≈ " : "Estimate ≈ ") + amount(model.median, "ex")
+    : market?.reference_issue ? (ru ? "Нет надёжной цены" : "No reliable price")
     : !target && price ? (ru ? "По объявлениям ≈ " : "Listings ≈ ") + amount(price.median, price.currency)
     : model && !target ? (ru ? "Предварительная оценка" : "Preliminary estimate")
     : t(decision === "check" && !sale.pending ? "sale.unpriced" : `sale.${decision}`);
@@ -99,6 +106,9 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
     }
     if (market?.error === "nothing_to_search") return t("sale.no_match");
     if (market?.error) return market.message ? ts(market.message) : t("value.price_failed");
+    if (market?.reference_issue === "missing_rates") return ru ? "Не все курсы известны; объявления пока нельзя сравнить." : "Not all exchange rates are known; listings cannot be compared yet.";
+    if (market?.reference_issue === "weak_sellers") return ru ? "Не хватает независимых продавцов для надёжной цены." : "Too few verified independent sellers for a reliable price.";
+    if (market?.reference_issue === "lower_quotes") return ru ? "Есть заметно более дешёвые аналоги. Единой надёжной цены нет." : "There are materially cheaper comparable offers. No single reliable price.";
     if (!price) return t("value.price_none");
     if (market?.reliability?.partial) return t("sale.partial");
     if (market?.reliability?.mixed_currency) return t("sale.mixed");
@@ -196,7 +206,11 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
       </details>}
       {market && (
         <div className="space-y-1.5">
-          {market.broad && <p className="text-amber-200">{ru ? "Слишком много совпадений. Цены показывают нижнюю границу рынка." : "Broad search. Prices reflect the market floor."}</p>}
+          {market.broad && <p className="text-amber-200">{ru ? "Широкая выборка. Цены объявлений не гарантируют продажу." : "Broad search. Asking prices do not guarantee a sale."}</p>}
+          {market.lower_quotes && <p data-lower-quotes className="text-[#ffdb88]">
+            {ru ? "Более дешёвые предложения" : "Lower-priced comparable offers"} · {market.lower_quotes.min.toLocaleString(lang)}–{amount(market.lower_quotes.max, market.lower_quotes.currency)}
+            {" · "}{ru ? "Продавцов: " : "Sellers: "}{market.lower_quotes.count}{" · "}{ru ? "не цена продажи" : "not a sale price"}
+          </p>}
           {!!market.refined_from && <p>{ru ? "Уточнён поиск" : "Refined search"} · {market.refined_from.toLocaleString(lang)} → {market.total?.toLocaleString(lang)}</p>}
           {!!market.screened && <p>{ru ? "Близкие по свойствам" : "Similar rolls"} · {market.reliability?.sellers ?? price?.listings ?? 0} / {market.screened}</p>}
           {outlook && (

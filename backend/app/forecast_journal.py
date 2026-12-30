@@ -18,7 +18,9 @@ def snapshot(run, started, observed, profile, sale, rates):
     pick = outlook.get("pick") or "market"
     model = sale.get("prediction") or {}
     scout = sale.get("scout") or {}
-    price = market.get("price") or {}
+    if market.get("reference_issue") and (model.get("from_live") or not (sale.get("price_reason") or {}).get("local")):
+        return
+    price = {} if market.get("reference_issue") else market.get("price") or {}
     quote = (market.get("plans") or {}).get(pick)
     league = market.get("league") or model.get("league") or scout.get("league")
     source = "market"

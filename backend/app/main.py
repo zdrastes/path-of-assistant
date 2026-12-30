@@ -1698,8 +1698,10 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
                           and (screened.get("reliability") or {}).get("sellers", 0) >= 5)
             narrower = None if sufficient else local_appraisal.tighten(spec, item, parsed)
             if narrower and local_appraisal.spare_query():
-                # Show the floor immediately. One optional retry, still behind the shared rate guard.
-                preview({"market": {**estimate(market, {}), "broad": True}, "refining": True})
+                # Show the available evidence immediately, including unresolved currencies.
+                # One optional retry, still behind the shared rate guard.
+                preview({"market": estimate({**market, "broad": True}, {},
+                                             ordinary_gear=spec.get("rarity") in ("rare", "magic")), "refining": True})
                 try:
                     alternate = await price_check({**narrower, "league": market["league"]})
                     if (alternate.get("league") == market["league"] and not alternate.get("error")
@@ -1756,7 +1758,7 @@ async def _sale_market_lookup(item, parsed, value, preview, *, craft=False):
     def summary(rates):
         using_saved = bool(saved_rates and not rates)
         rates = rates or saved_rates
-        result = estimate(market, rates)
+        result = estimate(market, rates, ordinary_gear=not craft and spec.get("rarity") in ("rare", "magic"))
         if using_saved:
             result["saved_rates"] = True
         try:
@@ -1961,7 +1963,8 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                 sale.update(part)
                 if part.get("_basis"):
                     hint = group.create_task(local_hint(part))
-                    group.create_task(learn_latest(first_prediction, part["_basis"]))
+                    if not (part.get("market") or {}).get("reference_issue"):
+                        group.create_task(learn_latest(first_prediction, part["_basis"]))
                 if history.done():
                     sale["_history"] = history.result()
                 if receipts.done():

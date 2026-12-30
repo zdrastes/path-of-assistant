@@ -27,6 +27,15 @@ test("a useful price always has a positive amount, currency and source", () => {
   assert.equal(priceForDisplay({market:{...market,saved_age:0}}, false).source,"Saved listings");
 });
 
+test("a disputed listing sample is not a visible single-price appraisal", () => {
+  const market = {price:{median:352.36,currency:"exalted"},reference_issue:"lower_quotes",
+    lower_quotes:{currency:"chaos",min:5,max:10,count:2},plans:{}};
+  assert.equal(priceForDisplay({market}, true), undefined);
+  assert.equal(priceForDisplay({market,prediction:{median:352.36,from_live:true}}, true), undefined);
+  assert.equal(priceForDisplay({market:{...market,reference_issue:"missing_rates"}}, true), undefined);
+  assert.equal(priceForDisplay({market,prediction:{median:80},price_reason:{local:true}}, true).amount,80);
+});
+
 test("native-only telemetry excludes clipboard data, stale replay and repeated stages", () => {
   const t = {id:"a".repeat(32),key:"alt_q",cache:"cold",started_ms:Date.now()};
   const sent = [];
