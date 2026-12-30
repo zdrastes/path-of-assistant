@@ -109,7 +109,9 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    if (["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
+    const recover = reloadAttempt.version==="1.13.3" ? status==="tab"
+      : ["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && status==="login";
+    if (recover && autoPage && link?.path?.startsWith(poe2+"/")) {
       const due=Math.max(Date.now()+3000,blocked||0,pageAt||0,next||0,listingAt||0,historyAt||0,retryAt||0);
       await storage.set({retryFeed:due+20*minute,retryAt:due});
     }
@@ -181,7 +183,7 @@ async function pair(key) {
   return {key, account:info.account, league:info.league, path};
 }
 
-const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed",
+const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed","tabIssue",
   "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
   "historyPartial","listingsPartial"];
 
@@ -207,16 +209,22 @@ async function deliver(link, signal, res, source, extra = {}) {
   return {status};
 }
 
+const historyPage = url => /^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(url);
 async function visibleHistory(link, signal, temporary = null, includeListings = true, waitForRows = false, listingsOnly = false) {
   const tabs = temporary ? [temporary] : await chrome.tabs.query({url:modernPages});
   let error = "tab";
   for (const tab of tabs) {
-    if (tab.discarded || !/^https:\/\/pathofexile2\.com\/(ru\/)?trade\/history\/?([?#]|$)/.test(tab.url)) continue;
+    if (tab.discarded || !historyPage(tab.url)) continue;
     const {account,league} = link;
     signal.throwIfAborted();
     const includeDetails = !listingsOnly && !((await storage.get("blocked")).blocked > Date.now());
     const info = await chrome.tabs.sendMessage(tab.id, {type:"read-history",account,league,
-      includeListings, includeDetails, waitForRows, listingsOnly}).catch(() => null);
+      includeListings, includeDetails, waitForRows, listingsOnly}).catch(e => {
+        // A missing receiver has not started any requests. A disconnected port
+        // could have sent a full search already, never replay it in this cycle.
+        if (temporary && !/receiving end does not exist/i.test(e.message)) throw new Error("website");
+        return null;
+      });
     if (info?.error) {
       error = info.error;
       if (info.wait > 0) await storage.set({blocked:Date.now()+info.wait*1000});
@@ -259,27 +267,39 @@ async function temporaryHistory(link, signal, includeListings = true) {
   signal.throwIfAborted();
   const tab = await chrome.tabs.create({url:historyUrl,active:false});
   let touched = tab.active;
+  let observedUrl;
   const onActivate = event => { if (event.tabId === tab.id) touched = true; };
   chrome.tabs.onActivated.addListener(onActivate);
   try {
-    let result = {status:"tab"};
-    // Wait for the site's own UI to load, without reloading it or polling any remote endpoint.
-    for (let n=0; n<24; n++) {
+    let result = {status:"tab"}, tabIssue = "loading", empty = 0;
+    // At document_end the trade UI can be ready long before images finish.
+    // Allow locale/trailing slash redirects. Stop on subsequent navigation.
+    for (let n=0; n<60; n++) {
       signal.throwIfAborted();
       const current = await chrome.tabs.get(tab.id).catch(() => null);
-      if (!current || touched || current.active) break;
-      if (current.url === historyUrl && current.status === "complete") {
-        result = await visibleHistory(link,signal,current,includeListings,n < 20);
-        if (!result || !["profile","league","tab","receipts"].includes(result.status) || n >= 20) break;
+      if (!current || touched || current.active) { tabIssue = "interrupted"; break; }
+      if (observedUrl && observedUrl !== current.url) { tabIssue = "redirect"; break; }
+      if (current.discarded) tabIssue = "discarded";
+      else if (current.url && !historyPage(current.url) && !current.pendingUrl) tabIssue = "redirect";
+      if (historyPage(current.url) && !current.pendingUrl && !current.discarded) {
+        observedUrl = current.url;
+        tabIssue = "receiver";
+        const waitForRows = n < 59 && empty < 10;
+        result = await visibleHistory(link,signal,current,includeListings,waitForRows);
+        if (!result || !["profile","league","tab","receipts"].includes(result.status) || !waitForRows) break;
+        if (result.status === "receipts") empty++;
+        if ((await storage.get("blocked")).blocked > Date.now()) break;
       }
       await new Promise(resolve => setTimeout(resolve,500));
     }
     if (result && !signal.aborted && !["ok","partial","page","limit"].includes(result.status))
-      await storage.set({...result,historyError:result.status,...(includeListings ? {listingError:result.status} : {})});
+      await storage.set({...result,tabIssue:result.status==="tab"?tabIssue:null,
+        historyError:result.status,...(includeListings ? {listingError:result.status} : {})});
     return result;
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
-    if (!touched && current && !current.active && !current.pinned && !current.pendingUrl && current.url === historyUrl)
+    if (!touched && current && !current.active && !current.pinned && !current.pendingUrl &&
+        (current.url === (observedUrl || historyUrl) || /^https:\/\/pathofexile2\.com\/(ru\/)?login\/?([?#]|$)/.test(current.url)))
       await chrome.tabs.remove(tab.id).catch(() => {});
     chrome.tabs.onActivated.removeListener(onActivate);
   }

@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial, linked_items, session_actions, upgrade_routes
+from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -2997,6 +2997,37 @@ async def add_expense(req: CraftExpense, request: Request):
     merchant.guard_local(request)
     await asyncio.to_thread(market_journal.expenses, req.league, req)
     return {"ok": True}
+
+
+def _panel_context(request):
+    merchant.guard_local(request)
+    hero = _resolve_active_overlay_session() or {}
+    with merchant.store.lock:
+        data = merchant.store.load()
+    league = cached_league() or (data.get("stash") or {}).get("league") or data.get("league")
+    if not hero.get("id") or not league:
+        raise HTTPException(409,"profile")
+    scope = hashlib.sha256((hero["id"]+"\\n"+league).encode()).hexdigest()[:32]
+    return scope,league,data
+
+
+@app.get("/api/panels", dependencies=[Depends(_same_site_request)])
+def panel_status(request: Request, brief: bool=False):
+    state = panel_state.apply(*_panel_context(request))
+    if brief:
+        return {key:state[key] for key in ("scope","version")}
+    state.pop("history",None)
+    return state
+
+
+@app.post("/api/panels", dependencies=[Depends(_same_site_request)])
+def panel_update(request: Request, obs: panel_state.Change):
+    context = _panel_context(request)
+    try:
+        state = panel_state.apply(*context, obs)
+    except ValueError:
+        raise HTTPException(409,"stale")
+    return {"version":state["version"]}
 
 
 @app.get("/api/session-actions", dependencies=[Depends(_same_site_request)])

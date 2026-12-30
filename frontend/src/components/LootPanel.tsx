@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Boxes, FileUp, RefreshCw, ListFilter } from "lucide-react";
+import PanelReadings from "./PanelReadings";
 import StashPricing from "./StashPricing";
 import { opportunities, type Finishing } from "@/lib/finishing";
 import { material } from "./CraftCalculator";
@@ -180,6 +181,7 @@ export default function LootPanel({revision}: {revision:number}) {
       <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-[#edc580]"><Boxes size={16}/>{t("Сундук","Stash")}</h2>
       <button className={button} onClick={()=>refresh(n=>n+1)}><RefreshCw size={12}/>{t("Обновить снимок","Reload snapshot")}</button>
     </div>
+    <PanelReadings ru={ru} revision={revision}/>
     {error && <p role="alert" className="text-rose-300">{error==="file" ? t("Нужен JSON POE2Stash с объявлениями одного аккаунта, до 16 МБ.","Choose a POE2Stash JSON file for one account, up to 16 MB.") : error==="edited" ? t("Файл изменён вручную. Переименуйте его перед созданием новой версии.","File edited externally. Rename it before creating another.") : error==="folder" ? t("Проверьте папку PoE 2 и исходный фильтр.","Check the game folder and source filter.") : t("Не удалось обновить данные.","Could not refresh data.")}</p>}
     {view && <>
       <details className={panel}>

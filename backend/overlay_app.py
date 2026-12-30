@@ -838,6 +838,12 @@ class OverlayController:
             update()
         return True
 
+    def _panel_channel(self, payload=None):
+        url = self.base_url + "/api/panels"
+        if payload is None:
+            return _http_get_json(url + "?brief=true", timeout=.6)
+        return _http_post_json(url, payload, timeout=1.5)
+
     def _get_dpi_scale(self) -> float:
         if not IS_WINDOWS:
             return 1.0
@@ -1213,7 +1219,7 @@ class OverlayController:
             threading.Thread(target=self._clipboard_compare_loop, daemon=True).start()
             threading.Thread(target=self._timing_loop, daemon=True).start()
             if os.environ.get("POA_PANEL_PROBE", "1") != "0":
-                threading.Thread(target=self._panel_probe.watch, args=(self._stop_event, _filter_foreground),
+                threading.Thread(target=self._panel_probe.watch, args=(self._stop_event, _filter_foreground, self._panel_channel),
                                  name="panel-probe", daemon=True).start()
 
     def stop(self) -> None:

@@ -65,10 +65,12 @@ class _Window:
         area = title_region(rect.right, rect.bottom)
         return (hwnd, pid.value, rect.right, rect.bottom, area) if area else None
 
-    def capture(self, target):
+    def capture(self, target, panel=False):
         from PIL import Image
         import struct
         hwnd, _, _, _, (x, y, w, h) = target
+        if panel:
+            w, h = min(target[2] // 2, target[2]-x), target[3]
         if not hwnd or self.target() != target:
             return None
         src = self.GetDC(hwnd)  # Only the verified client DC, never a desktop screenshot.
@@ -194,18 +196,24 @@ class PanelProbe:
         self._sample = (target, label if same else "unknown", started, epoch)
         self._previous = (target, label, epoch)
 
-    def watch(self, stop, game_pid):
+    def watch(self, stop, game_pid, channel=None):
         if os.name != "nt":
             return
         try:
             window = self._window = _Window(game_pid)
             reader = None
+            if channel:
+                from app.panel_worker import LatestFrame
+                worker = LatestFrame(stop, channel)
             while not stop.wait(.8):
                 if reader is None and window.target():
                     reader = _LocalOCR()
                 if reader is not None:
                     try:
                         self.poll(window, reader, stop)
+                        if channel:
+                            target, label, _, epoch = self._sample
+                            worker.offer(window, target, label, epoch, self)
                     except Exception:
                         self.focus_changed()
                         reader = None

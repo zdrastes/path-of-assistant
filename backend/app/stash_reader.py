@@ -179,7 +179,7 @@ def icon_library() -> Library | None:
 def _points(size: int) -> Any:
     """Which points of a cell are compared: not the corners with the stack size and the Roman numeral."""
     use = np.ones((N, N), bool)
-    use[:18, :21] = False
+    use[:18, :36] = False  # The third stack digit (e.g. 180) can extend well past the midpoint.
     use[33:, 21:] = False
     step = N // size
     return np.nonzero(use[::step, ::step].ravel())[0]
@@ -515,7 +515,8 @@ def read_image(data: bytes) -> dict[str, Any] | None:
     return {"cells": cells, "unknown": unknown} if cells else None
 
 
-def _read_grid(image: Any, grid: tuple[float, float, float], library: Library, real_pitch: float) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+def _read_grid(image: Any, grid: tuple[float, float, float], library: Library, real_pitch: float,
+               *, counts: bool = True) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     sheet, (pitch, x0, y0) = _sheet(image, grid)
     out, missed = [], []
     shifts = [(dx, dy) for dx in range(-2, 3) for dy in range(-2, 3)]
@@ -540,7 +541,7 @@ def _read_grid(image: Any, grid: tuple[float, float, float], library: Library, r
         cell: dict[str, Any] = {"row": row + 1, "column": column + 1, "name": labels[0], "score": round(top, 2)}
         if len(labels) > 1:
             cell["or"] = labels[1:]
-        if real_pitch >= READABLE and (count := _first(_read_count, image, x, y, pitch)):
+        if counts and real_pitch >= READABLE and (count := _first(_read_count, image, x, y, pitch)):
             cell["count"] = count
         out.append(cell)
     # A full screenshot has much more around the tab: only what lies between the named items is part of it

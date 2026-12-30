@@ -795,3 +795,65 @@ test("A completed sync clears its transient limit on the next heartbeat only",as
   await ctx.report();
   assert.equal(state.status,"limit");
 });
+
+test("A slow localized history page can sync before images load and closes only its own tab", async()=>{
+  assert.equal(JSON.parse(source("manifest.json")).content_scripts[0].run_at,"document_end");
+  for (const suffix of ["/ru/trade/history/","/trade/history?view=history","/trade/history/#history"]) {
+    const {ctx,data,chrome,calls}=worker();
+    ctx.setTimeout=resolve=>resolve();
+    let reads=0, closed=0, gets=0;
+    const url="https://pathofexile2.com"+suffix;
+    chrome.tabs={
+      onActivated:{addListener(){},removeListener(){}},
+      create:async()=>({id:42,active:false}),
+      get:async()=>({id:42,url:++gets<26?"":url,status:"loading",active:false}),
+      remove:async id=>{assert.equal(id,42);closed++;},
+      sendMessage:async(id,{account,league})=>{
+        if (++reads===1) throw Error("Could not establish connection. Receiving end does not exist.");
+        return {account,league,sales:[{visible:true}],listings:[{name:"A"}],listings_checked:true};
+      },
+    };
+    assert.equal((await ctx.run(null,"enable")).status,"page");
+    assert.equal(reads,2);
+    assert.equal(closed,1);
+    assert.equal(calls.length,2);
+    assert(data.lastHistory && data.lastListings);
+  }
+});
+
+test("Temporary document refuses external redirects and cannot replay a lost response", async()=>{
+  for (const mode of ["redirect","disconnect","receiver"]) {
+    const {ctx,data,chrome,calls}=worker();
+    ctx.setTimeout=resolve=>resolve();
+    const url=mode==="redirect"?"https://pathofexile2.com.example.org/trade/history":"https://pathofexile2.com/trade/history";
+    let closes=0,reads=0;
+    chrome.tabs={
+      onActivated:{addListener(){},removeListener(){}},
+      create:async()=>({id:1,active:false}),
+      get:async()=>({id:1,active:false,status:"complete",url}),
+      remove:async()=>{closes++;},
+      sendMessage:async()=>{reads++;throw Error(mode==="disconnect"?"Port closed":"Receiving end does not exist.");}
+    };
+    const result=await ctx.run(null,"enable");
+    assert.equal(result.status,mode==="disconnect"?"website":"tab");
+    assert.equal(reads,mode==="redirect"?0:mode==="disconnect"?1:60);
+    assert.equal(closes,mode==="redirect"?0:1);
+    if (mode!=="disconnect") assert.equal(data.tabIssue,mode);
+    assert.equal(calls.length,1);
+    assert(!data.lastHistory && !data.lastListings);
+  }
+});
+
+test("1.13.3 queues tab recovery once after all reserved deadlines, without creating a tab at install",async()=>{
+  for (const autoPage of [true,false]) {
+    const {ctx,chrome,data}=worker();
+    chrome.runtime.getManifest=()=>({version:"1.13.3"});
+    ctx.fetch=async()=>Response.json({ok:true});
+    data.link.path="https://pathofexile2.com/trade/history";
+    Object.assign(data,{autoPage,status:"tab",reloadAttempt:{version:"1.13.3"},
+      pageAt:Date.now()+200000,blocked:Date.now()+500000});
+    await ctx.installed();
+    assert.equal(data.retryAt,autoPage?data.blocked:undefined);
+    assert.equal(data.reloadAttempt,undefined);
+  }
+});
