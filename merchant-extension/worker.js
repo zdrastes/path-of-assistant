@@ -69,11 +69,13 @@ async function considerReload(link,target) {
 async function report() {
   const s = await storage.get(["link","next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt",
     "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError",
-    "loadedPackage","reloadAttempt","reloaded"]);
+    "loadedPackage","reloadAttempt","reloaded","historyPartial","listingsPartial"]);
   if (!s.link || !code.test(s.link.key)) return;
   const now=Date.now(), due=dueAt(s,now);
   const version=chrome.runtime.getManifest().version;
-  const fields={status:s.blocked>now?"limit":s.status||"waiting",version,
+  const completed=s.status==="limit" && s.blocked && s.blocked<=now && s.checked>=s.attempted
+    && !s.historyError && !s.listingError;
+  const fields={status:s.blocked>now?"limit":completed?(s.historyPartial||s.listingsPartial?"partial":"ok"):s.status||"waiting",version,
     revision:s.loadedPackage?.version===version?s.loadedPackage.revision:null,
     reload_failed:!!s.reloadAttempt && !reloading,reloaded:s.reloaded||null,
     next:Math.ceil((due>now?due:now+5*minute)/1000),
@@ -107,7 +109,7 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    if (["1.13.0","1.13.1"].includes(reloadAttempt.version) && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
+    if (["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
       const due=Math.max(Date.now()+3000,blocked||0,pageAt||0,next||0,listingAt||0,historyAt||0,retryAt||0);
       await storage.set({retryFeed:due+20*minute,retryAt:due});
     }

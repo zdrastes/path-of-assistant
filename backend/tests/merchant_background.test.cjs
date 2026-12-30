@@ -784,3 +784,14 @@ test("Upgrade preserves longer retry and history deadlines",async()=>{
   await ctx.installed();
   assert.equal(data.retryAt,data.historyAt);
 });
+test("A completed sync clears its transient limit on the next heartbeat only",async()=>{
+  const {ctx,data}=worker();
+  let state;
+  ctx.fetch=async(_,r)=>{state=JSON.parse(r.body);return Response.json({ok:true});};
+  Object.assign(data,{status:"limit",blocked:Date.now()-1,checked:Date.now()-2,attempted:Date.now()-10});
+  await ctx.report();
+  assert.equal(state.status,"ok");
+  data.listingError="limit";
+  await ctx.report();
+  assert.equal(state.status,"limit");
+});
