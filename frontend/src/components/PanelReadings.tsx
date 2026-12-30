@@ -49,7 +49,7 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
   }
   const time=(v:Scan)=>new Date(v.seen*1000).toLocaleString(ru?"ru":"en");
   return <section className="space-y-2 rounded border border-[#674321] bg-[#170e0b] p-2 text-xs">
-    <MerchantAging aging={data.aging} grid={g?.grid} ru={ru}/>
+    <MerchantAging aging={data.aging} ru={ru}/>
     {changes.length>0&&<div className="space-y-1 text-amber-200" role="status">
       <b>{t("Сверьте изменения","Review changes")} · {data.league}</b>
       {changes.map(([key,n])=><div key={key} className="flex flex-wrap items-center gap-1">
@@ -61,8 +61,8 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
     {error&&<p role="alert">{t("Данные изменились или сервер недоступен. Проверьте числа ещё раз.","Data changed or server unavailable. Check values again.")}</p>}
     <details className="space-y-2">
       <summary className="cursor-pointer font-semibold text-[#ffe0a6]">{t("Валюта и места торговца","Currency and merchant space")} · {Object.keys(data.balances).length} {t("валют","currencies")}</summary>
-      <p>{data.league} · {t("Откройте вкладку в игре на несколько секунд. Сохраняются последние читаемые значения.","Open the tab in game for a few seconds. Last readable values are kept.")}</p>
-      <p className="text-[#dcb67c]">{t("Только распознанные стопки. Это не весь капитал. Для другой вкладки проверьте суммы вручную.","Visible stacks only. Check totals manually when changing tabs.")}</p>
+      <p>{data.league} · {t("Фоновое чтение экрана отключено. Сохранённые данные исторические, количества можно уточнить вручную.","Background screen capture is disabled. Saved readings are historical; counts can be corrected manually.")}</p>
+      <p className="text-[#dcb67c]">{t("Сохранённые количества не являются текущим балансом всей вкладки. Проверьте суммы вручную.","Saved counts are not the current balance of the whole tab. Check totals manually.")}</p>
       {s?.layout==="unsupported"&&<p>{t("Макет не распознан. Введите количество вручную.","Unknown layout. Enter counts manually.")}</p>}
       {s&&<p>{s.layout} · {time(s)} · {t("Не прочитано","Unread")} {s.rejected}</p>}
       <div className="flex flex-wrap gap-1">{Object.entries(data.balances).map(([k,v])=>
@@ -74,12 +74,12 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
         <input aria-label={t("Количество","Count")} className={field+" w-20"} type="number" min={0} max={99999999} required value={amount} onChange={e=>enter(e.target.value)}/>
         <button className={field} disabled={busy||!name.trim()}>{t("Уточнить","Correct")}</button>
       </form>
-      {g?.grid.length?<div className="flex flex-wrap gap-3">
+      {g?.grid.length?<div className="flex flex-wrap gap-3" aria-label={t("Историческая сетка","Historical grid")}>
         <div className="grid w-32 gap-px" style={{gridTemplateColumns:"repeat("+g.grid[0].length+",1fr)"}}>
           {g.grid.join("").split("").map((c,i)=><span key={i} className="aspect-square" style={{background:c==="."?"#409e83":c==="#"?"#9e7148":"#574f58"}}/>)}
         </div>
-        <div><p>{time(g)}</p><p>{t("Свободно","Free")} · {g.grid.join("").split(".").length-1}</p>
-          <p>2 × 3 · {g.fits?t("есть место","fits"):t("нет подтверждения","unconfirmed")}</p>
+        <div><p>{t("Последний сохранённый снимок","Last saved snapshot")} · {time(g)}</p><p>{t("Свободно","Free")} · {g.grid.join("").split(".").length-1}</p>
+          <p>2 × 3 · {g.fits?t("было место","fit at snapshot"):t("нет подтверждения","unconfirmed")}</p>
           <p>{t("Серые клетки не прочитаны","Grey cells are unknown")} · {g.rejected}</p>
           <p>{t("Без точной привязки","Unmatched")} · {g.items.filter(i=>i.match!=="matched").length}/{g.items.length}</p>
         </div></div>:<p>{t("Пока нет читаемой сетки торговца.","No readable merchant grid yet.")}</p>}

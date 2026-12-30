@@ -4,10 +4,10 @@ export type Reward = {unit:string;name:string;local?:string;ex:number;category:s
 export type Catalog = {items:Reward[];rates?:Record<string,number>;missing?:string[];league?:string;error?:string};
 const clean=(s:string)=>s.toLowerCase().replace(/ё/g,"е").replace(/\s+/g," ").trim();
 
-export type MerchantMap={grid:string[];seen:number;items:{x:number;y:number;w:number;h:number;offer_id?:string;match:string}[]};
+export type MerchantMap={grid:string[];seen:number;historical?:boolean;items:{x:number;y:number;w:number;h:number;offer_id?:string;match:string}[]};
 type SpacePlan={action:"free"|"move"|"replace"|"hold"|"estimate";x?:number;y?:number;slot?:string;cost?:number;benefit?:number};
 export function place(map:MerchantMap|undefined,w:number,h:number,daily:number,asks:Map<string,number>,now:number):SpacePlan {
-  if(!map||!map.grid.length||now-map.seen>120||now<map.seen)return {action:"estimate"};
+  if(!map||map.historical||!map.grid.length||now-map.seen>120||now<map.seen)return {action:"estimate"};
   const {grid,items}=map;
   const positions=(width:number,height:number)=>{
     const points=[];

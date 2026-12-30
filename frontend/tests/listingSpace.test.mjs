@@ -8,6 +8,7 @@ const ask=new Map([["a",4]]);
 test("free slot, stale preview and one-piece relocation beat delisting",()=>{
   assert.equal(place(map,1,1,6,ask,101).action,"free");
   assert.deepEqual(place(map,2,3,6,ask,221),{action:"estimate"});
+  assert.deepEqual(place({...map,historical:true},1,1,6,ask,101),{action:"estimate"});
   assert.equal(place({...map,grid:["#.#","..#","..#","###","##."]},2,3,6,ask,101).action,"move");
 });
 test("replace only an identified piece when the rectangle fits and revenue improves",()=>{

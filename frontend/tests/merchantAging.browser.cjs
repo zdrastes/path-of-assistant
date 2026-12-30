@@ -8,7 +8,7 @@ async function run(){
  let mode="old";
  const fixture=()=>({scope:"fixture",version:1,league:"Test League",disputed:{},pending:{},balances:{},
    merchant:{grid:Array.from({length:12},(_,i)=>i===2?"..#.........":i===5?".......#....":"............"),items:[],fits:true,seen:at,layout:"test",rejected:0},aging:mode==="unknown"?null:
-   {at,expires:at+900,map_expires:at+120,partial:mode==="partial",observed:mode==="partial"?100:3,total:mode==="partial"?126:3,
+   {at,expires:at+900,map_expires:at+120,partial:mode==="partial",observed:mode==="partial"?100:3,total:mode==="partial"?136:3,
     items:mode==="sold"?[]:mode==="partial"?Array.from({length:8},(_,i)=>({name:"Sample Item "+i,base:"Iron Ring",since:at-172800-i*3600,box:[i,0,1,1]})):[{name,base:"Iron Ring",since:at-172800,box:[2,2,1,1]},
      {name:"Copper Test Loop",base:"Ruby Ring",since:at-190800,box:[7,5,1,1]},
      {name:"Test Gauntlets",base:"Riveted Mitts",since:at-201600,box:null}]}});
@@ -51,20 +51,23 @@ async function run(){
    const selector='section[aria-label="Merchant highlights"],section[aria-label="Подсветка у торговца"]';
    const s='document.querySelector('+JSON.stringify(selector)+')';
    await has(s+'?.innerText.includes("Golden Test Signet")');
-   assert.equal(await js(s+'.querySelectorAll("[role=img] [title]").length'),2);
+   assert.equal(await js(s+'.querySelector("[role=img]")'),null); // cached map is never an aging position
    assert.match(await js(s+'.innerText'),/48 (ч|h)/);
-   assert.match(await js(s+'.innerText'),/2\/3/);
+   assert.match(await js(s+'.innerText'),/Введите слова для поиска/);
+   assert.equal(await js('window.testCopied===undefined'),true); // no automatic clipboard writes
+   await js(s+'.querySelector('+JSON.stringify('[aria-label="Поисковые запросы"] button')+').click()');
+   await has('window.testCopied==='+JSON.stringify('"Golden Test Signet|Copper Test Loop"'));
    if(process.env.POA_TEST_SCREENSHOT){
      await js(s+'.scrollIntoView()');
      const clip=await js('(()=>{const b='+s+'.getBoundingClientRect();return {x:b.x+scrollX,y:b.y+scrollY,width:b.width,height:b.height,scale:1};})()');
      const img=await cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,clip});
      await root.writeFile(process.env.POA_TEST_SCREENSHOT,Buffer.from(img.data,"base64"),{flag:"wx"});
    }
-   await js(s+'.querySelector("input").click()');assert.equal(await js(s+'.querySelector("[role=img]")'),null);
-   await js(s+'.querySelector("input").click()');await has(s+'?.querySelectorAll("[role=img] [title]").length===2');
+   await js(s+'.querySelector("input").click()');assert.equal(await js(s+'.querySelector("li")'),null);
+   await js(s+'.querySelector("input").click()');await has(s+'?.querySelectorAll("li").length===3');
    mode="sold";await has(s+'?.innerText.match(/No confirmed|нет подтверждённых/i)!=null');
    assert.equal(await js(s+'.querySelector("[role=img]")'),null);
-   mode="partial";await has(s+'?.innerText.includes("100/126")');
+   mode="partial";await has(s+'?.innerText.includes("100/136")');
    assert.match(await js(s+'.innerText'),/≥8/);
    assert.equal(await js(s+'.querySelectorAll("li").length'),8);
    assert.equal(await js(s+'.querySelector("[role=img]")'),null); // even if stale map boxes are supplied
@@ -72,7 +75,7 @@ async function run(){
    await has('window.testCopied==="Sample Item 0"');
    mode="unknown";await has(s+'?.innerText.match(/Waiting for a fresh|Нужен свежий/i)!=null');
    assert.equal(await js(s+'.querySelector("li")'),null);
-   console.log("PASS /overlay > Stash: age, two cells, toggle off/on, sale, 8/100/126 partial, manual clipboard fixture, unknown");
+   console.log("PASS /overlay > Stash: age, cached map never shown, manual batch copy, toggle, sale, 8/100/136 partial, manual name copy, unknown");
  }finally{ws?.close();proc.kill();srv.closeAllConnections();srv.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

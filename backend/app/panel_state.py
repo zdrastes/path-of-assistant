@@ -107,6 +107,9 @@ def apply(scope, league, data, obs=None, *, now=None, folder: Path | None=None):
         state = load(path)
         view = dict(scope=scope, league=league)
         if obs is None:
+            # Previously captured geometry is historical, not a current active tab.
+            if state.get("merchant"):
+                state["merchant"] = {**state["merchant"], "historical": True}
             return {**view, **state}
         if obs.scope!=scope or obs.version!=state["version"]:
             raise ValueError("stale")

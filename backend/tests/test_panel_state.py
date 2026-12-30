@@ -66,6 +66,7 @@ def test_grid_replaced_and_streams_isolated(scan):
     send(1,grid)
     assert "merchant" not in send(2,grid,"b")
     assert send(3,grid,"b")["merchant"]["fits"]
+    assert scan()["merchant"]["historical"] is True
     send(4,[".#.",".#.",".#."])
     assert not send(5,[".#.",".#.",".#."])["merchant"]["fits"]
 

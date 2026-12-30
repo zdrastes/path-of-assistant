@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
 import re
 import time
 from ctypes import wintypes as wt
@@ -14,7 +13,9 @@ _STASH = re.compile(r"\b(?:stash|тайник|сундук|хранилище)\b
 
 def classify(title):
     title = " ".join(title.casefold().split())
-    if _MERCHANT.search(title):
+    # The current Russian merchant layout has these three labels. This
+    # classifies the layout only, not the selected shop tab or item identity.
+    if _MERCHANT.search(title) or all(re.search(r"\b"+word+r"\b", title) for word in ("торговля","лавка","выручка")):
         return "merchant"
     if _STASH.search(title):
         return "stash"
@@ -197,30 +198,5 @@ class PanelProbe:
         self._previous = (target, label, epoch)
 
     def watch(self, stop, game_pid, channel=None):
-        if os.name != "nt":
-            return
-        try:
-            window = self._window = _Window(game_pid)
-            reader = None
-            if channel:
-                from app.panel_worker import LatestFrame
-                worker = LatestFrame(stop, channel)
-            while not stop.wait(.8):
-                if reader is None and window.target():
-                    reader = _LocalOCR()
-                if reader is not None:
-                    try:
-                        self.poll(window, reader, stop)
-                        if channel:
-                            target, label, _, epoch = self._sample
-                            worker.offer(window, target, label, epoch, self)
-                    except Exception:
-                        self.focus_changed()
-                        reader = None
-                        if stop.wait(10):
-                            return
-        except Exception:
-            # Optional feature: absent CLR/WinRT and unsupported drivers never interrupt overlay hotkeys.
-            self._sample = (None, "idle", 0, self._epoch)
-        finally:
-            self._window = None
+        """Disabled: no periodic game-screen captures, even with an old opt-in."""
+        return None

@@ -9,6 +9,20 @@ import overlay_app as oa
 WORK = (0, 0, 1920, 1040)
 
 
+def test_background_services_never_start_a_screen_reader(monkeypatch):
+    from unittest.mock import Mock
+    controller = Mock()
+    created=[]
+    monkeypatch.setattr(oa,"IS_WINDOWS",True)
+    monkeypatch.setenv("POA_PANEL_PROBE","1")
+    monkeypatch.setattr(oa.threading,"Thread",lambda **kwargs: created.append(kwargs) or Mock())
+    oa.OverlayController.start_background_services(controller)
+    assert [t["target"] for t in created]==[
+        controller._init_styles_delayed, oa.filter_notice.watch, controller._hotkey_loop,
+        controller._clipboard_and_focus_loop, controller._clipboard_compare_loop, controller._timing_loop,
+    ]
+
+
 def test_idle_overlay_is_hidden_until_invoked(monkeypatch):
     from unittest.mock import Mock
     monkeypatch.setattr(oa, "IS_WINDOWS", False)

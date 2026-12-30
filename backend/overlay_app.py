@@ -41,7 +41,6 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.item_parser import ADVANCED_HEADER_RE, is_poe_item_text, strip_advanced_copy  # noqa: E402
 from app import filter_notice, hot_priority  # noqa: E402
-from app.game_panel_probe import PanelProbe  # noqa: E402
 import game_watcher  # noqa: E402
 
 LOG_PATH = BACKEND_DIR / "data" / "overlay.log"
@@ -735,7 +734,6 @@ class OverlayController:
         self._auto_compare_clipboard: bool = True
         self._auto_hide_outside_poe2: bool = False
         self._stop_event = threading.Event()
-        self._panel_probe = PanelProbe()
         self.exit_signal = None
         self._lock = threading.Lock()
         self._last_clip_seq = _get_clipboard_seq()
@@ -837,12 +835,6 @@ class OverlayController:
         else:
             update()
         return True
-
-    def _panel_channel(self, payload=None):
-        url = self.base_url + "/api/panels"
-        if payload is None:
-            return _http_get_json(url + "?brief=true", timeout=.6)
-        return _http_post_json(url, payload, timeout=1.5)
 
     def _get_dpi_scale(self) -> float:
         if not IS_WINDOWS:
@@ -1226,9 +1218,7 @@ class OverlayController:
             threading.Thread(target=self._clipboard_and_focus_loop, daemon=True).start()
             threading.Thread(target=self._clipboard_compare_loop, daemon=True).start()
             threading.Thread(target=self._timing_loop, daemon=True).start()
-            if os.environ.get("POA_PANEL_PROBE", "1") != "0":
-                threading.Thread(target=self._panel_probe.watch, args=(self._stop_event, _filter_foreground, self._panel_channel),
-                                 name="panel-probe", daemon=True).start()
+            # No background game-screen capture: merchant search is copied explicitly by the user.
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -1540,14 +1530,8 @@ class OverlayController:
         """Sample the copy chord promptly, keeping window and focus maintenance on the slower timer."""
         tick = 0
         next_focus = 0.0
-        last_hwnd = None
         while not self._stop_event.is_set():
             try:
-                # Invalidate pending recognition even when Alt+Tab returns before OCR finishes.
-                hwnd = _user32.GetForegroundWindow()
-                if hwnd != last_hwnd:
-                    self._panel_probe.focus_changed()
-                    last_hwnd = hwnd
                 now = time.monotonic()
                 if not self._sale_requests.empty():
                     pid, pressed_at, source = self._sale_requests.get_nowait()
@@ -1641,8 +1625,8 @@ class OverlayBridge:
         return self._c.get_hotkey()
 
     def get_game_panel(self) -> str:
-        """Only a stable local trial classification, never pixels or OCR output."""
-        return self._c._panel_probe.status()
+        """Compatibility bridge; background screen recognition is disabled."""
+        return "idle"
 
     def set_hotkey(self, vk: int, mods: int, label: str) -> dict[str, Any]:
         return self._c.set_hotkey(vk, mods, label)

@@ -13,10 +13,21 @@ from app import game_panel_probe as probe
 @pytest.mark.parametrize("text,expected", [
     ("СУНДУК", "stash"), ("Тайник", "stash"), ("Stash", "stash"),
     ("Merchant's Stash", "merchant"), ("ТОРГОВЕЦ", "merchant"),
+    ("Торговля Лавка Выручка (только забрать)", "merchant"),
+    ("Торговля", "unknown"), ("Торговля Лавка", "unknown"), ("Торговля Выручка", "unknown"),
     ("Buy / Sell", "unknown"), ("Инвентарь", "unknown"), ("", "unknown"),
 ])
 def test_labels(text, expected):
     assert probe.classify(text) == expected
+
+
+def test_background_screen_watch_is_disabled_even_when_requested(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Background screen reader was created")
+    monkeypatch.setattr(probe,"_Window",forbidden)
+    monkeypatch.setattr(probe,"_LocalOCR",forbidden)
+    monkeypatch.setenv("POA_PANEL_PROBE","1")
+    assert probe.PanelProbe().watch(threading.Event(),forbidden,forbidden) is None
 
 
 def test_pending_read_invalidated_by_alt_tab_resize_exit_and_timeout(monkeypatch):

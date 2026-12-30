@@ -21,9 +21,9 @@ def report(d, panel=None, now=T):
     return age.report(d,LEAGUE,panel,now)
 
 
-def test_as_of_exact_boundary_and_item_geometry():
+def test_as_of_exact_boundary_never_guesses_game_position():
     d=ledger()
-    assert report(d,scan())["items"] == [dict(name="Test Signet",base="Iron Ring",since=T-age.AGE,box=[1,0,2,1])]
+    assert report(d,scan())["items"] == [dict(name="Test Signet",base="Iron Ring",since=T-age.AGE,box=None)]
     d["offers"]["ref:1"]["indexed"] += 60
     assert report(d,scan(),T+60)["items"] == [] # 47h59 at the last snapshot
 
@@ -58,7 +58,7 @@ def test_suppresses_noncurrent_ages(reason):
 @pytest.mark.parametrize("reason",["stale-map","previous-snapshot","uncertain-cell","no-base","no-identity","overlap","ambiguous","no-grid"])
 def test_unlocated_item_remains_in_list(reason):
     p=scan(); box=p["items"][0]; now=T
-    if reason=="stale-map": now+=age.MAP_TTL+1
+    if reason=="stale-map": now+=121
     if reason=="previous-snapshot": p["seen"]-=1
     if reason=="uncertain-cell": p["grid"]=[".#?","..."]
     if reason=="no-base": box["base"]=None
@@ -118,7 +118,7 @@ def test_new_continuous_period_after_disappearance(tmp_path,monkeypatch):
     assert sync(T+2+age.AGE,[row])["items"][0]["since"]==T+2
 
 
-def test_actual_overlay_api_removes_cached_location_after_sale(monkeypatch,tmp_path):
+def test_actual_overlay_api_never_exposes_cached_position_and_removes_sale(monkeypatch,tmp_path):
     import json
     from fastapi.testclient import TestClient
     from app import main,panel_state
@@ -128,7 +128,8 @@ def test_actual_overlay_api_removes_cached_location_after_sale(monkeypatch,tmp_p
     monkeypatch.setattr(panel_state.poe2brain,"DATA",tmp_path)
     (tmp_path/"panels-test-48h.json").write_text(json.dumps(dict(version=1,merchant=scan())))
     c=TestClient(main.app,base_url="http://127.0.0.1:8765")
-    assert c.get("/api/panels").json()["aging"]["items"][0]["box"]==[1,0,2,1]
+    a=c.get("/api/panels").json()["aging"]
+    assert a["items"][0]["box"] is None and a["map_expires"]==0
     d["sales"]["ref:receipt"]=dict(league=LEAGUE,sold=T)
     assert c.get("/api/panels").json()["aging"]["items"]==[]
     assert "aging" not in c.get("/api/panels?brief=true").json()
