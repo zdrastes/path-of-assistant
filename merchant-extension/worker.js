@@ -107,7 +107,7 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    if (reloadAttempt.version==="1.13.0" && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
+    if (["1.13.0","1.13.1"].includes(reloadAttempt.version) && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
       const due=Math.max(Date.now()+3000,blocked||0,pageAt||0,next||0,listingAt||0,historyAt||0,retryAt||0);
       await storage.set({retryFeed:due+20*minute,retryAt:due});
     }
@@ -139,7 +139,7 @@ async function send({key, account}, signal, batch) {
   }
   if (response.status === 403) throw new Error("key");
   if (response.status === 409) throw new Error("account");
-  if (!response.ok) throw new Error("format");
+  if (!response.ok) throw new Error("local_error");
   const result = await response.json().catch(() => null);
   if (batch && !Number.isSafeInteger(result?.added)) throw new Error("unconfirmed");
   return result;
@@ -317,8 +317,12 @@ async function run(key, action = "") {
       return await visibleHistory(link,signal,null,true,false,true);
     }
     if (action === "recheck" && saved.autoPage && new URL(link.path).origin===poe2) {
-      if (saved.blocked>now || saved.pageAt>now || saved.next>now || saved.historyAt>now || saved.listingAt>now)
+      const due=Math.max(saved.blocked||0,saved.pageAt||0,saved.next||0,saved.historyAt||0,saved.listingAt||0);
+      if (due>now) {
+        // Queue one user-requested retry after all reserved site windows.
+        await storage.set({retryFeed:due+60*minute,retryAt:due});
         return {status:"waiting"};
+      }
       await storage.set({retryFeed:now+60*minute});
       return await temporaryHistory(link,signal,true);
     }
@@ -369,7 +373,7 @@ async function run(key, action = "") {
     return result;
   } catch (e) {
     if (signal.aborted) return;
-    const status = ["format","key","account","login","profile","tab","offline","unconfirmed","limit","rows"].includes(e.message) ? e.message : "website";
+    const status = ["format","local_error","key","account","login","profile","tab","offline","unconfirmed","limit","rows"].includes(e.message) ? e.message : "website";
     const failures=Math.min(4,((await storage.get("failures")).failures||0)+1);
     const retryAt=Date.now()+Math.min(30,5*2**(failures-1))*minute;
     if (!signal.aborted) await storage.set({status,failures,retryAt,...(status === "login" ? {retryFeed:0} : {}),

@@ -423,7 +423,9 @@ class MerchantStore:
                 if not data["stash"]["partial"] and batch.listings_checked:
                     present = set(data["stash"]["periods"])
                     for key, offer in offers.items():
-                        if offer["league"] == batch.league and key not in present:
+                        # Legacy price-only periods carry no league. Keep them intact
+                        # until their league-scoped item digest is observed again.
+                        if offer.get("league") == batch.league and key not in present:
                             offer["missing"] = True
             if batch.history:
                 partial = batch.partial if batch.history_partial is None else batch.history_partial

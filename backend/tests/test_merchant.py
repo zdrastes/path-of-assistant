@@ -305,3 +305,18 @@ def test_recheck_only_local_current_and_once(pair):
     assert not report(**current,blocked=NOW+600).get("recheck")
     assert report(**current)["recheck"]
     assert not report(**current).get("recheck")
+def test_legacy_price_only_offers_do_not_abort_full_snapshot(pair):
+    c,h=pair
+    data=merchant.store.load()
+    old=dict(indexed=NOW-100,seen=NOW-90,currency="regal",amount=1)
+    data["offers"]={"legacy":old}
+    merchant.store.write(data)
+    batch=dict(BATCH,listings_checked=True,listing_total=1,
+               listings=[dict(ITEM,indexed=NOW)],sales=[dict(ITEM,id="sold_item",sold=NOW)])
+    for added in (1,0):
+        response=c.post(BASE+"/sync",headers=h,json=batch)
+        assert response.is_success and response.json()["added"]==added
+        after=merchant.store.load()
+        assert after["offers"]["legacy"]==old
+        assert len(after["sales"])==len(after["stash"]["periods"])==1
+        assert not after["partial"]

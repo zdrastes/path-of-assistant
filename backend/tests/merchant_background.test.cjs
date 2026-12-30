@@ -381,7 +381,7 @@ test("Offline, mismatched account, malicious host, pause and revoked code block 
   for (const status of [403,409,500]) {
     const {ctx,calls}=worker();
     ctx.fetch=async()=>({status,ok:false});
-    assert.equal((await ctx.run()).status,({403:"key",409:"account",500:"format"})[status]);
+    assert.equal((await ctx.run()).status,({403:"key",409:"account",500:"local_error"})[status]);
     assert.deepEqual(calls,[]);
   }
   const {ctx,data,calls}=worker();
@@ -769,6 +769,7 @@ test("Explicit recheck respects page cooldown and requires opt-in",async()=>{
   data.autoPage=true;data.pageAt=Date.now()+60000;
   assert.equal((await ctx.run(null,"recheck")).status,"waiting");
   assert.equal(calls.length,1);
+  assert.equal(data.retryAt,data.pageAt);
   data.autoPage=false;
   chrome.runtime.sendMessage=async()=>({error:"login"});
   assert.equal((await ctx.run(null,"recheck")).status,"login");

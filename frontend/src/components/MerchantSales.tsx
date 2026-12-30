@@ -37,6 +37,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
   const reason=(code:string)=>({
     ok:tr("Синхронизация работает","Sync active"),page:tr("Получено со страницы","Synced from page"),
     partial:tr("Неполные данные","Partial results"),limit:tr("Ограничение сайта","Site rate limit"),
+    local_error:tr("Снимок отклонён локальным сервером","Local server rejected snapshot"),
     login:tr("Снова войдите на сайт торговли","Sign in to the trade site again"),account:tr("Аккаунт не совпадает","Account mismatch"),
     key:tr("Получите новый код подключения","Get a new pairing code"),league:tr("Выберите подключённую лигу","Select the paired league"),
     profile:tr("Не удалось проверить профиль","Profile unavailable"),website:tr("Сайт недоступен","Site unavailable"),
