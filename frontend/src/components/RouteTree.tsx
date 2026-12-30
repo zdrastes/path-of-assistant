@@ -3,6 +3,7 @@ import {useState} from "react";
 import type {CraftSimulation} from "@/lib/api";
 import {branch,type Step} from "@/lib/routeTree";
 import {material} from "./CraftCalculator";
+import {Risk, Branches} from "./CraftReview";
 
 export default function RouteTree({sim,ru}:{sim:CraftSimulation;ru:boolean}){
   const [path,setPath]=useState<Step[]>([]), [base,setBase]=useState(""), [sale,setSale]=useState("");
@@ -22,13 +23,19 @@ export default function RouteTree({sim,ru}:{sim:CraftSimulation;ru:boolean}){
       <summary className="cursor-pointer">{t("В среднем за попытку","Expected net")} · <b className={plan.ev>0?"text-emerald-300":"text-amber-200"}>{fmt(plan.ev)} ex</b> · {plan.estimated?t("оценочные веса","estimated weights"):t("по объявлениям","asking prices")}</summary>
       <p>{t("Цена базы","Base")} {fmt(plan.base)} · {t("средние затраты","mean costs")} {fmt(plan.cost)} · {t("выручка","revenue")} {fmt(plan.revenue)} ex</p>
       <p>{t("Оценено исходов по вероятности","Priced probability")} {fmt(plan.coverage*100)}%. {t("Остальные дают 0 выручки в модели.","Unpriced outcomes count as zero revenue.")}</p>
-      <p className="text-[#ffda98]">{plan.ev>0?t("Выгодная по модели ветка. Проверяйте каждый шаг через Alt+Q.","Model-positive path. Recheck each step via Alt+Q."):t("Эта ветка не окупается. Не тратьте валюту.","Unprofitable example. Do not spend currency.")}</p>
-      {plan.steps.map((r,i)=><div key={i} className="border-t border-[#513721] py-1">
+      <Risk data={plan.risk} ru={ru}/>
+      <p className="text-[#ffda98]">{plan.ev>0?t("После первого шага остановитесь и пересчитайте через Alt+Q.","Stop after one step and recheck via Alt+Q."):t("При нулевой цене остальных исходов есть убыток.","Loss if other outcomes are worthless.")}</p>
+      {plan.branches?.length ? <>
+        <b>{plan.ev>0?t("Первый шаг","First step"):t("Для сравнения","For comparison")} · 1 × {material(plan.steps[0].unit,ru)} · {fmt(plan.steps[0].cost)} ex</b>
+        <Branches rows={plan.branches} sim={sim} ru={ru}/>
+        {!!plan.omitted && <p>+ {plan.omitted} {t("в расчёте","included")}</p>}
+        <p>{t("При другом результате не продолжайте вслепую. Нажмите Alt+Q на изменённой вещи.","For other outcomes stop and press Alt+Q on the changed item.")}</p>
+      </> : plan.steps.map((r,i)=><div key={i} className="border-t border-[#513721] py-1">
         <b>{i+1}. {material(r.unit,ru)} · {fmt(r.cost)} ex</b>
         <p>{sim.goals[r.goal].label} · {fmt(100*r.chance)}%</p>
         {r.ask!=null?<p>{t("Выставить примерно за","List near")} {fmt(r.ask)} ex · {r.peers} {t("аналогов","peers")}</p>:<p>{t("При совпадении переходите дальше.","Continue on a hit.")}</p>}
       </div>)}
-      <p>{t("Показана одна ветка. Итог учитывает и другие оценённые исходы. При отклонении остановитесь и пересчитайте.","One path shown. Total includes other priced results. Stop and recheck on a miss.")}</p>
+      <p>{t("Поиск ограничен четырьмя добавлениями свойств. Состояний","Search limited to four additions. States")} · {plan.states??"—"}</p>
     </details>:<p>{!pool?t("Не хватает весов. Расчёт цепочки отключён.","Incomplete weights. Chain unavailable."):!sim.base?t("Укажите цену исходной вещи в симуляторе.","Set the starting price in the simulator."):t("Нет маршрута с проверенными ценами. Можно задать цены вручную.","No priced route. Enter your own prices.")}</p>}
     {pool&&live&&<details><summary className="cursor-pointer text-[#edc580]">{t("Собрать свою цепочку","Plan a custom chain")} · {live.rows.length}/4</summary>
       <p>{t("Выберите сферу и нужный тир. После промаха останавливаемся. Пустая цена промаха считается нулевой.","Choose an orb and tier. Stop on a miss. Blank miss prices count as zero.")}</p>

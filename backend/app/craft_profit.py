@@ -5,7 +5,7 @@ import math
 import re
 import statistics
 
-from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special
+from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special, craft_review
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -108,9 +108,10 @@ def compare(pool, observations, rates, base, cost, upgrade=False, controls=None)
         if len(with_roll) < 3 or len(without) < 3:
             continue
         mid = statistics.median_low(v for _, v in with_roll)
-        asks = sorted(a for a, _ in with_roll)
-        q1 = asks[(len(asks)-1)//4]
-        if asks[math.ceil(3*(len(asks)-1)/4)] > q1 * 3:
+        from app.sale_market import outcome_price
+        asks = [a for a, _ in with_roll]
+        q1 = outcome_price(asks)
+        if not q1:
             continue
         # A rare upgrade changes the baseline rarity. Do not treat other rare items as the magic one.
         before = base if upgrade else max(base, statistics.median(without))
@@ -397,16 +398,20 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         if not special_only and (space.get("status") in {"unknown", "locked", "unique"} or not parsed.get("item_level")
                 or (full and not replace)
                 or item.get("type") == "Relic"):
+            card = decision_card({}, None, [], ru)
+            craft_review.annotate(card, item, parsed, space)
+            card["source"] = dict(base=item.get("base_name"), level=parsed.get("item_level"),
+                                  rarity=item.get("rarity"), mods=item.get("explicits") or [])
             if space.get("status") == "unknown" and value and not parsed.get("properties", {}).get("unidentified"):
                 unknown = [line for m in value.get("mods", []) if not m.get("type") for line in m["lines"]]
                 if unknown:
-                    yield token(("**Не удалось отличить префикс от суффикса.** Скопируйте подробное описание предмета. Не распознано · "
+                    yield {**token(("**Не удалось отличить префикс от суффикса.** Скопируйте подробное описание предмета. Не распознано · "
                                  if ru else "**Unknown affix side.** Copy the advanced item description. Unmatched · ")
-                                + " / ".join(unknown))
+                                + " / ".join(unknown)), "craft_result": card}
                     yield {"type": "done", "usage": {}}
                     return
-            yield token("**Не тратьте валюту.** Обычное добавление мода недоступно или не удалось проверить уровень и свободные места."
-                        if ru else "**Hold off.** Cannot verify an available roll or item level.")
+            yield {**token("**Не тратьте валюту.** Обычное добавление мода недоступно или не удалось проверить уровень и свободные места."
+                        if ru else "**Hold off.** Cannot verify an available roll or item level."), "craft_result": card}
             yield {"type": "done", "usage": {}}
             return
         limited = item.get("type") in {"Flask", "Charm"}
@@ -477,6 +482,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                         pass
             except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
                 pass  # The initial price and single-orb result remain usable.
+            await asyncio.to_thread(craft_review.annotate, card, item, parsed, space, odds)
             return quotes
 
         # Stream just one local path before the price checks, without serializing the full pool twice.
@@ -555,11 +561,13 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
         plan = ((sale.get("market") or {}).get("plans") or {}).get("market")
         rows = [dict(unit=r["unit"], cost=r["cost"], price=r["after"], count=r["count"],
                      target=stat_label(r["key"], r["roll"], ru), chance=r.get("chance"), net=r["net"],
+                     hit=r.get("hit"), profit_chance=r.get("profit_chance") or 0,
                      **({"ev": r["ev"]} if "ev" in r else {})) for r in routes]
         card = decision_card(sale, odds, rows, ru)
         quotes = await enrich(card, sale, odds)
         if replace:
             card["replacements"] = craft_replace.price_scenarios(await lookup, item, sale, base, quotes)
+            craft_review.replacement_risks(card["replacements"], base)
             card["slots"] = {k: space[k] for k in ("prefixes", "suffixes")}
             craft_simulator.advice(card, sale, value)
         yield {**token(route_report(card, report(base, routes, ru, odds, plan) + local, ru)), "craft_result": card}

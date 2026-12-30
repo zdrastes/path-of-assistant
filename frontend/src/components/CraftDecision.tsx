@@ -1,6 +1,7 @@
 "use client";
 
 import RouteTree from "./RouteTree";
+import {CraftReview, Risk} from "./CraftReview";
 import AbyssPanel from "./AbyssPanel";
 import EquipmentPreview from "./EquipmentPreview";
 import { Trend } from "./Economy";
@@ -57,9 +58,9 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   ]).filter(r => r.row.complete && !r.row.strong && r.ev > (suggested?.ev ?? (result.action === "craft" ? best?.ev ?? 0 : 0)))
     .sort((a, b) => b.ev - a.ev)[0];
   const projected = !replace && suggested && result.simulator;
-  const craft = !replace && !projected && result.action === "craft" && best;
+  const craft = !replace && !projected && result.action === "craft" && (best?.ev??0)>0 && (result.complete || result.estimated) && best;
   const priced = result.simulator?.ranked?.length || (best?.ev != null && result.complete);
-  const list = result.action === "list" && !!priced && !result.estimated;
+  const list = result.action === "list" && !!result.price && (!!priced || result.demand==="high" || result.demand==="medium");
   const vendor = result.action === "vendor";
   const saved = result.saved_age != null;
   const minutes = Math.floor((result.saved_age ?? 0) / 60);
@@ -110,13 +111,16 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
     </section>
   );
   const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
-  const title = saved && (replace || projected || craft) ? tr("По сохранённым ценам крафт выгоден", "Profitable at saved prices") :
+  const blocked = result.review?.methods.every(m=>m.state==="blocked");
+  const title = blocked ? tr("Крафт недоступен","Crafting blocked") :
+    saved && (replace || projected || craft) ? tr("По сохранённым ценам крафт выгоден", "Profitable at saved prices") :
     vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
     replace ? tr("Рассмотрите замену", "Consider replacement") :
     projected ? tr("Лучший крафт для продажи", "Best craft for resale") :
     craft ? tr("Попробуйте одну сферу", "Try one orb") :
     list ? tr("Выставить без крафта", "List as is") : tr("Пока не крафтить", "Hold off on crafting");
-  const reason = vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
+  const reason = blocked ? tr("Проверьте ограничения ниже. Валюту не тратьте.","Check restrictions below before spending.") :
+    vendor ? tr("Низкий спрос за сутки даже по нижней цене, сильных свойств не найдено.", "Weak 24h demand even at the low end, no strong rolls found.") :
     replace ? tr("Возможна прибыль при потере всей стоимости на промахах. Удаление случайное.", "Positive estimate even with worthless misses. Removal is random.") :
     projected && suggested ? projected.goals[suggested.goal].label + (suggested.other == null ? "" : " + " + projected.goals[suggested.other].label) + " · " + num(suggested.probability * 100) + "% · ≈ " + num(suggested.price) + " ex " +
       tr("при успехе", "on hit") + " · " + suggested.peers + (suggested.wins ? tr(" продаж", " sales") : tr(" объявл.", " listings")) :
@@ -154,6 +158,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
 
   return (
     <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
+      {result.market_limit && !saved && <p className="text-xs text-amber-200">{tr("Лимит торговли. Свежие цены недоступны.","Trade limit. Live prices unavailable.")}</p>}
       {result.outcomes?.length ? <details className="rounded border border-[#594026] p-2 text-xs">
         <summary className="cursor-pointer text-[#edc580]">{tr("Мои продажи после крафта на этой базе","My crafted sales on this base")} · {result.outcomes.length}</summary>
         {result.outcomes.map((o,i)=><div key={i} className="mt-1">{o.material} · {o.revenue.toFixed(2)} ex · {o.hours} {tr("ч","h")}
@@ -190,6 +195,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </p>}
           {result.estimated && !replace && <p className="mt-1 text-[11px] text-[#edc580]">{tr("Часть весов оценочная. Расчёт предварительный.", "Estimated weights. Provisional calculation.")}</p>}
           <p className="mt-1.5 leading-snug text-[#decebb]">{reason}</p>
+          <Risk ru={ru} data={replace ? (replace.directed?replace.row.risk:replace.row.plain_risk) : suggested?.risk ?? (craft?best.risk:undefined)} />
           {!replace && (suggested?.profit_chance ?? best?.profit_chance) != null &&
             <p className="mt-1 text-[11px] text-[#a8cef2]">{tr("Шанс выйти в плюс по оценённым исходам", "Chance of gain on priced outcomes")} ≈ {num((suggested?.profit_chance ?? best?.profit_chance ?? 0)*100)}%</p>}
           {sim?.window && <p className="text-[11px] text-[#64fff5]">{tr("Белая база для этого пути", "Normal base for this route")} · ilvl {sim.window.low}–{sim.window.high}</p>}
@@ -200,7 +206,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             {tr("Если цены подтвердятся", "If prices are confirmed")}
           </p>}
           <ol className="mt-2 space-y-1.5 border-t border-[#67472c]/70 pt-2">
-            {steps.map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
+            {(blocked?steps.slice(0,1):steps).map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
               <span className="shrink-0 rounded-sm border border-[#846133] px-1 font-mono text-[10px] text-[#ffce79]">{i + 1}</span>
               <span className="text-[#f6ead9]">{step}</span>
             </li>)}
@@ -214,6 +220,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           </details>}
         </div>
       </section>}
+      <CraftReview result={result} ru={ru}/>
       {sim && !!sim.ranked?.length && <section className="space-y-1 text-[11px]">
         <h4 className="px-3 py-1.5 text-[#edc580]">{tr("Маршруты · в среднем за попытку", "Routes · average per attempt")}</h4>
         {sim.ranked.map((row,i) => <details key={row.method} open={i===0 && !!row.outcomes?.length} className="rounded border border-[#57402a] bg-[#140e0b] px-2 py-1.5">
@@ -222,6 +229,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             {sim.methods[row.method].units.map(u=>material(u,ru)).join(" → ")}
           </summary>
           <p>{tr("Расход на путь", "Route cost")} ≈ {num(sim.methods[row.method].cost ?? 0)} ex</p>
+          <Risk data={row.risk} ru={ru}/>
           {row.profit_chance != null && row.coverage != null && <>
             <p className="text-[#a8cef2]">{tr("Шанс выйти в плюс по ценам объявлений", "Chance of gain at asking prices")} ≈ {num(row.profit_chance*100)}%</p>
             <p>{tr("Оценено исходов по вероятности", "Priced probability mass")} · {num(row.coverage*100)}%</p>
@@ -282,15 +290,16 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           <div key={row.unit} className="space-y-1 px-3 py-2">
             <div className="flex flex-wrap justify-between gap-1.5">
               <strong className="text-[#ffe1b3]">{orbs[row.unit][ru ? 0 : 1]}</strong>
-              {row.ev != null ? <span className={"font-mono font-semibold " + (row.ev > 0 && result.complete ? "text-emerald-300" : row.ev < 0 ? "text-rose-300" : "text-amber-200")}>
+              {row.ev != null && (result.complete || result.estimated) ? <span className={"font-mono font-semibold " + (row.ev > 0 && result.complete ? "text-emerald-300" : row.ev < 0 ? "text-rose-300" : "text-amber-200")}>
                 {signed(row.ev)}
               </span> : <span className="text-[#d5b078]">{row.issue === "rate_limited" ? tr("Лимит торговли", "Trade limit") : tr("Нет оценки", "No estimate")}</span>}
             </div>
+            <Risk data={row.risk} ru={ru}/>
             {row.target && <p className="break-words text-[11px] leading-snug text-[#ded2c3]">
               {row.target}{row.chance != null && <span className="whitespace-nowrap text-[#9dc9fc]"> · {num(row.chance * 100)}%</span>}
             </p>}
             <div className="flex flex-wrap gap-x-3 text-[11px] text-[#c6ab91]">
-              {row.profit_chance!=null && <span>{tr("Шанс плюса по ценам объявлений", "Gain at asking prices")} ≈ {num(row.profit_chance*100)}%</span>}
+              {row.profit_chance!=null && (result.complete || result.estimated) && <span>{tr("Шанс плюса по ценам объявлений", "Gain at asking prices")} ≈ {num(row.profit_chance*100)}%</span>}
               {row.cost != null && <span>{tr("Сфера", "Orb")} ≈ {num(row.cost)} ex</span>}
               {row.net != null && <span>{tr("При успехе", "On hit")} {signed(row.net)}</span>}
             </div>

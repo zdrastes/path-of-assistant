@@ -200,7 +200,8 @@ def simulate(item, parsed, value, ru):
     if not goals:
         return None
     goals.sort(key=lambda g: (g["side"], g["tier"], g["label"]))
-    result = dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"])
+    result = dict(methods=methods, goals=goals, limited=limited, item_level=parsed["item_level"],
+                  occupied=dict(prefixes=p, suffixes=s))
     if brain:
         checked = 0
         for goal in goals:
@@ -302,10 +303,11 @@ def _comparables(item, sale, rates):
 
 
 def _ask(batches, rarity, count, key, low, high):
+    from app.sale_market import outcome_price
     # The same listings can appear in both searches. Never pool overlapping samples.
     groups = [sorted(a for r, n, k, v, a in rows if r == rarity and n == count and k == key and low <= v <= high)
               for rows in batches]
-    prices = [(g[(len(g) - 1) // 4], len(g)) for g in groups if len(g) >= 3 and 0 < g[0] and g[-1] <= 3 * g[0]]
+    prices = [(price, len(g)) for g in groups if (price := outcome_price(g))]
     return min(prices, default=None)
 
 
@@ -392,6 +394,10 @@ def finish(sim, card, item, sale, quotes, odds=None):
                 continue
             count = 2 if "omen-of-greater-exaltation" in units else sum(
                 not u.startswith("omen-") for u in units)
+            # A marginal chance cannot price an item with extra valuable rolls.
+            # Multiple draws are priced only by joint outcomes or the policy tree.
+            if count != 1:
+                continue
             quote = _ask(peers, rarity, count, key, low, high)
             result = None
             if quote:
@@ -417,7 +423,7 @@ def finish(sim, card, item, sale, quotes, odds=None):
                     ranked[index] = result
     if best:
         sim["opportunity"] = best
-    sim["ranked"] = sorted(ranked.values(), key=lambda row: row["ev"], reverse=True)[:3]
+    sim["ranked"] = sorted(ranked.values(), key=lambda row: row["ev"], reverse=True)[:5]
     standard = max([0] + [r.get("ev", 0) for r in card.get("routes", [])]) if estimated or card.get("complete") else 0
     if sim["ranked"] and sim["ranked"][0]["ev"] > 0 and sim["ranked"][0]["ev"] >= standard:
         sim["preferred"] = sim["ranked"][0]
@@ -447,7 +453,9 @@ def advice(card, sale, value):
     tier = tiers[choice]
     card["demand"] = tier["chance"]
     sim = card.get("simulator") or {}
-    if ((sim.get("tree") or {}).get("ev", 0) > 0 or card["action"] == "craft"
+    if (sim.get("tree") or {}).get("ev", 0) > 0:
+        card["action"] = "craft"
+    if (card["action"] == "craft"
             or sim.get("opportunity") or sim.get("preferred")):
         return
     if sale.get("decision") == "list" and choice == "quick" and card.get("price"):
@@ -459,7 +467,7 @@ def advice(card, sale, value):
     if (outlook["reason"] in {"past", "stale", "stronger", "crowded"} and outlook["sample"] >= 10
             and value.get("mods") and not sim.get("limited")
             and not any(m.get("good") or not m.get("tier") for m in value["mods"])
-            and tier["wins"] == 0 and (tier["trials"] >= 3 or tier["stronger"] >= 5)
+            and tier["wins"] == 0 and tier["trials"] >= 3
             and not any((r.get("ev") or 0) > 0 or (r.get("plain_ev") or 0) > 0
                         for r in card.get("replacements", []))
             and 0 < (sim.get("base") or math.inf) <= outlook["rates"].get("regal", 0) * 1.1):

@@ -283,7 +283,16 @@ export interface AttachedBuildElement {
   data: Record<string, unknown>;
 }
 
+export interface CraftRisk {
+  base:number; cost:number; exposure:number; coverage:number; risk:"low"|"moderate"|"high";
+  zero:number; required?:number; half?:number; retained?:number; miss?:number; observed?:number;
+}
+export interface CraftBranch {
+  goal:number; chance:number; unit:string|null; cost:number; sell:number|null; net:number;
+  children:CraftBranch[]; omitted:number;
+}
 export interface PricedCraft {
+  risk?:CraftRisk;
   coverage?: number; profit_chance?: number; investment?: number;
   outcomes?: {goal: number; other?: number | null; price: number; probability: number; peers: number}[];
   other?: number | null;
@@ -294,7 +303,7 @@ export interface PricedCraft {
 
 export interface CraftSimulation {
   pool?: {p:number;s:number;rarity:string;tiers:Record<number,[string,string,number]>; groups:[string,string,number][];costs:Record<string,number>};
-  tree?: {reason:string}|{base:number;cost:number;ev:number;revenue:number;coverage:number;estimated:boolean;
+  tree?: {reason:string}|{risk?:CraftRisk; branches?:CraftBranch[]; omitted?:number; depth?:number; states?:number; base:number;cost:number;ev:number;revenue:number;coverage:number;estimated:boolean;
     steps:{unit:string;cost:number;goal:number;chance:number;ask?:number;peers:number;alternatives:number}[]};
   window?: {low: number; high: number; estimated: boolean};
   brain_checked?: number;
@@ -333,6 +342,13 @@ export interface AbyssInfo {
 }
 export type CraftOutcome = {base:string;material:string;cost:number;sold:number;revenue:number;baseline:number|null;hours:number;profit:number|null};
 export interface CraftResult {
+  market_limit?:boolean;
+  review?: {
+    level?:number; prefixes?:number; suffixes?:number; known:number; missing:number|null; estimates:number;
+    versions?:string[];
+    methods:{name:string; state:"available"|"blocked"|"unverified"; reason?:string; variants:number; cost:number|null; irreversible:boolean}[];
+    distribution:{method:number;top:[number,number][];rest:number}[];
+  };
   outcomes?: CraftOutcome[];
   abyss?: AbyssInfo;
   league?: string;
@@ -368,6 +384,7 @@ export interface CraftResult {
     minimum?: string;
     ev?: number;
     plain_ev?: number;
+    risk?:CraftRisk; plain_risk?:CraftRisk;
   }[];
   action: "list" | "craft" | "hold" | "vendor";
   price?: string | null;
@@ -375,6 +392,7 @@ export interface CraftResult {
   complete: boolean;
   retry: number;
   routes: {
+    risk?:CraftRisk;
     unit: "aug" | "regal" | "transmute" | "alch" | "exalted";
     target?: string;
     cost?: number | null;

@@ -189,6 +189,24 @@ def _repeated_quotes(observations, rates):
     return plans, count
 
 
+def outcome_price(amounts):
+    """Alt+E's trimmed market midpoint for compatible ex-denominated leaves.
+
+    Thin batches (3–4) only support a conservative floor. No synthetic buyers
+    or new trade requests. Fractional ex is an accounting value, not a listing.
+    """
+    values = sorted(amounts)
+    if len(values) < 3 or values[0] <= 0 or values[-1] > 3*values[0]:
+        return None
+    if len(values) < MIN_LISTINGS_FOR_CONFIDENCE:
+        return values[0]
+    return market_midpoint(values)
+
+
+def market_midpoint(sorted_amounts):
+    return _fmt_amount(statistics.median(sorted_amounts[len(sorted_amounts)//10:]))
+
+
 def estimate(raw: dict, rates: dict[str, float]) -> dict:
     """Never modify the guard's cache. Only combine currencies if every rate is known."""
     result = {k: v for k, v in raw.items() if k not in ("observations", "roll_medians")}
@@ -209,7 +227,7 @@ def estimate(raw: dict, rates: dict[str, float]) -> dict:
         trimmed = amounts[n // 10:]
         lo = trimmed[(len(trimmed) - 1) // 4]
         hi = trimmed[math.ceil(3 * (len(trimmed) - 1) / 4)]
-        median = _fmt_amount(statistics.median(trimmed))
+        median = market_midpoint(amounts)
         result["price"] = {"currency": unit, "min": _fmt_amount(amounts[0]), "max": _fmt_amount(amounts[-1]),
                            "median": median, "listings": n}
         flags = {**raw["reliability"], "mixed_currency": False, "listings": n,

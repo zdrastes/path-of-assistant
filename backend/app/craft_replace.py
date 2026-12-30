@@ -141,9 +141,9 @@ def _quote(row, raw, rates, item):
             continue
         if any(lo <= rolls.get(row["key"], -math.inf) <= hi for lo, hi in row["ranges"]):
             asks.append(offer["amount"] * rate)
-    asks.sort()
-    if len(asks) >= 3 and asks[-1] <= 3 * asks[0]:
-        return asks[(len(asks) - 1) // 4], len(asks)
+    from app.sale_market import outcome_price
+    if price := outcome_price(asks):
+        return price, len(asks)
     return None
 
 

@@ -37,10 +37,11 @@ def test_targeted_query_and_small_chance_profit(monkeypatch):
     sim["goals"].append(dict(mod=dict(lines=["+20 to maximum Mana"]), paths=[[1, .2]]))
     card = dict(price="1 exalted", action="list")
     craft_simulator.finish(sim, card, item, sale, ("", {}), SimpleNamespace(estimates=2, missing=0))
-    assert sim["preferred"]["method"] == 1
+    # +4 levels alone cannot justify the proceeds of +4 AND mana.
+    assert sim["preferred"]["method"] == 0
     assert sim["preferred"]["goal"] == 0
     assert sim["preferred"]["estimated"]
-    assert [r["ev"] for r in sim["ranked"]] == pytest.approx([3.5, 1])
+    assert [r["ev"] for r in sim["ranked"]] == pytest.approx([1])
     assert card["action"] == "craft"
 
 

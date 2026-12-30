@@ -579,10 +579,11 @@ def _summarize_sample(observations, total, partial, by_currency, comparable_item
     amounts = sorted(by_currency[main])
     # Drop the cheapest 10% when there are enough listings: bait listings that never sell sit there.
     trimmed = amounts[len(amounts) // 10:] if len(amounts) >= 10 else amounts
+    from app.sale_market import market_midpoint
     price = {
         "currency": main,
         "min": _fmt_amount(amounts[0]),
-        "median": _fmt_amount(statistics.median(trimmed)),
+        "median": market_midpoint(amounts),
         "max": _fmt_amount(amounts[-1]),
         "listings": len(amounts),
     }

@@ -94,13 +94,10 @@ def _peers(data, goals, rates, count):
         for keys in combinations(hits, count):
             groups.setdefault(keys, []).append(row["amount"] * rate)
     options = []
+    from app.sale_market import outcome_price
     for keys, asks in groups.items():
-        asks.sort()
-        if len(asks) < 3:
-            continue
-        q1 = asks[(len(asks) - 1) // 4]
-        if asks[math.ceil(3 * (len(asks) - 1) / 4)] <= 3 * q1:
-            options.append((q1, len(asks), keys))
+        if price := outcome_price(asks):
+            options.append((price, len(asks), keys))
     return options
 
 
@@ -110,8 +107,8 @@ def decision_card(sale, odds, rows, ru):
     if market.get("reference_count") or market.get("error"):
         plan = None
     rates = (sale.get("_basis") or (None, {}))[1]
+    fx = {**rates, "exalted": 1}.get(plan["currency"]) if plan else None
     if plan and rates.get("regal"):
-        fx = {**rates, "exalted": 1}.get(plan["currency"])
         if fx and plan["amount"] * fx < rates["regal"]:
             plan = None
     ranked = sorted(rows, key=lambda row: row.get("ev", -math.inf), reverse=True)
@@ -120,6 +117,7 @@ def decision_card(sale, odds, rows, ru):
     wait = max([market.get("retry_after_seconds") or 0, *(r.get("retry") or 0 for r in rows)])
     return dict(action="craft" if craft else "list" if plan else "hold",
                 price=f'{plan["amount"]:g} {plan["currency"]}' if plan else None,
+                base_ex=plan["amount"] * fx if plan and fx else None,
                 evidence=odds.note(ru) if odds else None, complete=bool(odds and odds.complete),
                 routes=ranked, retry=wait)
 

@@ -49,8 +49,27 @@ def _matching(rows, mod):
 
 
 @lru_cache(maxsize=1)
+def _data():
+    return json.loads(Path(__file__).with_name("poe_craft").joinpath("weights.json").read_text("utf-8"))
+
+
+def versions(pool, local_version, brain_sha):
+    sources = []
+    if getattr(pool, "local_used", False):
+        sources.append("Local · " + (local_version() or "?"))
+    if getattr(pool, "brain_used", 0):
+        sources.append("poe2brain · " + brain_sha[:10])
+    if not getattr(pool, "local_used", False) and getattr(pool, "brain_used", 0) < len(pool.rolls):
+        try:
+            sources.append("PoE-Craft · " + _data().get("revision", "?")[:10])
+        except (OSError, ValueError):
+            pass
+    return sources
+
+
+@lru_cache(maxsize=1)
 def _tables():
-    data = json.loads(Path(__file__).with_name("poe_craft").joinpath("weights.json").read_text("utf-8"))
+    data = _data()
     bases = defaultdict(list)
     for slug, names in data["bases"].items():
         for name, defences in names.items():
@@ -91,6 +110,7 @@ class Pool:
     supplemental: bool = False
     estimates: int = 0
     brain_used: int = 0
+    local_used: bool = False
 
     @property
     def complete(self):
@@ -132,12 +152,16 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
     base = item.get("base_name") or (item.get("name") if item.get("rarity") == "MAGIC" else parsed.get("base_type"))
     bases, classes = _supplement()
     extra = classes.get(bases.get(base)) if isinstance(bases.get(base), str) else None
+    local = bool(extra)
     brain, _ = poe2brain.catalogue(base)
     if not extra and brain:
         # On fresh installs without local supplements, keep one family namespace.
         # Remap the original PoE-Craft groups only when the name/level match is unique.
-        candidates = _tables()[0].get(base, [])
-        legacy = _index(*candidates[0]) if len(candidates) == 1 else {}
+        try:
+            candidates = _tables()[0].get(base, [])
+            legacy = _index(*candidates[0]) if len(candidates) == 1 else {}
+        except (OSError, ValueError, KeyError, TypeError):
+            legacy = {}
         extra = defaultdict(list)
         for m in item["mods"]:
             if not m.get("type") or not m.get("group") or not m.get("affix"):
@@ -214,7 +238,7 @@ def craft_pool(item, parsed, value=None, *, catalogue=None):
             rolls.append((side, group, weight, key, low, high))
     if rolls:
         return Pool(tuple(sorted(rolls)), missing, frozenset(blocked), prefixes, len(active) - prefixes,
-                    bool(extra or brain_used), estimates, brain_used)
+                    bool(extra or brain_used), estimates, brain_used, local and brain_used < len(rolls))
     return None
 
 

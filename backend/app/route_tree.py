@@ -5,6 +5,7 @@ from itertools import combinations
 import time
 
 from app.craft_market import retained
+from app.sale_market import outcome_price
 
 
 def prices(item, batches, index):
@@ -31,9 +32,8 @@ def prices(item, batches, index):
             if key in seen:
                 continue
             seen.add(key)
-            values.sort()
-            if len(values)>=3 and values[0]>0 and values[-1]<=3*values[0]:
-                result[key] = (values[(len(values)-1)//4],len(values))
+            if price := outcome_price(values):
+                result[key] = (price,len(values))
     return result
 
 
@@ -55,7 +55,8 @@ def solve(pool, rarity, tiers, asks, rates, base, limited=False):
     @lru_cache(None)
     def visit(kind, state):
         quote, peers = asks.get((kind,state),(0,0))
-        stop = dict(net=quote, revenue=quote, cost=0., coverage=float(bool(quote)), steps=[], peers=peers)
+        stop = dict(net=quote, revenue=quote, cost=0., coverage=float(bool(quote)), steps=[], peers=peers,
+                    max_cost=0., branches=[])
         if len(state)>=4:
             return stop
         occupied = {candidates[i][1] for i in state}
@@ -99,14 +100,32 @@ def solve(pool, rarity, tiers, asks, rates, base, limited=False):
             i,chance,child = max(branches,key=lambda b:b[1]*b[2]["net"])
             step = dict(unit=unit, cost=rates[unit], goal=i, chance=chance, alternatives=len(branches)-1,
                         ask=child["revenue"] if not child["steps"] else None, peers=child["peers"])
-            plan = dict(net=revenue-cost, cost=cost, revenue=revenue, coverage=coverage,
-                        steps=[step,*child["steps"]], peers=peers)
+            choices = []
+            for idx, prob, next_plan in branches:
+                next_state = tuple(sorted((*state, idx)))
+                ask = asks.get((after, next_state), (None, 0))[0]
+                following = next_plan["steps"]
+                choices.append(dict(goal=idx, chance=prob, sell=ask,
+                                    unit=following[0]["unit"] if following else None,
+                                    cost=following[0]["cost"] if following else 0,
+                                    net=next_plan["net"], children=next_plan["branches"]))
+            choices.sort(key=lambda c:-c["chance"]*c["net"])
+            plan = dict(net=revenue-cost, cost=cost, revenue=revenue, coverage=min(1.,coverage),
+                        max_cost=rates[unit]+max(r["max_cost"] for _,_,r in branches),
+                        branches=choices, steps=[step,*child["steps"]], peers=peers)
             if best is None or plan["net"]>best["net"]:
                 best=plan
         return best
     result = visit(rarity,())
     if result and result["steps"]:
-        return dict(**result, ev=result["net"]-base, base=base, estimated=bool(pool.estimates))
+        # Bound the UI payload independently of the exact calculation. Only
+        # expand the most valuable branches. Omitted branches still count in EV.
+        def display(choices):
+            return [dict(c, children=display(c["children"]), omitted=max(0,len(c["children"])-3))
+                    for c in choices[:3]]
+        return dict(result, ev=result["net"]-base, base=base, estimated=bool(pool.estimates),
+                    branches=display(result["branches"]), omitted=max(0,len(result["branches"])-3),
+                    depth=4, states=visit.cache_info().currsize)
 
 
 def plan(sim, item, pool, batches, rates, base):

@@ -82,6 +82,7 @@ def combine_outcomes(options, investment, *, four=False):
 def market_routes(sim, item, odds, samples, rates, base, *, scouting=False):
     """One recent sample per search. Avoid counting repeated ads as independent evidence."""
     from app.craft_simulator import _line
+    from app.sale_market import outcome_price
     if not sim or not samples or not odds or getattr(odds, "missing", 1) or not base:
         return []
     lines = [_line(g["mod"]) for g in sim["goals"]]
@@ -128,9 +129,8 @@ def market_routes(sim, item, odds, samples, rates, base, *, scouting=False):
             ident = (rarity, count, goals)
             if ident in seen or len(asks) < 3:
                 continue
-            asks.sort()
-            price = asks[(len(asks)-1)//4]
-            if asks[-1] > 3*asks[0] or price < rates.get("regal", 0):
+            price = outcome_price(asks)
+            if not price or price < rates.get("regal", 0):
                 continue
             seen.add(ident)
             for index, probability in sim["goals"][goals[0]]["paths"]:
