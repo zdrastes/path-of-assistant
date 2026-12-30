@@ -21,8 +21,9 @@ def special_cache(league, now):
             with closing(sqlite3.connect(dbfile.resolve().as_uri()+"?mode=ro", uri=True, timeout=.05)) as db:
                 if scout:
                     for base, name, at, ex in db.execute(
-                        "SELECT base,name,at,ex FROM external_prices WHERE league=? AND source='unique' "
-                        "AND at BETWEEN ? AND ? AND ex>0 ORDER BY at DESC", (league, now-30*DAY, now)):
+                        # SQLite returns bare columns from the row containing the sole MAX.
+                        "SELECT base,name,MAX(at),ex FROM external_prices WHERE league=? AND source='unique' "
+                        "AND at BETWEEN ? AND ? AND ex>0 GROUP BY base,name", (league, now-30*DAY, now)):
                         key = ("unique", base.casefold(), name.casefold())
                         if key not in result or result[key][0] < at:
                             result[key] = (at, "scout", [ex])
@@ -72,6 +73,10 @@ def reference(source, pool):
 class Index:
     def __init__(self, league, now, records, samples):
         self.special = special_cache(league, now)
+        from app import market_library
+        self.extra = defaultdict(list)
+        for at, p, ex in market_library.read(league, now):
+            self.extra[p["rarity"], category(p["base"])].append((at,p,ex))
         self.sales = defaultdict(list)
         self.peers = defaultdict(list)
         for row in records:
@@ -103,6 +108,21 @@ class Index:
         if rarity != "unique":
             family = group(base)
             pool = [(at,v) for at,q,v in sales if group(q["base"]) == family]
+            if not p["corrupted"]:
+                matches = []
+                for at,q,v in self.extra[rarity, category(base)]:
+                    if q["base"] != base:
+                        continue
+                    if rarity == "normal":
+                        if not p.get("level") or not q["level"] or abs(q["level"]-p["level"]) > 4:
+                            continue
+                        if q["rolls"].get("sockets", 0) != p["rolls"].get("sockets", 0):
+                            continue
+                    elif len(p["rolls"]) < 2 or similarity(rm.utility(p["rolls"]), rm.utility(q["rolls"])) < .5:
+                        continue
+                    matches.append((at,v))
+                if len(matches) >= 3:
+                    return reference("similar", matches)
             if not p["corrupted"] and rarity in ("rare", "magic"):
                 own = rm.utility(p.get("rolls") or {})
                 candidates, same_class = [], []

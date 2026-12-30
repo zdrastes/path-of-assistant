@@ -157,7 +157,8 @@ def build(data, league, archive, now=None):
     if attempts:
         for r in rm.enrich([dict(s,sold=True,at=s["sold"],listed=s.get("indexed")) for s in sales]):
             sold.append({**r,"sold":r["at"]})
-    from app import listing_forecast, listing_reference, model_observations
+    from app import listing_forecast, listing_reference, model_observations, market_library
+    market_library.remember(data, league, now, rates)
     records = model_observations.training(data, now)[0] if any(not (o.get("auto_forecast") or {}).get("price") for o in rows.values()) else []
     index = None
     reviews = {}

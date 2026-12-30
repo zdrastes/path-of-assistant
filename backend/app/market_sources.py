@@ -118,7 +118,8 @@ async def fetch_feed(league, exchange, enabled):
     now = int(time.time())
     hour = (now//3600-1)*3600
     url = SCOUT + quote(league, safe="") + "/"
-    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "PathOfAssistant/1.13.1 (github.com/zdrastes/path-of-assistant)"}) as client:
+    async with httpx.AsyncClient(timeout=15, limits=httpx.Limits(max_connections=2, max_keepalive_connections=0),
+                                 headers={"User-Agent": "PathOfAssistant/1.13.1 (github.com/zdrastes/path-of-assistant)"}) as client:
         async def get(link, **params):
             response = await client.get(link, params=params)
             response.raise_for_status()
@@ -128,22 +129,60 @@ async def fetch_feed(league, exchange, enabled):
             data = await get(EXCHANGE + str(hour))
             await asyncio.to_thread(save, exchange_rows(data, league, hour))
             return
-        for category in ("currency", "accessory", "armour", "weapon", "jewel", "flask", "map", "sanctum"):
-            currency = category == "currency"
-            for page in range(1, 16):
-                if not enabled():
-                    return
-                try:
-                    data = await get(url + ("Currencies" if currency else "Uniques") + "/ByCategory",
-                                     category=category, page=page, perPage=50, referenceCurrency="exalted")
-                except httpx.TimeoutException:
-                    break  # Keep the last snapshot for this category and continue the other categories.
-                if data["CurrentPage"] != page:
-                    break
-                await asyncio.to_thread(save, scout_rows(data, league, now, currency))
-                await asyncio.sleep(.8)
-                if page >= data["Pages"]:
-                    break
+        await _catalogue(url, league, enabled, get)
+
+
+async def _catalogue(url, league, enabled, get, interval=.8):
+    """Two independent page readers, paced globally. Retry only failed pages once."""
+    from collections import deque
+    pages = deque((category, 1, False) for category in
+                  ("currency", "armour", "weapon", "accessory", "jewel", "flask", "map", "sanctum"))
+    retry = deque()
+    pending = set()
+
+    async def read(category, page, repeated):
+        currency = category == "currency"
+        try:
+            data = await get(url + ("Currencies" if currency else "Uniques") + "/ByCategory",
+                             category=category, page=page, perPage=50, referenceCurrency="exalted")
+            if data["CurrentPage"] != page:
+                raise ValueError("Unexpected Scout page")
+            last = min(15, int(data["Pages"]))
+            rows = await asyncio.to_thread(scout_rows, data, league, int(time.time()), currency)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403, 429, 503):
+                raise
+            return
+        except (httpx.RequestError, ValueError, KeyError, TypeError, AttributeError):
+            if not repeated:
+                retry.append((category, page, True))
+            return
+        if page == 1:
+            for number in range(last, 1, -1):
+                pages.appendleft((category, number, False))
+        if enabled():
+            await asyncio.to_thread(save, rows)
+
+    try:
+        while pages or pending or retry:
+            if not enabled():
+                return
+            if len(pending) >= 2 or (pending and not pages):
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.gather(*done)
+                continue
+            if pending:
+                for task in tuple(pending):
+                    if task.done():
+                        pending.remove(task)
+                        await task
+            if pages or retry:
+                pending.add(asyncio.create_task(read(*(pages or retry).popleft())))
+                await asyncio.sleep(interval)
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def watch(current_league, enabled, exchange):
@@ -154,6 +193,11 @@ async def watch(current_league, enabled, exchange):
             league = await asyncio.to_thread(current_league) if enabled() else ""
             if league:
                 await fetch_feed(league, exchange, enabled)
+                if not exchange and enabled():
+                    from app.hot_priority import wait_for_idle
+                    from app.merchant import store
+                    await wait_for_idle()
+                    await asyncio.to_thread(store.capture, league)
                 wait = 3650 - int(time.time()) % 3600 if exchange else 3*3600
         except httpx.HTTPStatusError as exc:
             retry = exc.response.headers.get("retry-after", "")
