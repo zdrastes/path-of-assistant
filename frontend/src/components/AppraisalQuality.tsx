@@ -68,6 +68,7 @@ export interface Quality {
   demand_samples: number;
   listings_at: number | null;
   listings_partial: boolean;
+  auto?:{count:number;late:number;prices:number;demand:number;median_error:number|null;brier:number|null};
   listed_matches?: number;
   legacy_possible?: number;
   reasons: Record<string, number>;
@@ -99,9 +100,15 @@ export function AppraisalQuality({data:q,ru}:{data:Quality;ru:boolean}) {
       <span>{t("Продажи с оценкой до выставления","Sales with a pre-listing forecast")}</span>
       <strong className="font-mono text-emerald-300">{n} / {q.total}</strong>
     </div>
+    {q.auto&&<div className="rounded border border-[#503222] p-2">
+      <strong>{t("Автопрогнозы торговца","Merchant forecasts")} · {q.auto.count}</strong>
+      <p>{t("В первые 15 минут","First 15 min")} · {q.auto.count-q.auto.late} · {t("Вне проверки","Excluded")} · {q.auto.late}</p>
+      <p>{t("Проверено по продажам","Price results")} · {q.auto.prices}{q.auto.median_error!=null?" · "+t("медианная ошибка","median error")+" "+Math.round(q.auto.median_error*100)+"%":""}</p>
+      <p>{t("Проверено за 24 ч","24h outcomes")} · {q.auto.demand}{q.auto.brier!=null?" · Brier "+q.auto.brier.toFixed(3):""}</p>
+    </div>}
     <p>{t("С прогнозом в последнем снимке объявлений","Last snapshot listings with a forecast")} · <b>{q.listed_matches ?? 0}</b></p>
     {!!q.legacy_possible && <p className="text-amber-200">{t("Похожие старые оценки","Possible legacy matches")} · {q.legacy_possible}. {t("Время выставления неизвестно. В проверку прогнозов не входят.","Listing time unknown. Excluded from forecast validation.")}</p>}
-    <p className="text-[11px] text-[#c1a58d]">{t("Для проверки прогноза нажмите Alt+E, дождитесь цены и выставьте вещь в течение суток. Для обучения на сделках прогноз не обязателен.","Press Alt+E, wait for a price and list within 24 hours to validate a forecast. Training on sales does not require a forecast.")}</p>
+    <p className="text-[11px] text-[#c1a58d]">{t("Для отдельной проверки до выставления нажмите Alt+E, дождитесь цены и выставьте вещь в течение суток. Для обучения на сделках прогноз не обязателен.","Press Alt+E, wait for a price and list within 24 hours to validate a forecast. Training on sales does not require a forecast.")}</p>
     {!!q.total && <div className="h-1 overflow-hidden rounded bg-[#503222]">
       <div className="h-full bg-emerald-400" style={{width:100*n/q.total+"%"}}/>
     </div>}

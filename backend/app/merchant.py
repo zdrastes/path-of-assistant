@@ -287,6 +287,13 @@ class MerchantStore:
                     changed = True
             for key,review in reviews.items():
                 dest=latest.get("offers",{}).get(key)
+                forecast = review.get("auto_forecast")
+                if (forecast and not forecast.get("provisional") and dest and not dest.get("auto_forecast") and all(
+                        dest.get(k) == data["offers"][key].get(k)
+                        for k in ("indexed","amount","currency","profile","changed","gap","seen","missing"))
+                        and not dest.get("missing")):
+                    dest["auto_forecast"] = forecast
+                    changed = True
                 if (not dest or review["action"]=="stale" or not review.get("market")
                         or dest.get("seen")!=data["offers"][key]["seen"]):
                     continue
@@ -359,6 +366,7 @@ class MerchantStore:
                                   "profile": profile,
                                   "indexed": start,
                                   **({"gap": True} if offer and offer.get("gap") else {}),
+                                  **({"auto_forecast":offer["auto_forecast"]} if offer and offer.get("auto_forecast") else {}),
                                   **({"checks":offer["checks"]} if offer and offer.get("checks") else {}),
                                   **({"anchor":offer["anchor"]} if offer and offer.get("anchor") else {}),
                                   **row.display_fields(offer),
@@ -401,6 +409,7 @@ class MerchantStore:
                 prior = previous or earlier
                 offers[period] = {
                     **({"anchor":previous["anchor"]} if previous and previous.get("anchor") else {}),
+                    **({"auto_forecast":previous["auto_forecast"]} if previous and previous.get("auto_forecast") else {}),
                     **({"checks":previous["checks"]} if previous and previous.get("checks") else {}),
                     **({"gap": True} if previous and (previous.get("gap") or previous.get("missing")) else {}),
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),

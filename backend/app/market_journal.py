@@ -275,6 +275,8 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
     all_matches = list(links(history, events))
     matches = all_matches[:len(receipts)]
     coverage = quality(league, since, receipts, history, matches, now)
+    from app import listing_forecast
+    coverage["auto"] = listing_forecast.audit(events, league, since, now)
     coverage["legacy_possible"] = legacy_candidates(recent, receipts, league, since, now)
     coverage["listed_matches"] = sum(
         1 for offer, (entry, _) in zip(events[len(receipts):], all_matches[len(receipts):])

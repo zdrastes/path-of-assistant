@@ -4,6 +4,7 @@ import {place,type MerchantMap} from "@/lib/stashPricing";
 
 export type Review={
   period?:string;priority?:number;daily?:number;hours?:number;previous?:{at:number;amount:number;currency:string};
+  auto_forecast?:{provisional?:boolean;at:number;amount:number;currency:string;early:boolean;price:number|null;source:string|null;n:number;chance:number|null;method:string;observations:number};
   cooldown?:boolean;
   at:number; action:"keep"|"lower"|"raise"|"remove"|"craft"|"review"|"stale";
   amount?:number;currency?:string;checkpoints:number[];changes:number;
@@ -80,6 +81,8 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
       </>}
     </div>}
     {rows.map(({r,item},i)=>{
+      const f=r.auto_forecast;
+      const sources:Record<string,string>={base:t("та же база","same base"),category:t("категория","category"),sales:t("продажи базы","base sales"),family:t("продажи группы","family sales"),model:t("личная модель","personal model"),appraisal:"Alt+E",archive:t("архив","archive"),scout:"Scout"};
       const action=live&&now-r.at<=1800?r.action:"stale";
       const box=map&&now>=map.seen&&now-map.seen<=120&&r.period?map.items.find(v=>v.match==="matched"&&v.offer_id===r.period):undefined;
       return <details className="border-t border-[#493022] py-1.5" key={r.period||item.base+i}>
@@ -88,7 +91,13 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
             {labels[action]}{action!=="stale"&&r.amount?" → "+r.amount+" "+r.currency:""}
             {r.market!=null?" · ≈ "+fmt(r.market)+" ex":""}
           </div>
+          {f&&<p className="text-xs text-[#b8ceff]">{t("Автопрогноз","Auto forecast")} · {f.price!=null?"≈ "+fmt(f.price)+" ex":t("нет цены","no price")} · {f.chance!=null?Math.round(f.chance*100)+"%": "—"} {t("за 24 ч","in 24h")}</p>}
         </summary>
+        {f&&<div className="my-1 border-l border-[#87602e] pl-2">
+          <p>{stamp(f.at)} · {f.provisional?t("Предварительно по старому снимку","Provisional, old snapshot"):f.early?t("При обнаружении, 24 ч от выставления","First detected, 24h from listing"):t("Поздняя оценка на следующие сутки, вне проверки","Late estimate for next day, excluded from validation")}</p>
+          {f.price!=null&&<p>{t("Цена","Price")} · {sources[f.source??""]??t("ориентир","estimate")}{f.n>0?" · "+f.n:""}</p>}
+          <p>{t("Шанс при цене","Chance at")} {f.amount} {f.currency} · {f.method==="model"?sources.model:f.method==="broad"?t("мало аналогов, грубая оценка","sparse data, rough estimate"):t("по истории","history")} {f.observations||""}</p>
+        </div>}
         {r.hours!=null&&<p>{t("По текущей цене","At current price")} · {fmt(r.hours)} {t("ч","h")}</p>}
         {r.previous&&<p>{t("Ранее","Previous")} · {r.previous.amount} {r.previous.currency} · {stamp(r.previous.at)}</p>}
         {r.daily!=null&&<p>{t("Ожидаемая выручка за 24 ч","Expected 24h revenue")} · {fmt(r.daily)} ex{box&&" · "+fmt(r.daily/(box.w*box.h))+" ex "+t("на ячейку","per cell")}</p>}

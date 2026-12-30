@@ -157,10 +157,15 @@ def build(data, league, archive, now=None):
     if attempts:
         for r in rm.enrich([dict(s,sold=True,at=s["sold"],listed=s.get("indexed")) for s in sales]):
             sold.append({**r,"sold":r["at"]})
+    from app import listing_forecast, model_observations
+    records = model_observations.training(data, now)[0] if any(not o.get("auto_forecast") for o in rows.values()) else []
     reviews = {}
     for key,o in rows.items():
         label = se.segment(o["profile"]) if o.get("profile") else ""
         reviews[key] = review(o,samples[label],recipes,rates,now,specials.get(key,{}).get("anchor"),trials[label])
+        forecast = o.get("auto_forecast") or listing_forecast.estimate(o, records, samples[label], rates, now)
+        if forecast:
+            reviews[key]["auto_forecast"] = forecast
         if snapshot.get("partial"):
             reviews[key]["action"]="stale"
         listing_priority.priority(reviews[key],o,key)
