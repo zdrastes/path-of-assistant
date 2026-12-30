@@ -4,6 +4,7 @@ import {place,type MerchantMap} from "@/lib/stashPricing";
 
 export type Review={
   period?:string;priority?:number;daily?:number;hours?:number;previous?:{at:number;amount:number;currency:string};
+  reference?:{price:number;low:number;high:number;source:string;n:number;observed:number}|null;
   auto_forecast?:{provisional?:boolean;at:number;amount:number;currency:string;early:boolean;price:number|null;source:string|null;n:number;chance:number|null;method:string;observations:number};
   cooldown?:boolean;
   at:number; action:"keep"|"lower"|"raise"|"remove"|"craft"|"review"|"stale";
@@ -45,6 +46,9 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
   const stamp=(n:number)=>new Date(n*1000).toLocaleString(ru?"ru":"en",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
   const rows=items.flatMap(item=>item.review?[{item,r:item.review}]:[]).sort((a,b)=>
     (b.r.priority??0)-(a.r.priority??0)||order[a.r.action]-order[b.r.action]||Number(!!b.r.market)-Number(!!a.r.market)||b.r.checkpoints.length-a.r.checkpoints.length);
+  const forecastCount=rows.filter(({r})=>r.auto_forecast?.price!=null).length;
+  const references=rows.filter(({r})=>r.reference).length;
+  const broad=rows.filter(({r})=>r.reference?.source==="rarity").length;
   if(!rows.length&&!live)return null;
   const now=Date.now()/1000;
   const map=live&&wallet?.league===league?wallet.panel?.merchant:undefined;
@@ -57,6 +61,7 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
   const field="rounded border border-[#684829] bg-[#140b09] px-1 py-1";
   return <details className="border-t border-[#513721] pt-1" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer text-[#edc580]">{t("Торговые места и переоценка","Space and repricing")} · {rows.length}{rows.length?" · "+stamp(rows[0].r.at):""}</summary>
+    {!!rows.length&&<p className="text-xs text-[#b8ceff]">{t("Цена в прогнозе","Forecast price")} · {forecastCount} / {rows.length} · {t("Локальные ориентиры","Local references")} · {references}{broad>0&&" · "+t("только по редкости","rarity only")+" "+broad}</p>}
     <p>{t("Близкие аналоги или Scout","Close peers or Scout")} · {rows.filter(x=>x.r.market).length} · {t("Только диапазон","Range only")} · {rows.filter(x=>x.r.range).length}</p>
     <p className="text-[#c8ac89]">{live?t("Цены меняются вручную. Диапазон группы не определяет цену вещи.","Change prices manually. Group ranges do not price an item."):t("Нужен свежий полный снимок. Рекомендации приостановлены.","Waiting for a fresh complete snapshot. Advice paused.")}</p>
     {live&&<div className="my-2 space-y-1 rounded border border-[#55371f] p-2">
@@ -81,7 +86,13 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
       </>}
     </div>}
     {rows.map(({r,item},i)=>{
-      const f=r.auto_forecast;
+      const f=r.auto_forecast, ref=r.reference;
+      const referenceNames:Record<string,string>={
+        sold_base:t("продажи той же базы","same base sales"),sold_class:t("продажи того же класса","class sales"),
+        sold_family:t("продажи группы предметов","family sales"),similar:t("похожие характеристики","similar modifiers"),
+        archive:t("архив той же базы","cached base"),scout:"PoE2 Scout",class_archive:t("объявления класса","class listings"),
+        rarity:t("только редкость","rarity only")
+      };
       const sources:Record<string,string>={base:t("та же база","same base"),category:t("категория","category"),sales:t("продажи базы","base sales"),family:t("продажи группы","family sales"),model:t("личная модель","personal model"),appraisal:"Alt+E",archive:t("архив","archive"),scout:"Scout"};
       const action=live&&now-r.at<=1800?r.action:"stale";
       const box=map&&now>=map.seen&&now-map.seen<=120&&r.period?map.items.find(v=>v.match==="matched"&&v.offer_id===r.period):undefined;
@@ -91,12 +102,17 @@ export default function ListingReview({items,ru,live,league}:{items:Item[];ru:bo
             {labels[action]}{action!=="stale"&&r.amount?" → "+r.amount+" "+r.currency:""}
             {r.market!=null?" · ≈ "+fmt(r.market)+" ex":""}
           </div>
-          {f&&<p className="text-xs text-[#b8ceff]">{t("Автопрогноз","Auto forecast")} · {f.price!=null?"≈ "+fmt(f.price)+" ex":t("нет цены","no price")} · {f.chance!=null?Math.round(f.chance*100)+"%": "—"} {t("за 24 ч","in 24h")}</p>}
+          {f&&<p className="text-xs text-[#b8ceff]">{t("Автопрогноз","Auto forecast")}{f.price!=null&&" · ≈ "+fmt(f.price)+" ex"}{f.chance!=null&&" · "+Math.round(f.chance*100)+"% "+t("за 24 ч","in 24h")}</p>}
+          {ref&&<p className="text-xs text-amber-200">{t("Ориентир","Reference")} ≈ {fmt(ref.price)} ex · {referenceNames[ref.source]}</p>}
         </summary>
+        {ref&&<div className="my-1 border-l border-amber-600 pl-2">
+          <p>{stamp(ref.observed)} · {t("Наблюдений","Samples")} {ref.n}{ref.low<ref.high&&" · "+t("средние 50%","middle 50%")+" "+fmt(ref.low)+"–"+fmt(ref.high)+" ex"}</p>
+          <p>{ref.source==="rarity"?t("Низкая точность. Это медиана ваших продаж той же редкости. База и свойства не учтены. Перед продажей проверьте аналоги.","Low confidence. Median of your sales at this rarity only. Check comparable items before listing."):t("Приблизительно по локальным данным. Не используется для автоматической переоценки.","Approximate local data. Excluded from automatic repricing.")}</p>
+        </div>}
         {f&&<div className="my-1 border-l border-[#87602e] pl-2">
           <p>{stamp(f.at)} · {f.provisional?t("Предварительно по старому снимку","Provisional, old snapshot"):f.early?t("При обнаружении, 24 ч от выставления","First detected, 24h from listing"):t("Поздняя оценка на следующие сутки, вне проверки","Late estimate for next day, excluded from validation")}</p>
           {f.price!=null&&<p>{t("Цена","Price")} · {sources[f.source??""]??t("ориентир","estimate")}{f.n>0?" · "+f.n:""}</p>}
-          <p>{t("Шанс при цене","Chance at")} {f.amount} {f.currency} · {f.method==="model"?sources.model:f.method==="broad"?t("мало аналогов, грубая оценка","sparse data, rough estimate"):t("по истории","history")} {f.observations||""}</p>
+          {f.chance!=null&&<p>{t("Шанс при цене","Chance at")} {f.amount} {f.currency} · {f.method==="model"?sources.model:f.method==="broad"?t("мало аналогов, грубая оценка","sparse data, rough estimate"):t("по истории","history")} {f.observations||""}</p>}
         </div>}
         {r.hours!=null&&<p>{t("По текущей цене","At current price")} · {fmt(r.hours)} {t("ч","h")}</p>}
         {r.previous&&<p>{t("Ранее","Previous")} · {r.previous.amount} {r.previous.currency} · {stamp(r.previous.at)}</p>}

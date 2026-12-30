@@ -10,7 +10,7 @@ EARLY = 900
 
 def estimate(offer, records, samples, rates, now):
     start = offer["indexed"]
-    if now < start or not 0 <= now-offer["seen"] <= 6*3600:
+    if now < start or not 0 <= now-offer["seen"] <= 30*DAY:
         return None
     p = offer.get("profile") or {}
     league = offer["league"]
@@ -74,6 +74,8 @@ def estimate(offer, records, samples, rates, now):
         outcomes = [y for _, y in sorted(known, key=lambda pair: max(pair[0], 1/pair[0]))[:10]]
         chance = (1 + sum(outcomes)) / (2 + len(outcomes))
         method = "broad"
+    if now-offer["seen"] > 6*3600:
+        chance = None
     if not price and chance is None:
         return None
     return dict(at=now, provisional=now-offer["seen"] > EARLY, indexed=start, amount=offer["amount"], currency=unit, ask_ex=ask,
