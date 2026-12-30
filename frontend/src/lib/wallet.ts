@@ -1,5 +1,6 @@
 export interface Wallet {
   scope:string;league:string;at:number;total_ex:number;lower_ex:number;reserve:number;goal:number;
+  manual_reserve?:number;route_reserve?:{base:string;slot:string;cost:number;source:string;needs:string[]}[];
   partial:boolean;unknown:string[];spent:Record<string,number|null>;
   balances:{currency:string;amount:number;lower:number;disputed:number|null;rate:number|null;rate_at?:number|null;ex:number|null;at:number;confirmed:boolean}[];
   events:{id:string;source:string;kind:string;currency:string;amount:number;at:number;received:number;ex:number|null;covered:boolean;item:string}[];

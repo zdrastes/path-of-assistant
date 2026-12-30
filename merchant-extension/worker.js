@@ -111,7 +111,7 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    const recover = ["1.13.4","1.13.5"].includes(reloadAttempt.version) ? ["tab","website","login"].includes(status)
+    const recover = ["1.13.4","1.13.5","1.13.6"].includes(reloadAttempt.version) ? ["tab","website","login"].includes(status)
       : reloadAttempt.version==="1.13.3" ? status==="tab"
       : ["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && status==="login";
     if (recover && autoPage && link?.path?.startsWith(poe2+"/")) {

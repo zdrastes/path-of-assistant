@@ -80,7 +80,8 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
   const unpricedList = sale.decision === "list" && !target;
   const decision = unpricedList ? "check" : sale.decision;
   const tone = { list: "text-emerald-300", skip: "text-rose-300", check: "text-amber-200" }[decision];
-  const headline = target && decision !== "skip"
+  const headline = protect!=null && target ? t("sale.reference", { price: amount(target.amount,target.currency) })
+    : target && decision !== "skip"
     ? t(decision === "list" ? "sale.list_at" : "sale.reference", { price: amount(target.amount, target.currency) })
     : reason?.local && model ? (ru ? "Ориентир ≈ " : "Estimate ≈ ") + amount(model.median, "ex")
     : !target && price ? (ru ? "По объявлениям ≈ " : "Listings ≈ ") + amount(price.median, price.currency)
@@ -121,7 +122,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
           <strong className={`text-sm ${tone}`}>{headline}</strong>
           <span className="text-[10px] text-[#bba797]">{target ? (ru ? "По объявлениям" : "Listings") : t("sale.local")}</span>
         </div>
-        {!sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
+        {protect==null && !sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>
       {reason && !!reason.previous_ex && !!reason.ex && (
         <p className="rounded border border-[#67472c] bg-[#2b1d0f] px-2 py-1 text-[#ffdb88]">
@@ -251,7 +252,11 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
             {ru ? "Совпадающие цены объединены. Отдельная сумма в целой валюте не подтверждена."
                 : "Matching tiers combined. No distinct whole-unit quote supported."}
           </p>}
-          {sale.ai && (
+          {protect!=null && sale.ai && sale.explanation && <details>
+            <summary className="cursor-pointer text-[#edc580]">{t("sale.ai")}</summary>
+            <p>{sale.explanation}</p>
+          </details>}
+          {sale.ai && protect==null && (
             <div className="border-t border-[#513822] pt-1.5">
               <strong className="text-[#edc580]">{t("sale.ai")} · {sale.destination === "vendor" && !protect
                 ? (ru ? "Можно сдать обычному торговцу" : "Consider an NPC vendor")

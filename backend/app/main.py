@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state, wallet, craft_chain
+from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state, wallet, craft_chain, hero_budget
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -1134,6 +1134,7 @@ async def _sync_character(req: SyncLocalPoBRequest, expected=None):
             loaded_build=build,
         )
 
+    loot.request_refresh(_loot_dashboard)
     return {**build, "session": updated_session, "replaced_local_changes": replaced_local_changes}
 
 
@@ -2894,7 +2895,9 @@ def _loot_dashboard():
     view.update(league=league, hero=build.get("title"), brain=len(poe2brain.bases()),
                 level=int(build.get("level") or 0), **loot.status(),
                 groups=loot.highlights(build, guide, data, overlay_hub.sale_history.read(), league, now))
-    view["groups"]["route"] = upgrade_routes.active((session or {}).get("id"),league,build)
+    sid = (session or {}).get("id")
+    goals = hero_budget.targets(sid,league,build)
+    view["groups"]["route"] = upgrade_routes.active(sid,league,build) if goals is None else goals
     return view
 
 
@@ -3009,7 +3012,7 @@ def _panel_context(request):
     if not hero.get("id") or not league:
         raise HTTPException(409,"profile")
     scope = hashlib.sha256((hero["id"]+"\\n"+league).encode()).hexdigest()[:32]
-    return scope,league,data
+    return scope,league,dict(data,hero_context=hero_budget.context(hero["id"],league,hero.get("loaded_build") or {}))
 
 
 def _with_chains(league,data,book):
@@ -3113,7 +3116,7 @@ def session_actions_endpoint(request: Request):
     xml = read_build_xml(build)
     revision = _hero_revision(hero,xml) if xml else None
     return dict(session_actions.dashboard(data,analysis,league,history=overlay_hub.sale_history.read()),hero=build.get("title"),
-                revision=revision, saved_route=upgrade_routes.selected(hero.get("id"),league,revision))
+                revision=revision, saved_route=hero_budget.selected(hero.get("id"),league,revision,build))
 
 
 def _hero_revision(hero,xml):
@@ -3144,16 +3147,20 @@ def plan_routes(request: Request, req: upgrade_routes.Plan):
 
 
 @app.post("/api/upgrade-routes/save", dependencies=[Depends(_same_site_request)])
-def save_upgrade_route(request: Request, req: upgrade_routes.SavedRoute):
+def save_upgrade_route(request: Request, req: hero_budget.Plan):
     merchant.guard_local(request)
-    sid, _, _, _ = _route_context(req.revision)
+    sid, build, _, _ = _route_context(req.revision)
     with merchant.store.lock:
         data = merchant.store.load()
     league = cached_league() or (data.get("stash") or {}).get("league") or data.get("league")
     if not league or req.league != league:
         raise HTTPException(409, "league")
     try:
-        return upgrade_routes.selected(sid,league,req.revision,req)
+        result = hero_budget.selected(sid,league,req.revision,build,req)
+        if result is None:
+            upgrade_routes.save(sid,league,{})
+        loot.request_refresh(_loot_dashboard)
+        return result
     except ValueError:
         raise HTTPException(422, "route")
     except OSError:
@@ -3166,7 +3173,9 @@ def route_filter(request: Request, req: upgrade_routes.Goals):
     sid, build, _, _ = _route_context(req.revision)
     with merchant.store.lock:
         data = merchant.store.load()
-    league = (data.get("stash") or {}).get("league") or data.get("league") or cached_league()
+    league = cached_league() or (data.get("stash") or {}).get("league") or data.get("league")
+    if league and hero_budget.targets(sid,league,build) is not None:
+        raise HTTPException(409,"saved route")
     if not league:
         raise HTTPException(409,"league")
     try:

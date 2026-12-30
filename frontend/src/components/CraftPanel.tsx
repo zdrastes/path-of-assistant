@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { recordTiming, timingStart, usePaintTiming, type TimingStart } from "@/lib/appraisalTimings";
 import { Hammer, Loader2, Pencil, Square, X } from "lucide-react";
-import { streamChat, type CraftResult, type CraftSpec, type MobalyticsItem } from "@/lib/api";
+import type { CraftSnapshot } from "@/lib/findAdvice";
+import { streamChat, type CraftSpec, type MobalyticsItem } from "@/lib/api";
 import CraftDecision from "./CraftDecision";
 import { material } from "./CraftCalculator";
 import { useI18n } from "@/lib/i18n";
@@ -16,7 +17,7 @@ export function useCraftPlan(profile: string) {
   const { lang } = useI18n();
   const [form, setForm] = useState(blank);
   const [answer, setAnswer] = useState("");
-  const [result, setResult] = useState<(CraftResult & { retryAt: number }) | null>(null);
+  const [result, setResult] = useState<(CraftSnapshot & { retryAt: number }) | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(true);
@@ -92,7 +93,7 @@ export function useCraftPlan(profile: string) {
             setStatus(event.craft_status);
           }
           if (profit && event.craft_result) {
-            setResult({ ...event.craft_result, retryAt: Date.now() + event.craft_result.retry * 1000 });
+            setResult({ ...event.craft_result, forItem:input.item, forProfile:profile, calculatedAt:Date.now(), retryAt: Date.now() + event.craft_result.retry * 1000 });
           }
           text += event.text;
           setAnswer(text);

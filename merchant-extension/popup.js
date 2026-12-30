@@ -52,6 +52,7 @@ async function render(status) {
       (data.detailCount ? "С данными предмета за последнюю проверку · " + data.detailCount : "Получены только строки истории без характеристик."),
     data.link && data.lastHistory && data.historyCount>data.detailCount &&
       ("Без свойств · "+(data.historyCount-data.detailCount)+". Для таких продаж проверьте привязку в истории крафта."),
+    data.link && data.historyPartial && "Часть продаж ещё не сверена. Проверьте расходы и резерв в разделе «Сундук → Капитал».",
     data.historyError && ("Продажи · " + statuses[data.historyError]),
     data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
       (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") +

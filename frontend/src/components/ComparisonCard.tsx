@@ -1,5 +1,6 @@
 "use client";
 
+import type { CraftSnapshot } from "@/lib/findAdvice";
 import { QuickVerdict } from "./Economy";
 
 import { AlertTriangle, CheckCircle2, Loader2, Shield, Sparkles, Trash2 } from "lucide-react";
@@ -12,6 +13,7 @@ import ItemSaleSection from "./ItemSaleSection";
 import JewelSocketList from "./JewelSocketList";
 
 interface ComparisonCardProps {
+  craftSnapshot?: CraftSnapshot | null;
   comparison: OverlayComparisonResult;
   /** The copied text of the item. */
   rawText: string;
@@ -72,6 +74,7 @@ function verdictStyle(verdict: OverlayComparisonResult["verdict"]): {
 /** Item comparison against the equipped gear: shared by the overlay and the main app. */
 export default function ComparisonCard({
   comparison,
+  craftSnapshot,
   rawText,
   pendingTimedOut,
   isEquipping,
@@ -148,7 +151,7 @@ export default function ComparisonCard({
   );
   return (
     <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
-      <QuickVerdict data={comparison} ru={lang === "ru"} />
+      <QuickVerdict data={comparison} craft={craftSnapshot} text={rawText} ru={lang === "ru"} />
       <div className={compact ? "hidden" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className={itemOnly ? "hidden" : "flex items-center gap-2"}>
           <span

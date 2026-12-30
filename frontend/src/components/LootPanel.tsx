@@ -123,6 +123,18 @@ export default function LootPanel({revision}: {revision:number}) {
     return () => ctl.abort();
   }, [revision,version]);
   useEffect(() => {
+    let timer:number|undefined;
+    const changed=()=>{
+      window.clearTimeout(timer);
+      timer=window.setTimeout(()=>refresh(n=>n+1),500);
+    };
+    window.addEventListener("route-update",changed);
+    return ()=>{
+      window.clearTimeout(timer);
+      window.removeEventListener("route-update",changed);
+    };
+  },[]);
+  useEffect(() => {
     if (!view) return;
     const id = window.setInterval(() => {
       if (!document.hidden) refresh(n => n+1);

@@ -179,6 +179,8 @@ def report(league, data, panel, rates, change=None, *, now=None):
         db.execute("INSERT OR IGNORE INTO preferences VALUES (?,0,0)",(league,))
         _sync(db,league,data,panel,now,book,stamps)
         edit = _manual(db,league,change,book,now) if change is not None else None
+        from app.hero_budget import reserves
+        reserved = reserves(db,data.get("hero_context"))
         reserve,goal = db.execute("SELECT reserve,goal FROM preferences WHERE league=?",(league,)).fetchone()
         events = [dict(r) for r in db.execute("""SELECT id,source,kind,currency,amount,at,received,rate,item
             FROM wallet WHERE league=? AND at<=? ORDER BY at DESC, (source='manual') DESC,
@@ -227,6 +229,7 @@ def report(league, data, panel, rates, change=None, *, now=None):
                              rate_at=stamps.get(name) if rate else None))
     if any(not row["rate"] and row["lower"]<0 for row in balances):
         lower = 0
-    return dict(league=league,at=now,total_ex=total,lower_ex=max(0,lower),reserve=reserve,goal=goal,
+    return dict(league=league,at=now,total_ex=total,lower_ex=max(0,lower),reserve=reserve+sum(s["cost"] for s in reserved),goal=goal,
+                manual_reserve=reserve,route_reserve=reserved,
                 spent=spent,partial=partial or bool(unknown) or not balances,balances=balances,
                 events=events,unknown=unknown,gaps=gaps,allocation_rows=allocation_rows)

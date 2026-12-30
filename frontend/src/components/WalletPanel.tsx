@@ -21,8 +21,10 @@ export function useWallet(brief:boolean,context?:string){
     }
     void read();
     const timer=setInterval(read,30000);
+    const bus=typeof BroadcastChannel!=="undefined"?new BroadcastChannel("poa-route"):null;
+    if(bus)bus.onmessage=()=>{set(undefined);void read();};
     window.addEventListener("wallet-update",read);
-    return ()=>{clearInterval(timer);controller?.abort();window.removeEventListener("wallet-update",read);};
+    return ()=>{bus?.close();clearInterval(timer);controller?.abort();window.removeEventListener("wallet-update",read);};
   },[brief,context]);
   return book;
 }
@@ -61,6 +63,8 @@ function Book({w,ru}:{w:Wallet;ru:boolean}){
   return <details className="space-y-2 rounded border border-[#624326] bg-[#170e0b] p-2 text-xs">
     <summary className="cursor-pointer font-semibold text-[#ffe0a6]">{t("Капитал","Capital")} · {n(w.total_ex)} ex {w.partial?"≈":""} · {t("Свободно","Free")} {n(b.free)} ex</summary>
     <p>{w.league} · {date(w.at)}</p>
+    {w.route_reserve?.map(s=><p key={s.slot}>{s.base} · {n(s.cost)} ex · {s.needs.length?t("Нужно для ","Required for ")+s.needs.join(", "):s.source==="buy"?t("Покупка по маршруту","Planned purchase"):t("Материалы","Materials")}</p>)}
+    {!!w.route_reserve?.length&&<p>{t("Ручной резерв добавляется отдельно","Manual reserve added separately")} · {n(w.manual_reserve??0)} ex</p>}
     <p className="text-[#ffdb95]">{t("Резерв","Reserve")} {n(w.reserve)} · {t("Цель","Goal")} {n(w.goal)} · {t("Лимит на вещь","Item limit")} {n(b.free*.2)} ex</p>
     {w.partial&&<p className="text-amber-200">{t("Итог неполный. Для лимита подтвердите остатки в сундуке или вручную. При споре берём меньшую сумму.","Partial total. Confirm balances for the limit. The lower disputed amount is used.")}</p>}
     {w.balances.some(r=>r.currency==="craft-ex"&&r.amount<0)&&<p>{t("craft-ex — общие расходы в эквиваленте ex. После сверки всех материалов запишите для craft-ex остаток 0.","craft-ex tracks combined costs. After reconciling all materials set its balance to 0.")}</p>}
@@ -75,7 +79,7 @@ function Book({w,ru}:{w:Wallet;ru:boolean}){
     </select>
     <form key={kind} className="grid grid-cols-2 gap-1" onSubmit={e=>{e.preventDefault();void save(e.currentTarget);}}>
       {kind==="settings"?<>
-        <label>{t("Резерв, ex","Reserve, ex")}<input className={field} name="reserve" type="number" step="any" min={0} required defaultValue={w.reserve}/></label>
+        <label>{t("Резерв, ex","Reserve, ex")}<input className={field} name="reserve" type="number" step="any" min={0} required defaultValue={w.manual_reserve??w.reserve}/></label>
         <label>{t("Цель, ex","Goal, ex")}<input className={field} name="goal" type="number" step="any" min={0} required defaultValue={w.goal}/></label>
       </>:<>
         <input className={field} aria-label={t("Валюта","Currency")} name="currency" defaultValue="exalted" list="wallet-codes" required/>

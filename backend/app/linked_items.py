@@ -14,8 +14,8 @@ KEYS=("TotalEHP","Life","EnergyShield","BlockChance","FireResist","ColdResist","
 def summary(state):
     row=next((r for r in state["attacks"] if r["main"]),None)
     raw=state["raw"]
-    short={k:round(raw["Req"+k]-raw[k]) for k in ("Str","Dex","Int")
-           if k in raw and raw.get("Req"+k,0)>raw[k]}
+    short={k:round(raw["Req"+k]-raw.get(k,0)) for k in ("Str","Dex","Int")
+           if raw.get("Req"+k,0)>raw.get(k,0)}
     for key in ("SpiritUnreserved","LifeUnreserved","ManaUnreserved"):
         if raw.get(key,0)<0:
             short[key]=-raw[key]
@@ -57,7 +57,7 @@ def sequence(xml,steps,level,engine=None):
             row["short"]["Level"]=level_gap
         if row["short"] or (report and not report.get("after")):
             row["dps"]=None
-        result.append(dict(**row,slot=slot,lost=report.get("lost_offhand"),
+        result.append(dict(**row,slot=slot,lost=report.get("lost_offhand"),changed=bool(report.get("changed")),
                            supports=report.get("supports",[]),rejected=report.get("rejected",[])))
     return dict(steps=result,ready=all(s["dps"] and not s["short"] for s in result))
 

@@ -5,6 +5,12 @@ import { API_BASE, type MarketTrend, type OverlayComparisonResult } from "@/lib/
 import { useI18n } from "@/lib/i18n";
 
 import {MarketFollow,type Job} from "./MarketFollow";
+import { findAdvice, matchingCraft, type CraftSnapshot } from "@/lib/findAdvice";
+import { chooseRoute, type RouteOption } from "@/lib/craftAlternatives";
+import { allowance } from "@/lib/wallet";
+import { useWallet } from "./WalletPanel";
+import { useChains } from "./CraftHistory";
+import { material } from "./CraftCalculator";
 import { VisiblePrice } from "./ItemSaleSection";
 import { AppraisalQuality, TimingReport, type Quality } from "./AppraisalQuality";
 
@@ -50,30 +56,63 @@ export function Trend({ data, ru }: { data?: MarketTrend | null; ru: boolean }) 
   </div>;
 }
 
-export function QuickVerdict({ data, ru }: { data: OverlayComparisonResult; ru: boolean }) {
-  const { sale, goal_fit: fit, verdict, deltas } = data;
-  if (!sale && !fit) return null;
+type AdviceProps = {data:OverlayComparisonResult;ru:boolean;text:string;craft?:CraftSnapshot|null};
+
+export function QuickVerdict(props:AdviceProps) {
+  const {data,craft,text}=props;
+  if (!data.sale && !data.goal_fit) return null;
+  const exact=matchingCraft(craft,text,data.session_id,data.sale?.market?.league);
+  return exact ? <BudgetVerdict {...props} craft={exact}/> : <Advice {...props}/>;
+}
+
+// Only an exact, recent Alt+Q result needs the local ledger. Price and PoB render independently.
+function BudgetVerdict({data,craft,text,ru}:AdviceProps & {craft:CraftSnapshot}) {
+  const w=useWallet(true,craft.league);
+  const {book,current,error}=useChains(craft,w,false);
+  const [expired,setExpired]=useState(0);
+  useEffect(()=>{
+    const timer=setTimeout(()=>setExpired(craft.calculatedAt),Math.max(0,craft.calculatedAt+300000-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[craft.calculatedAt]);
+  const budget=w && !error && w.league===craft.league && w.scope===book?.scope &&
+    expired!==craft.calculatedAt && matchingCraft(craft,text,data.session_id,w.league)
+    ? allowance(w,current?.id??craft.source?.budget_key):null;
+  const eligible=budget && (!current||(!current.pending&&current.cost!=null&&current.cost===budget.spent));
+  const route=eligible ? chooseRoute(craft.alternatives,budget.left,budget.free) : undefined;
+  // A more valuable current listing raises the opportunity cost of using this item.
+  const currentPrice=data.sale?.price_reason?.ex;
+  const delta=Math.max(0,(currentPrice??0)-(craft.alternatives?.base??0));
+  const adjusted=route && budget?.left!=null && route.exposure+delta<=budget.left && route.ev>delta
+    ? {...route,ev:route.ev-delta}:undefined;
+  return <Advice data={data} ru={ru} route={adjusted}/>;
+}
+
+function Advice({data,ru,route}:{data:OverlayComparisonResult;ru:boolean;route?:RouteOption}) {
+  const { sale, goal_fit: fit, deltas } = data;
   const t = (a: string,b: string) => ru ? a : b;
   const dps = deltas.character;
-  const outlook = sale?.outlook;
-  const quick = outlook?.tiers.quick;
-  const price = sale?.market?.plans?.market;
-  const npc = sale?.decision === "skip" && quick?.chance === "low" && (outlook?.sample ?? 0) >= 10 &&
-    quick.trials >= 3 && !quick.wins && price?.currency === "regal" && price.amount <= 1 && verdict === "downgrade" && !fit;
-  const [label, color] = data.pob_pending ? [t("Считаю в PoB…","Checking PoB…"),"text-white"]
-    : data.weapon_pending ? [t("Примеряю оружие…","Trying weapon…"),"text-white"]
-    : verdict === "upgrade" && !data.character_pending ? [t("Надеть","Equip"),"text-emerald-300"]
-    : (fit?.percent ?? 0) >= 75 ? [t("Оставить для гайда","Keep for guide"),"text-sky-300"]
-    : sale?.pending || data.character_pending ? [t("Сравниваю…","Comparing…"),"text-white"]
-    : (sale?.margin ?? 0) > 0 ? [t("Проверить крафт","Check craft") + " · Alt+Q","text-purple-300"]
-    : sale?.decision === "list" && price ? [t("Выставить","List"),"text-yellow-300"]
-    : npc ? [t("Предложить NPC","Check NPC offer"),"text-rose-300"]
-    : [t("Нужна проверка","Check item"),"text-white"];
-  return <div className="rounded border border-[#483124] bg-[#180f0d] px-2.5 py-1.5 text-xs text-[#decebb]">
-    <div className="flex flex-wrap justify-between gap-1"><strong className={color}>{label}</strong>
-      {dps?.dps_before != null && dps.dps_after != null && <span>{dps.weapon && Object.keys(dps.weapon.short).length ? t("Потенциал","Potential") : "DPS"} {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</span>}</div>
+  const action=findAdvice(data,route);
+  const [label,reason,color]={
+    pending:[t("Сравниваю…","Comparing…"),t("Жду данные PoB2 или уточнение цены.","Waiting for PoB2 or updated prices."),"text-white"],
+    hero:[t("Оставить герою","Keep for your hero"),t("Примерка показывает улучшение.","The swap improves this build."),"text-emerald-300"],
+    try:[t("Проверить примерку","Review the swap"),t("Возможен прирост. Проверьте требования и умение.","Potential upgrade. Check requirements and skill."),"text-sky-300"],
+    guide:[t("Оставить для гайда","Keep for guide"),t("Совпало от 75% целей гайда.","Matches at least 75% of guide goals."),"text-sky-300"],
+    craft:[t("Крафт · Alt+Q","Craft · Alt+Q"),t("Ожидаемая выгода выше продажи. Риск в лимите.","Expected gain beats selling now. Risk fits the limit."),"text-purple-300"],
+    checkCraft:[t("Проверить крафт · Alt+Q","Check craft · Alt+Q"),t("Уточните стоимость, риск и остаток лимита до траты валюты.","Verify costs, risk and remaining budget before spending."),"text-purple-300"],
+    market:[t("Выставить на рынок","List on the market"),t("Есть цена и признаки спроса. Продажа за сутки не гарантирована.","Price and demand signals available. A sale in 24h is not guaranteed."),"text-yellow-300"],
+    vendor:[t("Сдать торговцу NPC","Sell to NPC"),t("Нет улучшения и быстрых продаж даже при низкой цене.","No upgrade or quick sales even at a low price."),"text-rose-300"],
+    review:[t("Отложить","Set aside"),t("Перепроверьте цену и спрос через Alt+E.","Recheck price and demand with Alt+E."),"text-amber-200"],
+  }[action];
+  const craftable=sale?.craft && !["locked","unique"].includes(sale.craft.status);
+  return <div data-find-advice={action} className="rounded border border-[#483124] bg-[#180f0d] px-2.5 py-1.5 text-xs text-[#decebb]">
+    <strong className={color}>{label}</strong>
+    <p className="text-[11px]">{reason}</p>
+    {dps && !dps.attack_unavailable && dps.dps_before!=null && dps.dps_after!=null &&
+      <p>{dps.weapon && Object.keys(dps.weapon.short).length ? t("Потенциал","Potential") : "DPS"} {Math.round(dps.dps_before)} → {Math.round(dps.dps_after)}</p>}
     {sale && <VisiblePrice sale={sale} ru={ru} />}
-    {!!sale?.margin && <p className="text-purple-200">{t("Крафт по сохранённым ценам","Craft at saved prices")} ≈ +{Number(sale.margin.toPrecision(3))} ex</p>}
+    {route ? <p className="text-purple-200">{route.kind==="rune"?route.target:material(route.unit,ru)} · {t("в среднем","expected")} +{Number(route.ev.toPrecision(3))} ex</p>
+      : (sale?.margin??0)>0 ? <p className="text-purple-200">{t("Крафт по архиву, до проверки риска","Saved craft before risk check")} ≈ +{Number(sale!.margin!.toPrecision(3))} ex</p>
+      : craftable && action!=="checkCraft" && action!=="vendor" && <p className="text-[#cbb5a1]">{t("Варианты крафта · Alt+Q","Craft options · Alt+Q")}</p>}
     {fit && <details><summary className="cursor-pointer">{t("Гайд","Guide")} · {fit.percent == null ? "—" : fit.percent + "%"} · {fit.name}</summary>
       <p>{t("Совпало","Matched")} {fit.matched}/{fit.total} · {t("частично","partial")} {fit.partial} · {t("без оценки","unknown")} {fit.ignored}</p>
       {fit.missing.map((s,i) => <p key={i}>− {s}</p>)}</details>}

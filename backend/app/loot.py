@@ -2,6 +2,7 @@
 from collections import Counter
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,36 @@ GENERATE = threading.Lock()
 last_error = None
 LOCK = threading.Lock()
 DAY = 86400
+_refresh_lock = threading.Lock()
+_refresh_worker = None
+_requested = None
+
+
+def request_refresh(dashboard):
+    """Coalesce bursts from PoB, purchases and quote updates off the request path."""
+    global _requested, _refresh_worker
+    with _refresh_lock:
+        _requested = dashboard
+        if _refresh_worker is None:
+            _refresh_worker = threading.Thread(target=_refresh, name="filter-refresh", daemon=True)
+            _refresh_worker.start()
+        return _refresh_worker
+
+
+def _refresh():
+    global _requested, _refresh_worker
+    while True:
+        time.sleep(.15)
+        with _refresh_lock:
+            dashboard, _requested = _requested, None
+        try:
+            update(dashboard, background=True)
+        except Exception:
+            logging.getLogger(__name__).debug("Adaptive filter refresh postponed", exc_info=True)
+        with _refresh_lock:
+            if _requested is None:
+                _refresh_worker = None
+                return
 
 
 def game_folder():
@@ -184,10 +215,20 @@ def render_filter(groups, strictness="Semi-Strict", level=0):
     return b"# POA-SHA256 " + hashlib.sha256(body).hexdigest().encode() + b"\n" + body
 
 
-def _replace(path, payload):
+def _replace(path, payload, *, check=False, previous=None):
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         file = Path(temp) / "new.tmp"
         file.write_bytes(payload)
+        if check:
+            if previous is None:
+                # Atomic create only. Never clobber a file created while rendering.
+                if os.name == "nt":
+                    file.rename(path)  # Windows rename fails when the target exists.
+                else:
+                    os.link(file, path)
+                return
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != previous:
+                raise FileExistsError("Concurrent edit")
         file.replace(path)
 
 
@@ -197,7 +238,10 @@ def save_filter(groups, strictness="Semi-Strict", level=0):
         raise FileNotFoundError("Game directory unavailable")
     path = folder / FILTER_NAME
     payload = render_filter(groups, strictness, level)
+    if len(payload) > 1_000_000:
+        raise ValueError("Filter exceeds watcher limit")
     with LOCK:
+        previous = None
         if path.is_symlink():
             raise FileExistsError("Custom file")
         if path.exists():
@@ -210,9 +254,7 @@ def save_filter(groups, strictness="Semi-Strict", level=0):
             if header != b"# POA-SHA256 " + hashlib.sha256(body).hexdigest().encode():
                 raise FileExistsError("Custom file")
             _replace(poe2brain.DATA / "previous-adaptive.filter", previous)
-            if path.is_symlink() or path.read_bytes() != previous:
-                raise FileExistsError("Concurrent edit")
-        _replace(path, payload)
+        _replace(path, payload, check=True, previous=previous)
 
 
 def settings():

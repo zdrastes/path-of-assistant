@@ -1138,6 +1138,7 @@ export default function OverlayHUD() {
         <ProfileSummary state={state} />
         <ComparisonCard
           comparison={comparison}
+          craftSnapshot={craftPlan.busy || craftPlan.error || craftPlan.cached ? null : craftPlan.result}
           rawText={comparisonRaw}
           pendingTimedOut={pendingTimedOut}
           isEquipping={isEquipping}
