@@ -3096,9 +3096,12 @@ async def update_wallet(request: Request, change: wallet.Change, scope: str):
 
 @app.get("/api/panels", dependencies=[Depends(_same_site_request)])
 def panel_status(request: Request, brief: bool=False):
-    state = panel_state.apply(*_panel_context(request))
+    scope,league,data = _panel_context(request)
+    state = panel_state.apply(scope,league,data)
     if brief:
         return {key:state[key] for key in ("scope","version")}
+    from app.merchant_age import report
+    state["aging"] = report(data,league,state.get("merchant"),time.time())
     state.pop("history",None)
     return state
 

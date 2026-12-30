@@ -134,7 +134,7 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
       <div>
         <div className="flex items-baseline justify-between gap-2">
           <strong className={`text-sm ${tone}`}>{headline}</strong>
-          <span className="text-[10px] text-[#bba797]">{target ? (ru ? "По объявлениям" : "Listings") : t("sale.local")}</span>
+          <span className="text-[10px] text-[#bba797]">{target || (market?.reference_issue && !reason?.local) ? (ru ? "По объявлениям" : "Listings") : t("sale.local")}</span>
         </div>
         {protect==null && !sale.ai && !unpricedList && <p className="mt-0.5">{sale.explanation || (value && t(`value.reason_${value.reason}`))}</p>}
       </div>

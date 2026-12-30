@@ -29,6 +29,8 @@ test("actual sale and compact cards do not promote the contested median", () => 
   const sale = {decision:"check",pending:false,market,price_reason:{local:false,count:8,sellers:8,wide:true,weak:true}};
   const html = renderToStaticMarkup(React.createElement(ItemSaleSection,{sale,locStat:s=>s}));
   assert.match(html, /No reliable price/);
+  assert.match(html, />Listings<\/span>/);
+  assert.doesNotMatch(html, />Local estimate</);
   assert.match(html, /data-lower-quotes="true"[^>]*>Lower-priced comparable offers · 5–10 chaos · Sellers: 2 · not a sale price/);
   assert.match(html, /352\.36 exalted/); // descriptive median remains in evidence
   assert.doesNotMatch(html, /data-target=|data-outlook|data-discount/);
