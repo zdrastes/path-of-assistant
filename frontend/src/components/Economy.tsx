@@ -8,7 +8,9 @@ import {MarketFollow,type Job} from "./MarketFollow";
 import { VisiblePrice } from "./ItemSaleSection";
 import { AppraisalQuality, TimingReport, type Quality } from "./AppraisalQuality";
 
-interface Summary {
+import EconomyDetails, {type Details} from "./EconomyDetails";
+
+interface Summary extends Details {
   quality?: Quality;
   daily:{date:string;income:number;spent:number;sold:number;unknown:number}[];
   materials:[string,number][];median:number|null;within_day:number;watches:Job[];
@@ -122,6 +124,7 @@ export function Economy() {
         <p className="text-[11px] text-[#c1a58d]">{t("По текущим курсам. Вычтены только подтверждённые расходы Alt+Q.","Current rates. Only confirmed Alt+Q costs deducted.")}</p>
         {(data.partial || data.unknown > 0 || !data.synced) && <p className="text-amber-300">{t("Данные неполные. Без курса","Partial data. Unpriced sales")} · {data.unknown}</p>}
       </div>
+      <EconomyDetails data={data} ru={ru}/>
       {data.quality && <AppraisalQuality data={data.quality} ru={ru}/>}
       <div className={box}>
         <h4 className="font-semibold text-[#edc580]">{t("Динамика объявлений","Listing changes")}</h4>

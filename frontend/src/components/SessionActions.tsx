@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState} from "react";
+import UpgradeRoutes from "./UpgradeRoutes";
 import {API_BASE} from "@/lib/api";
 
 type Action={kind:"flip"|"upgrade"|"raise"|"lower"|"craft"|"remove";name?:string;base:string;at:number;
@@ -86,6 +87,7 @@ export default function SessionActions({ru,revision}:{ru:boolean;revision:number
         {a.url&&/^https:\/\/(www\.|ru\.)?pathofexile2?\.com\//.test(a.url)&&<a className="ml-1 underline" href={a.url} target="_blank" rel="noreferrer">Trade ↗</a>}</p>
       </div>)}
       {!data.actions.length&&<p>{t("Нет проверенных вариантов. Учитываются уже полученные объявления.","No qualified ideas in recent listings.")}</p>}
+      {data.revision&&<UpgradeRoutes key={"routes"+data.revision} revision={data.revision} ru={ru}/>}
       <PairTrial key={data.revision} ru={ru} data={data}/>
     </div>
   </details>;

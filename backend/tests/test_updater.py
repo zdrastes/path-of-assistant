@@ -102,6 +102,14 @@ def test_safe_extract_rejects_traversal_and_symlinks(tmp_path):
 
 def test_zip_update_is_undone_when_a_file_cannot_be_replaced(tmp_path, monkeypatch):
     (tmp_path / "backend" / "app").mkdir(parents=True)
+    protected = {name:name.encode() for name in (
+        "backend/data/sessions.db", "pob_builds/hero.xml", "backend/data/sale_history.merchant.json",
+        "backend/data/sale_history.json", "backend/data/trade_price_state.craft.sqlite3",
+        "backend/data/craft_weights.local.json", "merchant-extension/worker.js", "data/guide.json", "data/chat.json")}
+    for name,value in protected.items():
+        path=tmp_path/name
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(value)
     (tmp_path / "backend" / "app" / "main.py").write_bytes(b"old main")
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "package.json").write_bytes(b"old package")
@@ -119,7 +127,7 @@ def test_zip_update_is_undone_when_a_file_cannot_be_replaced(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="was undone"):
         updater._safe_extract_and_apply_zip(payload, tmp_path)
     files = {f.relative_to(tmp_path).as_posix(): f.read_bytes() for f in tmp_path.rglob("*") if f.is_file()}
-    assert files == {"backend/app/main.py": b"old main", "frontend/package.json": b"old package"}
+    assert files == {**protected, "backend/app/main.py": b"old main", "frontend/package.json": b"old package"}
 
 
 def test_zip_update_removes_frontend_sources_the_release_dropped(tmp_path):

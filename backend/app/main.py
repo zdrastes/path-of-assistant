@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial, linked_items, session_actions
+from app import weapon_trial, linked_items, session_actions, upgrade_routes
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -172,6 +172,7 @@ async def lifespan(_app: FastAPI):
         pob_engine.shutdown()
         weapon_trial.engine.shutdown()
         linked_items.worker.shutdown()
+        upgrade_routes.extra.shutdown()
         cancel_sign_in()
         await cache.close()
 
@@ -2866,6 +2867,7 @@ def _loot_dashboard():
     view.update(league=league, hero=build.get("title"), brain=len(poe2brain.bases()),
                 level=int(build.get("level") or 0), **loot.status(),
                 groups=loot.highlights(build, guide, data, overlay_hub.sale_history.read(), league, now))
+    view["groups"]["route"] = upgrade_routes.active((session or {}).get("id"),league,build)
     return view
 
 
@@ -2947,6 +2949,7 @@ async def install_loot_filter(request: Request, options: FilterOptions | None = 
 
 
 class CraftOutput(BaseModel):
+    signature: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     level: int = Field(ge=1,le=100)
     rarity: str = Field(pattern=r"^(normal|magic|rare)$")
     mods: list[merchant.Text] = Field(max_length=20)
@@ -2984,6 +2987,49 @@ def session_actions_endpoint(request: Request):
 
 def _hero_revision(hero,xml):
     return hashlib.sha256((hero["id"]+"\n"+xml).encode()).hexdigest()[:16]
+
+
+def _route_context(revision):
+    hero = _resolve_active_overlay_session() or {}
+    build = hero.get("loaded_build") or {}
+    xml = read_build_xml(build)
+    if not xml or _hero_revision(hero,xml)!=revision:
+        raise HTTPException(409,"profile")
+    return hero["id"], build, xml, session_store.get_guide(hero)
+
+
+@app.post("/api/upgrade-routes", dependencies=[Depends(_same_site_request)])
+def plan_routes(request: Request, req: upgrade_routes.Plan):
+    merchant.guard_local(request)
+    context = _route_context(req.revision)
+    _, build, xml, guide = context
+    try:
+        result = upgrade_routes.calculate(xml, build, guide, req, _english_item_text)
+    except ValueError:
+        raise HTTPException(422,"item")
+    if _route_context(req.revision)!=context:
+        raise HTTPException(409,"profile")
+    return result
+
+
+@app.post("/api/upgrade-routes/filter", dependencies=[Depends(_same_site_request)])
+def route_filter(request: Request, req: upgrade_routes.Goals):
+    merchant.guard_local(request)
+    sid, build, _, _ = _route_context(req.revision)
+    with merchant.store.lock:
+        data = merchant.store.load()
+    league = (data.get("stash") or {}).get("league") or data.get("league") or cached_league()
+    if not league:
+        raise HTTPException(409,"league")
+    try:
+        upgrade_routes.save(sid,league,req.targets)
+    except ValueError:
+        raise HTTPException(422,"base")
+    try:
+        updated = loot.update(_loot_dashboard,background=True)
+    except (OSError,ValueError):
+        return {"status":"preserved"}
+    return {"status":"updated" if updated else "manual"}
 
 
 class PairRequest(BaseModel):

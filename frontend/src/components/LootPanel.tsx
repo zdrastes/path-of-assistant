@@ -21,7 +21,7 @@ interface View {
   installed: boolean; filter_name: string; brain: number; hero?: string; level: number;
   strictness: string; levels: string[]; available: string[]; automatic: boolean;
   modified: number | null; filter_error: string | null;
-  groups: Record<"craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]> & {windows?:Record<string,{low:number; high:number; estimated:boolean}>};
+  groups: Record<"route" | "craft" | "liquid" | "sold" | "market" | "guide" | "hero", string[]> & {windows?:Record<string,{low:number; high:number; estimated:boolean}>};
 }
 
 // Examples refer to the pinned NeverSink PoE 2 1.0.3b templates.
@@ -224,6 +224,7 @@ export default function LootPanel({revision}: {revision:number}) {
             <strong>{t("Белые базы · лучший диапазон из проверенных","Normal bases · best tested range")}</strong>
             {Object.entries(view.groups.windows).map(([base,w])=><p key={base}>{base} · ilvl {w.low}–{w.high}{w.estimated?" ≈":""}</p>)}
           </div>}
+          {!!view.groups.route?.length&&<p className="text-[#fff7a4]"><b>{t("Маршрут героя","Hero route")}</b> · {view.groups.route.join(" · ")}</p>}
           {(["craft","liquid","sold","market","guide","hero"] as const).map((key,i)=><div key={key}>
             <strong className={["text-purple-300","text-emerald-300","text-amber-300","text-orange-300","text-pink-300","text-sky-300"][i]}>
               {[t("Выгодный крафт · 6 ч","Positive craft EV · 6h"),t("Высокий спрос за 24 ч","High 24h demand"),

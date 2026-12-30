@@ -167,7 +167,7 @@ def render_filter(groups, strictness="Semi-Strict", level=0):
                       "    Rarity Normal", "    Corrupted False",
                       f"    ItemLevel >= {low}", f"    ItemLevel <= {high}",
                       "    SetBorderColor 100 255 245 255", "    SetFontSize 45"])
-    for key, rgb in COLORS.items():
+    for key, rgb in {"route":"255 247 164", **COLORS}.items():
         for base in groups.get(key, []):
             if base not in poe2brain.bases() or not BASE.fullmatch(base):
                 raise ValueError("Invalid base")

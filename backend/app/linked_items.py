@@ -8,7 +8,7 @@ from app.pob_engine import PobEngine
 
 worker=PobEngine()
 _gate=Lock()
-KEYS=("Life","EnergyShield","BlockChance","FireResist","ColdResist","LightningResist","ChaosResist")
+KEYS=("TotalEHP","Life","EnergyShield","BlockChance","FireResist","ColdResist","LightningResist","ChaosResist")
 
 
 def summary(state):
@@ -16,24 +16,28 @@ def summary(state):
     raw=state["raw"]
     short={k:round(raw["Req"+k]-raw[k]) for k in ("Str","Dex","Int")
            if k in raw and raw.get("Req"+k,0)>raw[k]}
+    for key in ("SpiritUnreserved","LifeUnreserved","ManaUnreserved"):
+        if raw.get(key,0)<0:
+            short[key]=-raw[key]
     return dict(skill=row["name"] if row else None,dps=(wt._dps(row) or None) if row and not short else None,
                 short=short,stats={k:round(raw[k],1) for k in KEYS if k in raw})
 
 
-def sequence(xml,steps,level):
+def sequence(xml,steps,level,engine=None):
+    engine=engine or worker
     result=[]
     worn={}
     level_gap=0
     for slot,text in steps:
         report={}
         if slot.startswith("Weapon 1"):
-            state=worker.attacks(xml)
-            trial=wt._trial(xml,text,slot,state,worker) if state else None
+            state=engine.attacks(xml)
+            trial=wt._trial(xml,text,slot,state,engine) if state else None
             if not trial:
                 return dict(steps=result,failed=slot)
             equipped,report=trial
         else:
-            equipped=worker.equip_item(xml,text,slot)
+            equipped=engine.equip_item(xml,text,slot)
         if not equipped:
             return dict(steps=result,failed=slot)
         xml=equipped["xml"]
@@ -43,7 +47,7 @@ def sequence(xml,steps,level):
         if slots.get(slot) in (None,"0") or any(slots.get(k)!=v for k,v in worn.items()):
             return dict(steps=result,failed=slot)
         worn[slot]=slots[slot]
-        after=worker.attacks(xml)
+        after=engine.attacks(xml)
         if not after:
             return dict(steps=result,failed=slot)
         row=summary(after)

@@ -165,6 +165,7 @@ local STAT_KEYS = {
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"FireResistTotal", "ColdResistTotal", "LightningResistTotal", "ChaosResistTotal",
 	"TotalEHP", "ManaRegen", "LifeRegen", "MovementSpeedMod",
+	"SpiritUnreserved", "LifeUnreserved", "ManaUnreserved",
 	"Str", "ReqStr", "Dex", "ReqDex", "Int", "ReqInt",
 }
 

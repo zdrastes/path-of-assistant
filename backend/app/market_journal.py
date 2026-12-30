@@ -71,7 +71,8 @@ def remember_margin(card):
         return
     preferred = (card.get("simulator") or {}).get("preferred") or {}
     margin = max([preferred.get("ev") or 0, 0] + [r.get("ev") or 0 for r in card.get("routes", [])])
-    if card.get("action") != "craft" or card.get("archive_age") or not margin:
+    if (card.get("action") != "craft" or card.get("archive_age") is not None or not margin
+            or card.get("estimated") or preferred.get("estimated")):
         return
     with closing(sqlite3.connect(craft_cache._path(), timeout=.05)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS profitable(league TEXT, base TEXT, at REAL, PRIMARY KEY(league,base))")
@@ -167,7 +168,7 @@ def expenses(league, entry=None):
                 from app.resale import normalized
                 db.execute("CREATE TABLE IF NOT EXISTS craft_outputs(id TEXT PRIMARY KEY, result TEXT)")
                 value = dict(level=output.level,rarity=output.rarity,baseline=output.baseline,
-                             rolls=normalized(output.mods))
+                             signature=getattr(output,"signature",None), rolls=normalized(output.mods))
                 db.execute("INSERT INTO craft_outputs VALUES(?,?)",(entry.id,json.dumps(value,allow_nan=False)))
         return db.execute("SELECT at, base, ex, material FROM costs WHERE league=? AND at>=? ORDER BY at DESC",
                           (league, time.time()-30*DAY)).fetchall()
@@ -271,7 +272,10 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
             categories[base] -= cost
     dates = sorted({at for at, *_ in costs if since<=at<=now} | {s["sold"] for s in sales}, reverse=True)
     daily_rows = [dict(date=d, **daily[d]) for d in dict.fromkeys(map(day,dates))]
-    return dict(league=league, days=days, count=len(sales), totals=totals, unknown=unknown,
+    from app.economy_details import audit, craft_report
+    return dict(audit=audit(receipts,matches,league,since,now),
+                realized=craft_report(receipts,costs,league,since,now),
+                league=league, days=days, count=len(sales), totals=totals, unknown=unknown,
                 daily=daily_rows, materials=materials.most_common(10),
                 median=statistics.median(elapsed) if elapsed else None, within_day=sum(t<=DAY for t in elapsed),
                 income=income, spent=spent, net=income-spent, timed=len(elapsed),
