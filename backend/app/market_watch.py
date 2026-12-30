@@ -141,10 +141,15 @@ async def run():
         for key in list(_watches):
             if _watches[key]["end"] <= now:
                 del _watches[key]
-        if not _watches or not trade_price.price_check_enabled() or trade_price._lock.locked():
+        if not trade_price.price_check_enabled() or trade_price._lock.locked():
             continue
-        job = min(_watches.values(),key=lambda j:j["due"])
-        if job["due"]>now:
+        job = min(_watches.values(),key=lambda j:j["due"],default=None)
+        if not job or job["due"]>now:
+            try:
+                from app import market_backfill, merchant
+                await market_backfill.tick(merchant.store)
+            except Exception:
+                logging.getLogger(__name__).debug("Background market catalogue unavailable")
             continue
         job["due"] = now+1200
         try:

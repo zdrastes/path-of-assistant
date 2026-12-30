@@ -109,7 +109,7 @@ class Index:
             family = group(base)
             pool = [(at,v) for at,q,v in sales if group(q["base"]) == family]
             if not p["corrupted"]:
-                matches = []
+                matches, base_pool = [], []
                 for at,q,v in self.extra[rarity, category(base)]:
                     if q["base"] != base:
                         continue
@@ -118,11 +118,15 @@ class Index:
                             continue
                         if q["rolls"].get("sockets", 0) != p["rolls"].get("sockets", 0):
                             continue
-                    elif len(p["rolls"]) < 2 or similarity(rm.utility(p["rolls"]), rm.utility(q["rolls"])) < .5:
-                        continue
+                    else:
+                        base_pool.append((at,v))
+                        if len(p["rolls"]) < 2 or similarity(rm.utility(p["rolls"]), rm.utility(q["rolls"])) < .5:
+                            continue
                     matches.append((at,v))
                 if len(matches) >= 3:
                     return reference("similar", matches)
+                if len(base_pool) >= 5:
+                    return reference("archive", base_pool)
             if not p["corrupted"] and rarity in ("rare", "magic"):
                 own = rm.utility(p.get("rolls") or {})
                 candidates, same_class = [], []

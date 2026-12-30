@@ -17,6 +17,10 @@ def foreground():
         _until = max(_until, time.monotonic() + .35)
 
 
+def idle_for(seconds):
+    return time.monotonic() >= _until + seconds
+
+
 def foreground_busy():
     return time.monotonic() < _until
 

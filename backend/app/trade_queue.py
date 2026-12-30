@@ -20,6 +20,10 @@ class Job:
     running: bool = False
 
 
+def busy():
+    return any(scope[0] is asyncio.get_running_loop() and jobs for scope, jobs in _queues.items())
+
+
 def abandoned():
     job = _active.get()
     return job is not None and not job.readers
