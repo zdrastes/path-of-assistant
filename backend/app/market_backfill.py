@@ -1,11 +1,12 @@
 """Opt-in gap filling through the ordinary price checker. One search per 15 min globally."""
 import asyncio
+import logging
 from collections import Counter
 from contextlib import closing
 import sqlite3
 import time
 
-from app import craft_cache, hot_priority, listing_priority, trade_queue
+from app import craft_cache, hot_priority, listing_priority, market_library, market_sources, trade_queue
 from app.tools import trade_price
 
 INTERVAL = 900
@@ -59,7 +60,26 @@ def prepare(store, now):
             return None
         data = store.load()
         analysis = store.analysis
-    return reserve(craft_cache._path(), gaps(data, analysis, now), now)
+    spec = reserve(craft_cache._path(), gaps(data, analysis, now), now)
+    return (spec, data.get("link"), data.get("account")) if spec else None
+
+
+def persist(store, scope, raw):
+    spec, link, account = scope
+    with store.lock:
+        data = store.load()
+    if (not data.get("paired") or data.get("link") != link or data.get("account") != account
+            or (data.get("stash") or {}).get("league") != spec["league"]
+            or (data.get("stash") or {}).get("partial")):
+        return 0
+    now = time.time()
+    # Persist exactly the fresh in-memory, seller-deduplicated window, not a
+    # cached summary lacking identity/exclusion evidence or a training quote.
+    observation = (raw.get("url"), raw.get("observed_at"))
+    if not observation[0] or not isinstance(observation[1],(int,float)) or not 0 <= now-observation[1] <= 900:
+        return 0
+    rates = {**market_sources.cached(spec["league"]), "exalted":1}
+    return market_library.remember(data, spec["league"], now, rates, observation=observation)
 
 
 def idle(store):
@@ -75,17 +95,23 @@ async def tick(store):
     # Keep one full interactive appraisal in reserve. The checker rechecks its disk state.
     if guard.state_error or guard.check_wait() or guard.wait_needed("search", 2) or guard.wait_needed("fetch", 4):
         return
-    spec = await asyncio.to_thread(prepare, store, time.time())
-    if not spec or not idle(store):
+    scope = await asyncio.to_thread(prepare, store, time.time())
+    if not scope or not idle(store):
         return
+    spec = scope[0]
     token = trade_queue.background.set(True)
     try:
         raw = await trade_price.price_check(spec)
     finally:
         trade_queue.background.reset(token)
-    if raw.get("error") or raw.get("partial_limit") or raw.get("league") != spec["league"]:
+    if (raw.get("error") or raw.get("partial_limit") or (raw.get("reliability") or {}).get("partial")
+            or raw.get("league") != spec["league"]):
         return
     await hot_priority.wait_for_idle()
-    # capture reads the anonymous market window, excluding the player's own listings.
-    # A broad search must not become a training example or a frozen craft quote.
+    # Do not let a failed or delayed model/merchant refresh discard a completed search.
+    saved = await asyncio.to_thread(persist, store, scope, raw)
+    if saved is None:
+        logging.getLogger(__name__).warning("Market backfill reference write unavailable")
+    else:
+        logging.getLogger(__name__).info("Market backfill anonymous asks: %d", saved)
     await asyncio.to_thread(store.capture, spec["league"])

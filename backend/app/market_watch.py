@@ -29,6 +29,19 @@ def delta(before, after):
                 cheaper=sum(before[k][0] == after[k][0] and before[k][1] > after[k][1] for k in common))
 
 
+def _rarity(item):
+    # The trade feed can carry an explicit rarity instead of a numeric frame.
+    name = item.get("rarity")
+    named = name.strip().casefold() if isinstance(name, str) else None
+    frame = item.get("frameType")
+    if frame in ("0", "1", "2"):
+        frame = int(frame)
+    names = ("normal", "magic", "rare")
+    if type(frame) is int and frame in (0, 1, 2):
+        return names[frame] if not named or named == names[frame] else None
+    return named if frame is None and named in names else None
+
+
 def capture(link, items, total, partial, stamp):
     """Keep anonymous identity and item stats in RAM only. The shared disk cache never gets these."""
     key = link.get("url")
@@ -39,31 +52,51 @@ def capture(link, items, total, partial, stamp):
         if not isinstance(row, dict):
             continue
         item = row.get("item") or {}
-        price = (row.get("listing") or {}).get("price") or {}
+        listing_info = row.get("listing") or {}
+        if not isinstance(item,dict) or not isinstance(listing_info,dict):
+            continue
+        price = listing_info.get("price") or {}
+        if not isinstance(price,dict):
+            continue
         unit, amount = price.get("currency"), price.get("amount")
-        if not isinstance(unit,str) or not isinstance(amount,(int,float)) or not 0 < amount < 1e10:
+        try:
+            amount = float(amount) if type(amount) in (str,int,float) else 0
+        except (ValueError, OverflowError):
+            continue
+        if not isinstance(unit,str) or not 0 < amount < 1e10:
             continue
         uid = item.get("id") or row.get("id")
         if uid:
             ids[hashlib.blake2s(str(uid).encode(), key=_salt, digest_size=16).digest()] = (unit,amount)
-        seller = ((row.get("listing") or {}).get("account") or {}).get("name")
-        if (item.get("id") and isinstance(seller, str) and seller.strip() and item.get("frameType") in (0,1,2)
-                and item.get("baseType") and item.get("identified") is not False and not any(
+        account = listing_info.get("account")
+        seller = account.get("name") if isinstance(account,dict) else None
+        rarity = _rarity(item)
+        if (isinstance(item.get("id"),str) and item["id"] and isinstance(seller, str) and seller.strip() and rarity
+                and isinstance(item.get("baseType"),str) and item["baseType"] and item.get("identified") is not False
+                and (rarity != "normal" or isinstance(item.get("sockets"),list)) and not any(
                     item.get(k) for k in ("corrupted","mirrored","unidentified","fracturedMods","desecratedMods","runeMods","enchantMods","craftedMods","sanctified","mutated"))):
             from app.functional_peers import listing
             from app.item_equipment import offer_measures
             def lines(field):
-                return sorted(x if isinstance(x,str) else x.get("description","") for x in item.get(field) or []
-                              if isinstance(x,(str,dict)))
-            if any(len(lines(k))!=len(item.get(k) or []) or "" in lines(k) for k in ("explicitMods","implicitMods")):
-                continue
-            offers.append(dict(ref=hashlib.sha256((str(link.get("league"))+"\n"+item["id"]).encode()).hexdigest(),
-                seller=hashlib.blake2s(seller.strip().casefold().encode(),key=_salt,digest_size=16).digest(),
-                name=item.get("name"),base=item["baseType"],rarity=("normal","magic","rare")[item["frameType"]],
-                level=item.get("ilvl"),mods=lines("explicitMods"),
-                implicit=lines("implicitMods"),quality=[p.get("values") for p in item.get("properties") or [] if isinstance(p,dict) and p.get("type")==6],traits=listing(item) or [],
-                sockets=len(item.get("sockets") or []),equipment=offer_measures(item) or {},
-                rolls=trade_price._offer_rolls(item),currency=unit,amount=amount))
+                values = item.get(field) or []
+                if not isinstance(values,list):
+                    raise ValueError("invalid modifiers")
+                result = [x if isinstance(x,str) else x.get("description") if isinstance(x,dict) else None
+                          for x in values]
+                if not all(isinstance(x,str) and x for x in result):
+                    raise ValueError("invalid modifier")
+                return sorted(result)
+            try:
+                offers.append(dict(ref=hashlib.sha256((str(link.get("league"))+"\n"+item["id"]).encode()).hexdigest(),
+                    seller=hashlib.blake2s(seller.strip().casefold().encode(),key=_salt,digest_size=16).digest(),
+                    account_tag=hashlib.sha256(("poa-merchant:"+seller.strip()).encode()).hexdigest(),
+                    name=item.get("name"),base=item["baseType"],rarity=rarity,
+                    level=item.get("ilvl"),mods=lines("explicitMods"),
+                    implicit=lines("implicitMods"),quality=[p.get("values") for p in item.get("properties") or [] if isinstance(p,dict) and p.get("type")==6],traits=listing(item) or [],
+                    sockets=len(item.get("sockets") or []),equipment=offer_measures(item) or {},
+                    rolls=trade_price._offer_rolls(item),currency=unit,amount=amount))
+            except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
+                continue  # One malformed peer does not discard the entire completed window.
         if (item.get("frameType") == 2 and item.get("identified") is not False and
                 not any(item.get(k) for k in ("corrupted","mirrored","unidentified","desecratedMods"))):
             fields = ("baseType","name","implicitMods","explicitMods","fracturedMods","runeMods","properties")
