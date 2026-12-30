@@ -1755,6 +1755,8 @@ do
 			ok = true, nodes = nodes, attribute_options = options or { },
 			active_weapon_set = activeSet, other_weapon_sets = otherWeaponSets(build, activeSet),
 			full_dps = useFullDPS, main_skill = effect and effect.grantedEffect and effect.grantedEffect.name or nil,
+			main_group = build.mainSocketGroup,
+			main_skill_id = effect and effect.grantedEffect and effect.grantedEffect.id or nil,
 			base = treeStats(base),
 		})
 	end

@@ -155,17 +155,17 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
       </p>}
       {model && <details open={!price || reason?.local} className="group/archive">
         <summary className="cursor-pointer text-[#dfba78]">
-          {ru ? "Архив объявлений" : "Listing archive"} · {model.count}
+          {model.receipts_only?(ru?"Мои продажи · ориентир":"My sales · reference"):(ru ? "Архив объявлений" : "Listing archive")} · {model.count}
           {model.age != null && <> · {ageLabel(model.age,ru)} {ru ? "назад" : "ago"}</>}
           {model.relaxed && (ru ? " · приблизительно" : " · approximate")}
         </summary>
         <div className="rounded border border-[#584128] bg-black/25 px-2 py-1.5">
           <div className="flex flex-wrap justify-between gap-1">
-            <span>{model.catboost ? "CatBoost" : ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
+            <span>{model.receipts_only?(ru?"Сделки":"Sales"):model.catboost ? "CatBoost" : ru ? "Локальный прогноз" : "Local estimate"} · {model.count} {ru ? "аналогов" : "peers"}</span>
             <strong className="font-mono text-[#ffdb88]">≈ {amount(model.median, "ex")}</strong>
           </div>
           <div className="text-[11px] text-[#cbb5a1]">
-            {model.low.toLocaleString(lang)}–{amount(model.high, "ex")} · {ru ? "по архиву объявлений" : "archived asks"} · {ru
+            {model.low.toLocaleString(lang)}–{amount(model.high, "ex")} · {model.receipts_only?(ru?"по моим продажам":"own sales"):(ru ? "по архиву объявлений" : "archived asks")} · {ru
               ? model.confidence === "medium" ? "средняя уверенность" : "низкая уверенность"
               : model.confidence + " confidence"}
           </div>
@@ -226,6 +226,9 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
                     }[chance]}`}>{t(`sale.chance_${chance}`)}
                       {outlook?.tiers[key] && <span className="block">
                         {outlook.tiers[key]?.probability != null && `≈ ${outlook.tiers[key]?.probability}% · `}
+                        {outlook.tiers[key]?.revenue24 != null && <span className="block text-[#edc580]">
+                          {ru?"За сутки ≈ ":"24h ≈ "}{amount(outlook.tiers[key]!.revenue24!,outlook.tiers[key]!.revenue_unit!)}
+                        </span>}
                         {outlook.tiers[key]?.trials ? `${outlook.tiers[key]?.wins}/${outlook.tiers[key]?.trials} ${ru?"за 24 ч":"in 24h"}`
                           : (ru?"Нет исходов":"No outcomes")}
                       </span>}
@@ -241,6 +244,9 @@ export default function ItemSaleSection({ sale, value, locStat, onAppraise, busy
               <strong className="font-mono text-lg leading-6 text-[#ffe0a2]">{amount(quote.amount, quote.currency)}</strong>
             </div>
           ) : <p className="break-words text-amber-200">{unavailable()}</p>}
+          {outlook?.optimized&&<p className="text-[11px] text-[#cbb5a1]">{ru?"Выделена наибольшая ожидаемая выручка за сутки (цена × шанс).":"Highest expected 24h revenue highlighted (price × chance)."}</p>}
+          {!!market?.excluded_traits&&<p>{ru?"Исключены из-за отличий встроенных свойств":"Different innate effects excluded"} · {market.excluded_traits}</p>}
+          {!!market?.excluded_slots&&<p>{ru?"Меньше свободных гнёзд":"Fewer open sockets"} · {market.excluded_slots}</p>}
           {!!market?.quote_basis?.merged.length && <p className="text-[11px] text-[#cbb5a1]">
             {ru ? "Совпадающие цены объединены. Отдельная сумма в целой валюте не подтверждена."
                 : "Matching tiers combined. No distinct whole-unit quote supported."}

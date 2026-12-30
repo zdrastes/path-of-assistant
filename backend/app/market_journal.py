@@ -189,21 +189,30 @@ def craft_steps(league,now):
         return []
 
 
-def accuracy(history, league, since, rates, sales, *, matched=None):
+def accuracy(history, league, since, rates, sales, *, matched=None, now=None, audit=None):
     from app.forecast_journal import links
+    now = time.time() if now is None else now
     errors, predictions = [], []
+    groups = defaultdict(list)
+    observed_counts = Counter()
     if matched is None:
         matched = links(history, sales)
     pairs = []
     for row,(entry,_) in zip(sales,matched):
-        if entry and row.get("league",league)==league and row.get("sold",0)>=since:
+        stamp = row.get("sold") or row.get("seen") or 0
+        if row.get("league",league)==league and since<=stamp<=now:
             from app.sale_outcome import classify
-            observed, _ = classify(row, time.time())
-            pairs.append((entry,dict(status="sold", confirmed=observed,
+            observed, reason = classify(row, now)
+            if row.get("missing") and not row.get("sold") and observed is None:
+                reason = "missing"
+            observed_counts[reason] += 1
+            if not entry:
+                continue
+            pairs.append((entry,dict(status="sold" if row.get("sold") else "unsold", confirmed=observed,
                                      amount=row["amount"], currency=row["currency"])))
     automatic = {entry.get("journal_id") for entry,_ in pairs if entry.get("journal_id")}
     for entry in history:
-        if (entry["at"]>=since and entry.get("outcome") and entry.get("journal_id") not in automatic
+        if (since<=entry["at"]<=now and entry.get("outcome") and entry.get("journal_id") not in automatic
                 and (entry["sale"].get("market") or {}).get("league")==league):
             pairs.append((entry,entry["outcome"]))
     for entry,outcome in pairs:
@@ -226,8 +235,14 @@ def accuracy(history, league, since, rates, sales, *, matched=None):
         chance = ((outlook.get("tiers") or {}).get(choice) or {}).get("chance")
         observed = outcome.get("confirmed") if "confirmed" in outcome else (
             status == "sold" and hours <= 24 if hours is not None and (status == "sold" or hours >= 24) else None)
-        if chance in ("high","low") and observed is not None and abs(actual-expected)<.1*expected:
-            predictions.append((chance=="high") == observed)
+        if observed is not None and abs(actual-expected)<.1*expected:
+            if chance in ("high","low"):
+                predictions.append((chance=="high") == observed)
+            if chance in ("high","medium","low"):
+                groups[chance].append(observed)
+    if audit is not None:
+        audit.update(counts=dict(observed_counts), median_error=statistics.median(errors)*100 if errors else None,
+                     bands={k:dict(n=len(v),sold=sum(v)) for k,v in groups.items()})
     return dict(price_n=len(errors), error=statistics.mean(errors)*100 if errors else None,
                 demand_n=len(predictions), correct=sum(predictions))
 
@@ -240,7 +255,10 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
     totals, categories = Counter(), Counter()
     elapsed, unknown = [], 0
     sales = [s for s in receipts if s.get("league") == league and since <= s["sold"] <= now]
-    matches = list(links(history, [*receipts, *offers]))[:len(receipts)]
+    events = [*receipts, *offers]
+    all_matches = list(links(history, events))
+    matches = all_matches[:len(receipts)]
+    validation = {}
     for s in sales:
         currency = s["currency"]
         totals[currency] += s["amount"]
@@ -281,4 +299,5 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
                 income=income, spent=spent, net=income-spent, timed=len(elapsed),
                 average=statistics.mean(elapsed) if elapsed else None, top=categories.most_common(6),
                 quality=quality(league, since, receipts, history, matches, now),
-                accuracy=accuracy(history, league, since, rates, receipts, matched=matches))
+                accuracy=accuracy(history, league, since, rates, events, matched=all_matches, now=now, audit=validation),
+                validation=validation)

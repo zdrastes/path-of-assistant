@@ -30,7 +30,10 @@ export function usePassiveRespec(sessionId: string | null) {
   }, []);
   const dismiss = useCallback(() => show(null), [show]);
 
-  useEffect(() => dismiss(), [sessionId, dismiss]);
+  useEffect(() => {
+    dismiss();
+    setOptions(prev => ({ ...prev, weapon_set: null, skill_key: null }));
+  }, [sessionId, dismiss]);
 
   const run = useCallback(async () => {
     if (!sessionId) {
@@ -53,7 +56,7 @@ export function usePassiveRespec(sessionId: string | null) {
     setRunning(false);
   }, [sessionId, options]);
 
-  return { options, setOptions, running, error, plan, show, dismiss, run };
+  return { sessionId, options, setOptions, running, error, plan, show, dismiss, run };
 }
 
 export type PassiveRespecState = ReturnType<typeof usePassiveRespec>;

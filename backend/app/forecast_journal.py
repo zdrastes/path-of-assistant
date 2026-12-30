@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 DAY = 86400
-VERSION = 2
+VERSION = 3
 log = logging.getLogger(__name__)
 
 
@@ -23,6 +23,8 @@ def snapshot(run, started, observed, profile, sale, rates):
     source = "market"
     if (not quote and not price.get("median") or (sale.get("price_reason") or {}).get("local")) and model.get("median"):
         quote, source = dict(amount=model["median"], currency="exalted"), "prediction"
+        if model.get("receipts_only"):
+            source = "receipts"
         if model.get("exact_cache"):
             source = "saved"
     elif not quote and not price.get("median") and scout.get("ex"):
@@ -42,6 +44,9 @@ def snapshot(run, started, observed, profile, sale, rates):
     return dict(journal_id=run, version=VERSION, at=started, observed_at=observed,
                 phase="preview" if sale.get("pending") else "final", source=source,
                 league=league, profile=profile, roll_key=profile["rolls"], roll_base=profile["base"],
+                evidence={k:market[k] for k in ("observed_at","saved_age","screened","excluded_slots",
+                          "excluded_traits","peer_bases","reliability","similar","total") if k in market},
+                latency_ms=max(0,round((observed-started)*1000)),
                 predicted_ex=ex, trial=outlook.get("trial"), sale=dict(
                     market=dict(league=league, price=price, plans={**(market.get("plans") or {}), pick:quote},
                                 quote_basis=market.get("quote_basis")),

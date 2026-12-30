@@ -173,6 +173,42 @@ def goal_file(sid,league):
     return poe2brain.DATA / ("route-"+key+".json")
 
 
+class RouteStep(BaseModel):
+    base: str = Field(min_length=1,max_length=180)
+    slot: str = Field(min_length=1,max_length=32)
+    source: Literal["found","buy","craft"]
+    cost: float = Field(ge=0,le=1e9,allow_inf_nan=False)
+    done: bool = False
+
+
+class SavedRoute(BaseModel):
+    revision: str = Field(pattern=r"^[a-f0-9]{16}$")
+    league: str = Field(min_length=1,max_length=128)
+    mode: Literal["balance","damage","defence","guide"]
+    steps: list[RouteStep] = Field(max_length=3)
+
+
+def selected(sid, league, revision, update=None):
+    """One local checklist per hero, league and PoB snapshot. Never store clipboard text."""
+    if not sid or not league or not revision:
+        return None
+    path = goal_file(sid,league).with_suffix(".plan.json")
+    with _lock:
+        if update is not None:
+            if update.league!=league or update.revision!=revision or any(
+                    step.slot not in SLOTS.values() for step in update.steps):
+                raise ValueError("Invalid route")
+            path.parent.mkdir(parents=True,exist_ok=True)
+            loot._replace(path, update.model_dump_json().encode())
+        try:
+            plan = SavedRoute.model_validate_json(path.read_bytes())
+        except (OSError,ValueError):
+            return None
+        if plan.league==league and plan.revision==revision and plan.steps:
+            return plan.model_dump()
+    return None
+
+
 def save(sid,league,targets):
     if any(slot not in SLOTS.values() or base not in poe2brain.bases() or not loot.BASE.fullmatch(base)
            for slot,base in targets.items()):

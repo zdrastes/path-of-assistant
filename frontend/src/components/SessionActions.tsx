@@ -6,7 +6,7 @@ import {API_BASE} from "@/lib/api";
 type Action={kind:"flip"|"upgrade"|"raise"|"lower"|"craft"|"remove";name?:string;base:string;at:number;
   amount?:number;currency?:string;profit?:number;units?:string[];goal?:string;cost?:number;target?:number;
   chance?:number;miss?:number;peers:number;wins:number;n:number;url?:string};
-type Report={hero?:string;revision?:string;league:string;income:number;expenses:number;unknown:number;
+type Report={saved_route?:import("./UpgradeRoutes").SavedRoute|null;hero?:string;revision?:string;league:string;income:number;expenses:number;unknown:number;
   sales:number;actions:Action[];fresh:boolean;at?:number};
 type Step={slot?:string;skill?:string;dps?:number;stats:Record<string,number>;short:Record<string,number>;
   supports?:string[];rejected?:string[];lost?:string};
@@ -87,7 +87,7 @@ export default function SessionActions({ru,revision}:{ru:boolean;revision:number
         {a.url&&/^https:\/\/(www\.|ru\.)?pathofexile2?\.com\//.test(a.url)&&<a className="ml-1 underline" href={a.url} target="_blank" rel="noreferrer">Trade ↗</a>}</p>
       </div>)}
       {!data.actions.length&&<p>{t("Нет проверенных вариантов. Учитываются уже полученные объявления.","No qualified ideas in recent listings.")}</p>}
-      {data.revision&&<UpgradeRoutes key={"routes"+data.revision} revision={data.revision} ru={ru}/>}
+      {data.revision&&<UpgradeRoutes key={"routes"+data.revision+data.league} initial={data.saved_route} league={data.league} revision={data.revision} ru={ru}/>}
       <PairTrial key={data.revision} ru={ru} data={data}/>
     </div>
   </details>;

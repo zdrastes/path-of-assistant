@@ -17,6 +17,7 @@ interface Summary extends Details {
   league: string; count: number; totals: Record<string, number>; unknown: number;
   income: number; spent: number; net: number; timed: number; average: number | null;
   top: [string, number][]; synced?: number; partial: boolean;
+  validation?: {median_error:number|null;counts:Record<string,number>;bands:Record<string,{sold:number;n:number}>};
   accuracy: { price_n: number; error: number | null; demand_n: number; correct: number };
 }
 
@@ -153,6 +154,14 @@ export function Economy() {
       </div>
       <div className={box}>
         <h4 className="font-semibold text-[#edc580]">{t("Точность оценок","Appraisal accuracy")}</h4>
+        {data.validation&&<>
+          <p>{t("Медианная ошибка цены","Median price error")} · {data.validation.median_error==null?"—":fmt(data.validation.median_error)+"%"}</p>
+          <p>{t("Наблюдались без продажи ≥ 24 ч","Observed unsold ≥ 24h")} · {data.validation.counts.active??0}</p>
+          {Object.entries(data.validation.bands).map(([k,v])=><p key={k}>
+            {t("Купили за сутки","Sold in 24h")} · {ru?({high:"высокий шанс",medium:"средний шанс",low:"низкий шанс"} as Record<string,string>)[k]:k} · {v.sold}/{v.n} ({Math.round(100*v.sold/v.n)}%)
+          </p>)}
+          <p className="text-[#cbb5a1]">{t("Для спроса учитываем известные исходы при отклонении цены менее 10%. Для ошибки цены — только сделки.","Demand uses known outcomes within 10% of the quote. Price errors use sales only.")}</p>
+        </>}
         <p>{t("Средняя ошибка цены","Mean price error")} · {a.error == null ? "—" : fmt(a.error)+"%"} ({a.price_n})</p>
         <p>{t("Верные прогнозы спроса за 24 часа","Correct 24h demand forecasts")} · {a.demand_n ? a.correct + "/" + a.demand_n : "—"}</p>
         <p className="text-[11px] text-[#c1a58d]">{t("Только сопоставленные результаты. Прочерк означает, что данных пока нет.","Matched outcomes only. A dash means no data yet.")}</p>

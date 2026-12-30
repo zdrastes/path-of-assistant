@@ -12,12 +12,14 @@ PoB2 calculates with are changed, and a refunded point is only spent again in th
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from app.item_compare import character_unavailable
 
@@ -567,6 +569,48 @@ def _summary(result: dict[str, Any]) -> str:
     return text + " Best result found, not a proven optimum."
 
 
+def _skill_groups(xml: str):
+    root = ET.fromstring(xml)
+    skills = root.find("Skills")
+    build = root.find("Build")
+    if skills is None or build is None:
+        return
+    sets = skills.findall("SkillSet")
+    active = next((s for s in sets if s.get("id") == skills.get("activeSkillSet")), sets[0] if sets else skills)
+    revision = hashlib.sha256(xml.encode()).hexdigest()[:20]
+    groups = [s for s in active.findall("Skill") if s.get("removed") != "true"]
+    for index, group in enumerate(groups, 1):
+        gem = group.find("Gem")
+        if (group.get("enabled") == "false" or group.get("source") == "Thorns"
+                or gem is None or gem.get("enabled") == "false" or not gem.get("nameSpec")):
+            continue
+        yield root, dict(key=f"{revision}:{index}", index=index, name=gem.get("nameSpec"),
+                         skill_id=gem.get("skillId"), main=build.get("mainSocketGroup") == str(index))
+
+
+def respec_skills(xml: str) -> list[dict[str, Any]]:
+    """Offer explicit groups from this snapshot, without starting a PoB calculation."""
+    try:
+        return [row for _, row in _skill_groups(xml)]
+    except ET.ParseError:
+        return []
+
+
+def _select_skill(xml: str, key: str) -> tuple[str, dict[str, Any]]:
+    """Use the same isolated XML for initial stats, each candidate, and verification."""
+    try:
+        for root, row in _skill_groups(xml):
+            if row["key"] == key:
+                root.find("Build").set("mainSocketGroup", str(row["index"]))
+                # FullDPS aggregates unrelated groups and takes precedence over CombinedDPS.
+                for group in root.findall(".//Skill"):
+                    group.set("includeInFullDPS", "false")
+                return ET.tostring(root, encoding="unicode"), row
+    except ET.ParseError:
+        pass
+    raise RespecError("skill_changed", "Reload the skill list and choose a skill from this build.")
+
+
 def find_plan(
     build_xml: str,
     engine: Any,
@@ -575,6 +619,7 @@ def find_plan(
     points: int = 5,
     mode: str = "respec",
     weapon_set: int | None = None,
+    skill_key: str | None = None,
     seconds: float = SEARCH_SECONDS,
     max_evaluations: int = MAX_EVALUATIONS,
 ) -> dict[str, Any]:
@@ -587,11 +632,20 @@ def find_plan(
     if goal not in GOALS or mode not in MODES or not 1 <= points <= MAX_POINTS:
         raise RespecError("bad_request", f"Use goal {'/'.join(GOALS)}, mode {'/'.join(MODES)} and 1-{MAX_POINTS} points.")
     started = time.monotonic()
+    selected = None
+    if skill_key:
+        build_xml, selected = _select_skill(build_xml, skill_key)
     state = engine.tree_state(build_xml, points)
     if not state:
         raise RespecError(
             "calculation_failed", str(getattr(engine, "last_error", "") or "") or "PoB2 could not read this passive tree."
         )
+    if selected:
+        if (state.get("main_group") != selected["index"] or
+                (selected["skill_id"] and selected["skill_id"] != state.get("main_skill_id")) or
+                (not selected["skill_id"] and selected["name"] != state.get("main_skill"))):
+            raise RespecError("skill_unavailable", "PoB2 could not activate the selected skill for this setup.")
+        state = {**state, "full_dps": False}
     active = int(state["active_weapon_set"])
     if weapon_set not in (None, SHARED, active):
         raise RespecError(

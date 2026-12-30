@@ -357,6 +357,7 @@ export interface CraftResult {
   archive_age?: number;
   estimated?: boolean;
   focus?: { error?: string | null; count: number };
+  excluded_traits?: number; excluded_slots?: number; peer_bases?: number;
   saved_age?: number;
   saved_rates?: boolean;
   preview?: { label: string; tier: number; unit: string; probability: number | null; complete: boolean };
@@ -811,6 +812,7 @@ export interface ItemPriceResult {
   total?: number;
   price?: { currency: string; min?: number; median: number; max?: number; listings: number } | null;
   cheapest_price?: { amount: number; currency: string } | null;
+  excluded_traits?: number; excluded_slots?: number; peer_bases?: number;
   saved_age?: number;
   similar?: "range" | "fewer";
   reliability?: { low_confidence: boolean; partial: boolean; mixed_currency: boolean;
@@ -897,7 +899,7 @@ export interface ItemSale {
   refining?: boolean;
   prediction?: {
     low: number; median: number; high: number; count: number;
-    age?: number; bases?: number; relaxed?: boolean; exact_cache?: boolean; from_live?: boolean;
+    receipts_only?: boolean; age?: number; bases?: number; relaxed?: boolean; exact_cache?: boolean; from_live?: boolean;
     sales?: number; trials?: number;
     catboost?: boolean;
     confidence: "low" | "medium";
@@ -915,8 +917,9 @@ export interface ItemSale {
     tiers: Partial<Record<SaleTier, {
       chance: "high" | "medium" | "low" | "unknown";
       cheaper: number; stronger: number; wins: number; trials: number;
-      probability?: number; model?: boolean;
+      probability?: number; model?: boolean; revenue24?: number; revenue_unit?: string;
     }>>;
+    optimized?: boolean;
     pick?: SaleTier | null;
     after?: SaleTier | null;
     reason: "stronger" | "stale" | "crowded" | "fit" | "past" | "normal" | "trial" | "floor";
@@ -1454,11 +1457,18 @@ export interface PassivePlan {
 export type PassiveRespecResult = PassivePlan | { ok: false; error: string; message: string };
 
 export interface PassiveRespecOptions {
+  skill_key?: string | null;
   goal: RespecGoal;
   mode: RespecMode;
   points: number;
   /** 0: shared passives only, 1-3: that set only, null: what the mode allows */
   weapon_set: number | null;
+}
+
+export type RespecSkill = { key: string; index: number; name: string; main: boolean };
+
+export async function passiveSkills(sessionId: string): Promise<RespecSkill[]> {
+  return (await postItemCheck("/api/passive-respec/skills", { session_id: sessionId })).skills;
 }
 
 export async function findPassivePlan(sessionId: string, options: PassiveRespecOptions): Promise<PassiveRespecResult> {

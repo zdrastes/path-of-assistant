@@ -545,7 +545,11 @@ def summarize_listings(items: list[dict[str, Any]], total: int, partial: bool = 
         rolls = _offer_rolls(item)
         explicit = item.get("explicitMods")
         lines = len(explicit) if isinstance(explicit, list) and not item.get("fracturedMods") else None
-        observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls,
+        sockets, inserted = item.get("sockets"), item.get("socketedItems")
+        vacancies = {}
+        if isinstance(sockets,list) and (isinstance(inserted,list) or not item.get("runeMods")):
+            vacancies["empty_sockets"] = max(0,len(sockets)-len(inserted or []))
+        observations.append({"amount": amount, "currency": currency, "listed": listed, "rolls": rolls, **vacancies,
                              "item_level": item.get("ilvl"), "traits": listing(item),
                              **({"equipment": totals} if (totals := offer_measures(item)) else {}),
                              **({"ranges": pairs} if (pairs := range_rolls(explicit)) else {}),

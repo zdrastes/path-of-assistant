@@ -390,6 +390,44 @@ def session_build(monkeypatch, tmp_path):
     return build
 
 
+@pytest.mark.parametrize("mode,weapon_set", [("next", 0), ("next", 2), ("respec", None)])
+def test_selected_skill_applies_only_to_passive_trial(monkeypatch, session_build, mode, weapon_set):
+    from pathlib import Path
+    path = Path(session_build["pob_xml_path"])
+    xml = """<PathOfBuilding2><Build mainSocketGroup="1"/><Skills activeSkillSet="2">
+        <SkillSet id="1"><Skill><Gem nameSpec="Other"/></Skill></SkillSet>
+        <SkillSet id="2">
+        <Skill includeInFullDPS="true"><Gem nameSpec="Mace Strike"/></Skill>
+        <Skill enabled="false"><Gem nameSpec="Disabled"/></Skill>
+        <Skill><Gem nameSpec="Earthshatter" skillId="EarthshatterPlayer"/><Gem nameSpec="Support"/></Skill>
+        </SkillSet></Skills></PathOfBuilding2>"""
+    path.write_text(xml, encoding="utf-8")
+    client = TestClient(main_mod.app)
+    rows = client.post("/api/passive-respec/skills", json={"session_id": "s1"}).json()["skills"]
+    assert [(s["index"], s["name"], s["main"]) for s in rows] == [(1, "Mace Strike", True), (3, "Earthshatter", False)]
+    pob = FakePob({1: START, 2: ON, 3: {}}, [(1, 2), (1, 3)], {3: {"CombinedDPS": 50}},
+                  full_dps=True, base={"FullDPS": 5000}, active=2)
+    monkeypatch.setattr(main_mod, "pob_engine", pob)
+    state = pob.tree_state(xml, 1)
+
+    def checked_trial(trial, depth):
+        root = ET.fromstring(trial)
+        assert root.find("Build").get("mainSocketGroup") == "3"
+        assert not root.findall('.//Skill[@includeInFullDPS="true"]')
+        return dict(state, main_group=3, main_skill="Earthshatter", main_skill_id="EarthshatterPlayer")
+
+    monkeypatch.setattr(pob, "tree_state", checked_trial)
+    body = dict(session_id="s1", goal="dps", mode=mode, points=1, skill_key=rows[1]["key"], weapon_set=weapon_set)
+    result = client.post("/api/passive-respec", json=body).json()
+    assert result["main_skill"] == "Earthshatter" and result["dps_stat"] == "CombinedDPS"
+    assert result["before"]["dps"] == 1000 and result["after"]["dps"] == 1050
+    assert path.read_text(encoding="utf-8") == xml
+    monkeypatch.setattr(pob, "tree_state", lambda *_: state)
+    assert client.post("/api/passive-respec", json=body).json()["error"] == "skill_unavailable"
+    path.write_text(xml.replace("Earthshatter", "Spark"), encoding="utf-8")
+    assert client.post("/api/passive-respec", json=body).json()["error"] == "skill_changed"
+
+
 def test_api_returns_the_plan_and_keeps_it_for_the_chat_only_when_asked(monkeypatch, session_build):
     seen = {}
     monkeypatch.setattr(main_mod, "passive_respec", lambda xml, _e, **o: seen.update(xml=xml, **o) or {"ok": True, "add": []})

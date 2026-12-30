@@ -130,6 +130,26 @@ def _personal(history, league, signals):
     return rows
 
 
+def revenue_order(tiers, plans, unit, rates, eligible):
+    """Cash expected within 24h. Unsold inventory is not a realized loss."""
+    fx = {**rates, "exalted": 1}
+    values = {}
+    choices = [key for key in plans if eligible(key)]
+    for key in choices:
+        tier = tiers.get(key)
+        plan = plans[key]
+        if not tier or tier.get("probability") is None:
+            continue
+        amount = plan["amount"]
+        if plan["currency"] != unit:
+            if not fx.get(plan["currency"]) or not fx.get(unit):
+                continue
+            amount *= fx[plan["currency"]] / fx[unit]
+        values[key] = amount * tier["probability"] / 100
+        tier.update(revenue24=round(values[key], 4), revenue_unit=unit)
+    return values if len(values) == len(choices) and len(values)>1 else {}
+
+
 def reconcile(sale, signals, history, merchant=()):
     """Recompute on each parallel result without mutating earlier previews or the offer cache."""
     market = sale["market"]
@@ -155,6 +175,8 @@ def reconcile(sale, signals, history, merchant=()):
             return plan["amount"] >= 1
         if floor is None:
             return True  # Never manufacture a cross-rate.
+        if not rates.get(plan["currency"]) or not rates.get(unit):
+            return False
         value = plan["amount"] * rates[plan["currency"]] / rates[unit]
         return value >= floor - 1e-9
 
@@ -270,5 +292,10 @@ def reconcile(sale, signals, history, merchant=()):
             sale["decision"] = "list"
             if trial:
                 reason = "trial"
-    sale["outlook"] = {**signals, "tiers": tiers, "pick": pick, "reason": reason,
+    # Compare only tradeable quotes with evidence at every eligible price.
+    ranked = revenue_order(tiers, market["plans"], unit, rates, eligible)
+    optimized = bool(pick and ranked and pick in ranked)
+    if optimized:
+        pick = max(ranked, key=lambda k: (ranked[k], k == pick))
+    sale["outlook"] = {**signals, "tiers": tiers, "pick": pick, "reason": reason, "optimized": optimized,
                        "after": "quick" if pick == "market" and quick else None}

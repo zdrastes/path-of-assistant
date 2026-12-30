@@ -1,8 +1,8 @@
 "use client";
 
-import { type ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { GitBranch, Loader2, Minus, Plus, TriangleAlert, X } from "lucide-react";
-import { type PassivePlan, type PassivePlanNode, type RespecGoal, type RespecMode } from "@/lib/api";
+import { passiveSkills, type RespecSkill, type PassivePlan, type PassivePlanNode, type RespecGoal, type RespecMode } from "@/lib/api";
 import { type TranslationKey, useI18n, useLocalizedGameTexts } from "@/lib/i18n";
 import { WEAPON_SET_COLORS } from "@/lib/passiveTreeLookup";
 import { type PassiveRespecError, type PassiveRespecState } from "@/lib/usePassiveRespec";
@@ -24,6 +24,8 @@ const ERRORS: Record<string, TranslationKey> = {
   pob2_not_installed: "respec.err_not_installed",
   no_dps: "respec.err_no_dps",
   wrong_weapon_set: "respec.err_wrong_set",
+  skill_changed: "respec.changed",
+  skill_unavailable: "respec.unavailable",
 };
 
 const selectClass =
@@ -246,8 +248,27 @@ interface PassiveRespecPanelProps {
 
 export default function PassiveRespecPanel({ respec, activeWeaponSet, stale }: PassiveRespecPanelProps) {
   const { t } = useI18n();
-  const { options, setOptions, running, error, plan } = respec;
-  const patch = (change: Partial<typeof options>) => setOptions((prev) => ({ ...prev, ...change }));
+  const { sessionId, options, setOptions, running, error, plan, dismiss } = respec;
+  const [skills, setSkills] = useState<RespecSkill[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [reload, retry] = useState(0);
+  const { locName } = useLocalizedGameTexts(skills.map(s => s.name), []);
+  const main = skills.find(s => s.main);
+  const missing = !!options.skill_key && !skills.some(s => s.key === options.skill_key);
+  const refresh = error?.code === "skill_changed";
+  useEffect(() => {
+    let active = true;
+    setSkills([]);
+    setFailed(false);
+    if (sessionId) passiveSkills(sessionId)
+      .then(rows => { if (active) setSkills(rows); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [sessionId, refresh, reload, stale]);
+  const patch = (change: Partial<typeof options>) => {
+    dismiss();
+    setOptions(prev => ({ ...prev, ...change }));
+  };
   const setPoints = (points: number) => patch({ points: Math.min(MAX_POINTS, Math.max(1, points)) });
   const setName = t("respec.set", { n: activeWeaponSet });
 
@@ -302,6 +323,16 @@ export default function PassiveRespecPanel({ respec, activeWeaponSet, stale }: P
             <Plus className="h-3 w-3" />
           </button>
         </div>
+        <label className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {t("respec.skill")}
+          <select className={selectClass + " max-w-full min-w-0"} value={options.skill_key ?? ""}
+            onChange={e => patch({ skill_key: e.target.value || null })}>
+            {missing && <option value={options.skill_key!} disabled>{t("respec.changed")}</option>}
+            <option value="">PoB2{main ? " · " + locName(main.name) : ""}</option>
+            {skills.map(s => <option key={s.key} value={s.key}>{locName(s.name)} · #{s.index}</option>)}
+          </select>
+        </label>
+        {failed && <button type="button" className={selectClass} onClick={() => retry(n => n+1)}>↻ {t("respec.skill")}</button>}
         <label className="flex items-center gap-1.5">
           {t("respec.scope")}
           <select
@@ -318,7 +349,7 @@ export default function PassiveRespecPanel({ respec, activeWeaponSet, stale }: P
         </label>
         <button
           type="submit"
-          disabled={running}
+          disabled={running || missing}
           className="inline-flex items-center gap-1.5 rounded border border-[#b58a42]/80 bg-[#24170c] px-3 py-1 font-semibold text-[#f2d291] transition hover:border-[#ebd094] hover:text-[#fff0c9] disabled:cursor-wait disabled:opacity-70"
         >
           {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

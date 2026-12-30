@@ -89,6 +89,11 @@ def target(item, parsed, spec):
         value = totals.pop(key, None)
         if value and spec.get("min_" + label.lower()):
             totals[label] = value
+    # Total resistance includes implicits and runes. Matching one element again
+    # would penalise equivalent items with a different distribution.
+    if totals.get("elemental_res"):
+        rolls = {k:v for k,v in rolls.items() if not re.fullmatch(
+            r"[+]?#[%] to (?:(?:fire|cold|lightning)(?: and (?:fire|cold|lightning))?|all elemental) resistances?", k, re.I)}
     values = _features({k: v for k, (_, v) in rolls.items()}, totals, range_rolls(lines))
     return values, labels
 
@@ -123,6 +128,42 @@ def _quantile(peers, fraction):
         if limit <= 0:
             return price
     return max(price for price, _ in peers)
+
+
+def receipt_reference(league, item, parsed, records, now):
+    """Reference only. No asking prices, external training rows or uncertain FX."""
+    from app.item_profile import overlay_profile
+    identity = overlay_profile(item, parsed)
+    own = identity["rolls"]
+    if not league or not identity["base"] or not own or identity["rarity"] not in ("rare","magic","normal"):
+        return
+    tags = functional_peers.signature(item, parsed)
+    matches = []
+    for row in records:
+        if (row.get("league") != league or row.get("imported") or not row.get("sold")
+                or not 0 <= now-row.get("at",0) <= 14*DAY):
+            continue
+        p = row.get("profile") or {}
+        if any(p.get(k) != identity[k] for k in ("base","rarity","corrupted","unique")):
+            continue
+        rolls = p.get("rolls") or {}
+        if not functional_peers.receipt_matches(tags,p) or not functional_peers.close_enough(own,rolls):
+            continue
+        if identity["rarity"] == "normal":
+            if not identity.get("level") or abs(identity["level"]-(p.get("level") or 0))>3:
+                continue
+        elif len(own.keys() & rolls.keys())<2:
+            continue
+        if (any(rolls.get(k,0)<v for k,v in own.items() if k=="sockets" or "level of all" in k or "(implicit)" in k)
+                or similarity(own,rolls)<.75):
+            continue
+        price = row.get("sale_ex") or (row.get("amount") if row.get("currency")=="exalted" else None)
+        if price and price>0:
+            matches.append((price, row["at"]))
+    if matches:
+        prices, stamps = zip(*matches)
+        return dict(league=league, receipts_only=True, count=len(matches), low=min(prices), high=max(prices),
+                    median=median(prices), effects=[], confidence="low", age=int(now-max(stamps)))
 
 
 def personalize(prediction, records, item, parsed):
@@ -175,6 +216,10 @@ def personalize(prediction, records, item, parsed):
             **{k: round(prediction[k]*factor, 3) for k in ("low","median","high")}}
 
 
+def offer_has_space(offer, empty):
+    return not empty or offer.get("empty_sockets",0)>=empty
+
+
 def nearest(raw, spec, item, parsed):
     """Re-price a subset of deduplicated sellers, leaving the full cache intact."""
     offers = raw.get("observations") or []
@@ -185,28 +230,38 @@ def nearest(raw, spec, item, parsed):
     base = (item or {}).get("base_name") or parsed.get("base_type")
     own, _ = target(item, parsed, spec)
     eligible, features = [], []
+    rejected = {}
+    empty = parsed.get("empty_sockets") or 0
     for offer in offers:
         if not functional_peers.compatible(tags, offer.get("traits"), bool(base and base == offer.get("base")),
                                            spec.get("required_stats") or []):
+            rejected["excluded_traits"] = rejected.get("excluded_traits",0)+1
+            continue
+        if empty and offer.get("empty_sockets",empty)<empty:
+            rejected["excluded_slots"] = rejected.get("excluded_slots",0)+1
             continue
         other = _features(offer.get("rolls"), offer.get("equipment"), offer.get("ranges"))
         if functional_peers.close_enough(own, other, allow_missing=True):
             eligible.append(offer)
             features.append(other)
+    if rejected:
+        raw = {**raw, **rejected}
     if not eligible:
         return {**raw, "observations": [], "price": None, "targets": None, "quick_sale": None,
                 "cheapest_price": None, "cheapest": [], "roll_medians": {}, "similar": "fewer",
                 "incompatible": len(offers)}
     comparable = [o for o, other in zip(eligible, features) if functional_peers.close_enough(own, other)]
+    if empty:
+        comparable = [o for o in comparable if o.get("empty_sockets",0)>=empty]
     if len(eligible) == len(offers) and (len(own) < 2 or len(offers) < MIN_PEERS
             or flags.get("partial") or flags.get("sellers") != len(offers)
-            or raw.get("similar") or "saved_age" in raw) and len(comparable) in (0, len(offers)):
+            or raw.get("similar") or "saved_age" in raw) and (len(comparable)==len(offers) or not comparable and not empty):
         return raw
     scores = [similarity(own, other) for other in features]
     best = max(scores)
     cutoff = max(.5, best - .22)
     peers = [o for o, score, other in zip(eligible, scores, features)
-             if score >= cutoff and functional_peers.close_enough(own, other)]
+             if score >= cutoff and offer_has_space(o, empty) and functional_peers.close_enough(own, other)]
     if len(peers) < MIN_PEERS:
         peers = comparable or eligible
         if not comparable:

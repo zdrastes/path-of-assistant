@@ -13,7 +13,9 @@ const field="max-w-full rounded border border-[#624124] bg-[#0c0808] p-1";
 const button=field+" cursor-pointer text-[#edc580] hover:border-[#edc580] disabled:opacity-50";
 const fmt=(n:number|null)=>n==null?"—":Number(n.toFixed(2)).toString();
 const num=(s:string)=>Number(s.replace(",","."));
-export default function UpgradeRoutes({revision,ru}:{revision:string;ru:boolean}){
+export type SavedRoute={mode:Mode;steps:{slot:string;base:string;source:string;cost:number;done:boolean}[]};
+export default function UpgradeRoutes({revision,ru,league,initial}:{revision:string;ru:boolean;league:string;initial?:SavedRoute|null}){
+  const [saved,remember]=useState(initial);
   const t=(r:string,en:string)=>ru?r:en;
   const [cap,budget]=useState("100");
   const [items,set]=useState([blank(),blank()]);
@@ -30,6 +32,19 @@ export default function UpgradeRoutes({revision,ru}:{revision:string;ru:boolean}
   }
   const input=items.filter(i=>i.text.trim());
   const valid=(s:string)=>s.trim()!==""&&Number.isFinite(num(s))&&num(s)>=0&&num(s)<=1e9;
+  async function save(route:SavedRoute){
+    wait(true);notify("");
+    ref.current=new AbortController();
+    try{
+      const response=await fetch(API_BASE+"/api/upgrade-routes/save",{method:"POST",
+        headers:{"Content-Type":"application/json"},signal:ref.current.signal,
+        body:JSON.stringify({...route,revision,league})});
+      if(!response.ok)throw Error();
+      remember(await response.json());
+      notify(t("Маршрут обновлён","Route updated"));
+    }catch{notify(t("Не удалось сохранить. Обновите сводку.","Could not save. Refresh the summary."));}
+    finally{wait(false);}
+  }
   async function submit(targets?:Record<string,string>){
     wait(true);notify("");
     ref.current=new AbortController();
@@ -48,6 +63,15 @@ export default function UpgradeRoutes({revision,ru}:{revision:string;ru:boolean}
   return <details className="clear-both space-y-2 border-t border-[#493021] pt-1">
     <summary className="cursor-pointer font-semibold text-[#edc580]">{t("Маршруты развития","Upgrade routes")}</summary>
     <p>{t("Вставьте до трёх вещей через Ctrl+C. Для крафта укажите желаемый результат и лимит на материалы. Расчёт условный, успех не гарантирован.","Paste up to three items. For crafting enter the desired result and material limit. Success is not guaranteed.")}</p>
+    {saved&&<fieldset className="rounded border border-[#624124] p-2" disabled={busy}>
+      <legend>{t("Сохранено","Saved")} · {modes[saved.mode]} · {league}</legend>
+      {saved.steps.map((step,i)=><label className="block" key={i}>
+        <input type="checkbox" checked={step.done} onChange={()=>save({...saved,steps:saved.steps.map((s,k)=>k===i?{...s,done:!s.done}:s)})}/>
+        {" "}{i+1}. {source[step.source]} · {step.base} · {fmt(step.cost)} ex
+      </label>)}
+      <p>{t("Осталось потратить","Remaining cost")} · {fmt(saved.steps.reduce((n,s)=>n+(s.done?0:s.cost),0))} ex</p>
+      <button className={button} onClick={()=>save({...saved,steps:[]})}>{t("Убрать маршрут","Clear route")}</button>
+    </fieldset>}
     <fieldset className="space-y-2" disabled={busy}>
       <label>{t("Бюджет","Budget")} <input className={field+" w-20"} value={cap} inputMode="decimal" onChange={e=>{budget(e.target.value);show(undefined);}}/> ex</label>
       {items.map((item,i)=><div key={i} className="space-y-1 rounded border border-[#493021] p-2">
@@ -82,6 +106,9 @@ export default function UpgradeRoutes({revision,ru}:{revision:string;ru:boolean}
             <p>{t("Прирост на 1 ex","Gain per ex")} · {fmt(r.per_ex)} · {t("Возможная продажа старых вещей отдельно","Old gear resale excluded")} {fmt(r.resale)} ex</p>
             {r.lost&&<p>{t("Снимается","Removed")} · {r.lost}</p>}
             <p className="text-orange-300">{Object.entries(r.losses).map(([k,v])=>(ru?stats[k]||k:k)+" "+fmt(v)).join(" · ")}</p>
+            {league&&<button className={button} disabled={busy} onClick={()=>save({mode:r.mode,steps:r.order!.map(i=>({
+              slot:result.items[i].slot!,base:result.items[i].base,source:input[i].source,cost:num(input[i].cost),done:false
+            }))})}>{saved?t("Заменить маршрут","Replace route"):t("Сохранить маршрут","Save route")}</button>}
             {!!Object.keys(targets).length&&<button className={button} disabled={busy} onClick={()=>submit(targets)}>NeverSink · {Object.values(targets).join(", ")}</button>}
           </>:<p>{t("Для сравнения мало данных","Insufficient comparable data")}</p>}
         </details>;

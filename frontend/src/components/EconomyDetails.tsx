@@ -16,7 +16,7 @@ export default function EconomyDetails({data,ru}:{data:Details;ru:boolean}){
   const names:Record<string,string>={sold:"До 24 ч",late:"Позже суток",unknown:"Срок неизвестен",interval:"Срок неточен",gap:"Пропуск наблюдений",
     repriced:"Цена менялась",no_profile:"Нет характеристик",no_start:"Нет даты выставления",no_forecast:"Нет оценки до объявления",
     ambiguous:"Несколько совпадений",no_rate:"Нет курса",linked:"Сопоставлено",high:"Высокий",medium:"Средний",low:"Низкий",
-    prediction:"Модель",saved:"Архив",market:"Рынок",reference:"Ориентир",legacy:"Старая оценка"};
+    receipts:"Мои продажи",prediction:"Модель",saved:"Архив",market:"Рынок",reference:"Ориентир",legacy:"Старая оценка"};
   const label=(k:string)=>ru?names[k]||k:k;
   const rows=(data.audit||[]).filter(r=>mode==="all"||(mode==="unknown"?r.error==null:mode==="over"?(r.error??0)>0:
     mode==="under"?(r.error??0)<0:r.outcome===mode));

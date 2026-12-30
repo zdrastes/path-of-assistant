@@ -313,6 +313,7 @@ class ItemUpgradeRequest(ItemRatingsRequest):
 
 
 class PassiveRespecRequest(ItemRatingsRequest):
+    skill_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{20}:[1-9][0-9]{0,4}$")
     goal: Literal["no_loss", "dps", "ehp"] = "no_loss"
     points: int = Field(default=5, ge=1, le=MAX_POINTS)
     # "next" spends new points, "respec" refunds passives and spends their points again
@@ -697,6 +698,16 @@ async def item_upgrade_endpoint(req: ItemUpgradeRequest):
     return {"upgrade": upgrade}
 
 
+@app.post("/api/passive-respec/skills")
+def passive_respec_skills_endpoint(req: ItemRatingsRequest):
+    from app.passive_respec import respec_skills
+    session = session_store.get_session(req.session_id, include_messages=False, include_build=True)
+    if not session:
+        raise HTTPException(status_code=404, detail="That session does not exist.")
+    xml = read_build_xml(session.get("loaded_build"))
+    return {"skills": respec_skills(xml) if xml else []}
+
+
 @app.post("/api/passive-respec")
 async def passive_respec_endpoint(req: PassiveRespecRequest):
     """The best passives found to take next or to swap, measured with the user's installed PoB2.
@@ -714,6 +725,7 @@ async def passive_respec_endpoint(req: PassiveRespecRequest):
     result = await asyncio.to_thread(
         passive_respec, build_xml, pob_engine,
         goal=req.goal, points=req.points, mode=req.mode, weapon_set=req.weapon_set,
+        **({"skill_key": req.skill_key} if req.skill_key else {}),
     )
     if result["ok"]:
         # The app compares it with the loaded build, so an outdated result is not taken for a current one
@@ -1819,11 +1831,14 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
     published = []
     writes = []
 
-    def freeze(stamp, card, rates):
+    def freeze(stamp, card, rates, peers):
         profile = overlay_profile(item, parsed)
         event = forecast_journal.snapshot(run, started, stamp, profile, card, rates)
         if event:
             event["sequence"] = card["revision"]
+            event["peers"] = [{k: row[k] for k in (
+                "base", "amount", "currency", "listed", "traits", "equipment", "empty_sockets"
+            ) if k in row} for row in peers[:20]]
         return event
 
     def publish_price(card, translated_value=None):
@@ -1835,7 +1850,8 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
             basis = sale.get("_basis")
             if (card.get("price_reason") or {}).get("ex"):
                 sale.setdefault("_first_price", card["price_reason"])
-            published.append((time.time(), card, basis[1] if basis else {}))
+            published.append((time.time(), card, basis[1] if basis else {},
+                              (basis[0].get("observations") or []) if basis else []))
             if (card.get("outlook") or {}).get("trial") and card["pending"]:
                 def record(args):
                     event = freeze(*args)
@@ -1895,7 +1911,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                         preview({"_prediction": cached})
                 model = await asyncio.to_thread(local_appraisal.predict, league, item, parsed, spec)
                 cached = sale.get("_prediction") or {}
-                if model and (not cached or model.get("age", 0) <= cached.get("age", 0)):
+                if model and (not cached or cached.get("receipts_only") or model.get("age", 0) <= cached.get("age", 0)):
                     sale.pop("archive_status", None)
                     preview({"_prediction": {**model, "from_live": bool(basis)}})
                 elif not cached:
@@ -1926,6 +1942,18 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                                               str(parsed.get("rarity") or "").lower(), base)
                 return merchant.store.feedback() + training_data.feedback(rows, league)
             receipts = group.create_task(feedback(read_outcomes))
+            async def receipt_hint():
+                rows = await receipts
+                if not rows or sale.get("_prediction"):
+                    return
+                try:
+                    league = await asyncio.to_thread(cached_league)
+                    ref = await asyncio.to_thread(local_appraisal.receipt_reference, league, item, parsed, rows, time.time())
+                    if ref and not sale.get("_prediction") and not sale.get("market",{}).get("price"):
+                        preview({"_prediction":ref})
+                except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+                    logger.debug("No receipt reference")
+            group.create_task(receipt_hint())
             for index, result in enumerate(asyncio.as_completed((market, advice))):
                 part = await result
                 sale.update(part)
@@ -1963,8 +1991,7 @@ async def _appraise_sale(raw: str, comparison_id: int, parsed: dict | None, item
                     await asyncio.gather(*writes, return_exceptions=True)
                 def persist():
                     profile = overlay_profile(item, parsed)
-                    rows = [freeze(stamp, card, rates)
-                            for stamp,card,rates in published]
+                    rows = [freeze(*args) for args in published]
                     overlay_hub.sale_history.append(started, candidate, value, final,
                         roll_key=profile["rolls"], base=profile["base"],
                         forecasts=[row for row in rows if row])
@@ -2981,8 +3008,9 @@ def session_actions_endpoint(request: Request):
     hero = _resolve_active_overlay_session() or {}
     build = hero.get("loaded_build") or {}
     xml = read_build_xml(build)
+    revision = _hero_revision(hero,xml) if xml else None
     return dict(session_actions.dashboard(data,analysis,league,history=overlay_hub.sale_history.read()),hero=build.get("title"),
-                revision=_hero_revision(hero,xml) if xml else None)
+                revision=revision, saved_route=upgrade_routes.selected(hero.get("id"),league,revision))
 
 
 def _hero_revision(hero,xml):
@@ -3010,6 +3038,23 @@ def plan_routes(request: Request, req: upgrade_routes.Plan):
     if _route_context(req.revision)!=context:
         raise HTTPException(409,"profile")
     return result
+
+
+@app.post("/api/upgrade-routes/save", dependencies=[Depends(_same_site_request)])
+def save_upgrade_route(request: Request, req: upgrade_routes.SavedRoute):
+    merchant.guard_local(request)
+    sid, _, _, _ = _route_context(req.revision)
+    with merchant.store.lock:
+        data = merchant.store.load()
+    league = cached_league() or (data.get("stash") or {}).get("league") or data.get("league")
+    if not league or req.league != league:
+        raise HTTPException(409, "league")
+    try:
+        return upgrade_routes.selected(sid,league,req.revision,req)
+    except ValueError:
+        raise HTTPException(422, "route")
+    except OSError:
+        raise HTTPException(503, "storage")
 
 
 @app.post("/api/upgrade-routes/filter", dependencies=[Depends(_same_site_request)])
