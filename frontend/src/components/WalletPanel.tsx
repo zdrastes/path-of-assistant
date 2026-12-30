@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState,useRef} from "react";
+import CraftGaps from "./CraftGaps";
 import {API_BASE} from "@/lib/api";
 import {allowance,type Wallet} from "@/lib/wallet";
 
@@ -88,6 +89,7 @@ function Book({w,ru}:{w:Wallet;ru:boolean}){
       <button className={field+" col-span-2 text-[#ffdb95]"} disabled={busy}>{t("Записать","Save")}</button>
     </form>
     <p role="status">{notice}</p>
+    <CraftGaps ru={ru} scope={w.scope} wallet={w}/>
     <details><summary className="cursor-pointer">{t("Движение валюты","Transactions")} · {w.events.length}</summary>
       {w.events.slice(0,limit).map(e=><div key={e.id} className="border-t border-[#523720] py-1">
         {labels[e.kind]} · {n(e.amount)} {e.currency} · {n(e.ex)} ex

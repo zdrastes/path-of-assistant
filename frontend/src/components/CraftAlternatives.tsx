@@ -1,0 +1,47 @@
+import type { CraftResult } from "@/lib/api";
+import { chooseRoute, fitsBudget, type RouteOption } from "@/lib/craftAlternatives";
+import { material } from "./CraftCalculator";
+
+export default function CraftAlternatives({result,ru,left,free}:{result:CraftResult;ru:boolean;left:number|null;free:number|null}){
+  const data=result.alternatives;
+  if(!data?.rows.length)return null;
+  const t=(r:string,e:string)=>ru?r:e;
+  const n=(v:number)=>v.toLocaleString(ru?"ru":"en",{maximumSignificantDigits:4});
+  const signed=(v:number)=>(v>0?"+":"")+n(v)+" ex";
+  const label=(r:RouteOption)=>r.kind==="rune"?r.target:r.units.map(u=>material(u,ru)).join(" → ");
+  const pick=chooseRoute(data,left,free);
+  const known=left!=null&&free!=null;
+  const fits=(r:RouteOption)=>fitsBudget(r,data.base,left,free);
+  const above=known?data.rows.filter(r=>!fits(r)):[];
+  const visible=known?data.rows.filter(fits):data.rows;
+  const row=(r:RouteOption)=><details key={r.units.join("+")} className="border-t border-[#553821] py-1">
+    <summary className="cursor-pointer break-words">{label(r)} · <b>{signed(r.ev)}</b>
+      {r.conditional&&t(" · условно"," · provisional")}</summary>
+    {r.kind!=="rune"&&r.target&&<p>{r.target}</p>}
+    <p>{t("Материалы в среднем","Mean materials")} {n(r.cost)} ex · {t("Под риском","At risk")} {n(r.exposure)} ex</p>
+    {r.kind==="tree"&&<p>{t("Показана одна ветка. После каждого шага снова нажмите Alt+Q.","One example branch. Press Alt+Q again after each step.")}</p>}
+    {r.kind!=="rune"&&<p>{t("Доля исходов с ценой","Priced outcomes")} · {n(r.coverage*100)}%</p>}
+    {!!r.misses&&<p>{t("Для промахов учтены продажи","Misses priced from sales")} · {r.misses}</p>}
+    {r.required!=null&&r.half!=null&&r.retained!=null&&<>
+      <p>{t("Промах без выручки / за ½ цены / по текущей цене","Miss without proceeds / half / full current value")}</p>
+      <p>{signed(r.zero)} / {signed(r.half)} / {signed(r.retained)}</p>
+      <p>{t("Безубыточность при продаже промаха от","Break-even miss price")} {n(Math.max(0,r.required))} ex</p>
+    </>}
+  </details>;
+  const unsure=!known||data.truncated||data.rows.some(r=>r.ev>0&&r.conditional);
+  return <section className="space-y-1 rounded border border-[#6c4827] bg-[#190f09] p-2 text-xs">
+    <p className="text-[#ffdb95]">{t("Продать сейчас","Sell now")} · {n(data.base)} ex</p>
+    <strong className={pick?"text-emerald-300":"text-amber-200"}>{pick?
+      t("Следующий шаг","Next step")+" · "+(pick.kind==="tree"?material(pick.unit,ru):label(pick))+" · "+signed(pick.ev):
+      unsure||result.action==="hold"||result.action==="vendor"?t("Остановиться и проверить данные","Stop and verify"):
+      t("Продать без дальнейших затрат","Sell without spending more")}</strong>
+    <p>{t("В среднем сверх продажи сейчас. Прошлые затраты учтены отдельно.","Expected gain over selling now. Past costs tracked separately.")}</p>
+    <details>
+      <summary className="cursor-pointer text-[#edc580]">{t("Сравнить маршруты","Compare routes")} · {data.rows.length}</summary>
+      {visible.map(row)}
+      {!!above.length&&<><p className="text-amber-200">{t("За пределами бюджета","Outside budget")}</p>{above.map(row)}</>}
+      {data.truncated&&<p>{t("Поиск ограничен по времени.","Search time limit reached.")}</p>}
+      <p>{t("При неизвестной цене промаха в основном расчёте выручка от него равна нулю. Условные веса требуют проверки.","Unpriced failures contribute zero proceeds. Verify approximate weights.")}</p>
+    </details>
+  </section>;
+}

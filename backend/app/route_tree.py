@@ -37,12 +37,17 @@ def prices(item, batches, index):
     return result
 
 
-def solve(pool, rarity, tiers, asks, rates, base, limited=False):
+def solve(pool, rarity, tiers, asks, rates, base, limited=False, *, seconds=.045):
     if not pool or pool.missing or not base or not asks:
         return
+    deadline = time.perf_counter()+seconds
     # Only expand prefixes of a priced outcome. Every other legal roll remains in the denominator.
     targets=set()
     for _, goals in asks:
+        if time.perf_counter() >= deadline or len(targets)>800:
+            return {"reason":"timeout"}
+        if len(goals)>4:
+            continue
         for n in range(1,len(goals)+1):
             targets.update(combinations(goals,n))
     if len(targets)>800:
@@ -54,6 +59,8 @@ def solve(pool, rarity, tiers, asks, rates, base, limited=False):
 
     @lru_cache(None)
     def visit(kind, state):
+        if time.perf_counter() >= deadline:
+            raise TimeoutError
         quote, peers = asks.get((kind,state),(0,0))
         stop = dict(net=quote, revenue=quote, cost=0., coverage=float(bool(quote)), steps=[], peers=peers,
                     max_cost=0., branches=[])
@@ -116,7 +123,10 @@ def solve(pool, rarity, tiers, asks, rates, base, limited=False):
             if best is None or plan["net"]>best["net"]:
                 best=plan
         return best
-    result = visit(rarity,())
+    try:
+        result = visit(rarity,())
+    except TimeoutError:
+        return {"reason":"timeout"}
     if result and result["steps"]:
         # Bound the UI payload independently of the exact calculation. Only
         # expand the most valuable branches. Omitted branches still count in EV.

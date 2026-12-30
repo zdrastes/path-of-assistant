@@ -2,6 +2,8 @@
 
 import {useWallet} from "./WalletPanel";
 import {allowance} from "@/lib/wallet";
+import {TrackItem,useChains} from "./CraftHistory";
+import CraftAlternatives from "./CraftAlternatives";
 import RouteTree from "./RouteTree";
 import {CraftReview, Risk} from "./CraftReview";
 import AbyssPanel from "./AbyssPanel";
@@ -36,6 +38,10 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   const signed = (n: number) => (n > 0 ? "+" : "") + num(n) + " ex";
   const [now, setNow] = useState(Date.now);
   const panel = useRef<HTMLDivElement>(null);
+  const wallet=useWallet(true,result.league);
+  const tracking=useChains(result,wallet,!busy&&!result.preview);
+  const chain=tracking.current;
+  const compared=!!result.alternatives?.rows.length;
   const seconds = Math.max(0, Math.ceil((result.retryAt - now) / 1000));
   useEffect(() => {
     panel.current?.closest("[data-craft-scroll]")?.scrollTo({ top: 0 });
@@ -114,11 +120,12 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   );
   const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
   const blocked = result.review?.methods.every(m=>m.state==="blocked");
-  const wallet=useWallet(true,result.league);
+
   const check=!!(treeWins||replace||projected||craft);
   const risk=treeWins&&sim?.tree&&"ev" in sim.tree?sim.tree.risk:replace?(replace.directed?replace.row.risk:replace.row.plain_risk):suggested?.risk??(craft?best.risk:undefined);
-  const budget=wallet&&wallet.league===result.league?allowance(wallet,result.source?.budget_key,risk):null;
-  const stop=check&&budget?.decision!=="within";
+  const budget=wallet&&wallet.league===result.league?allowance(wallet,tracking.current?.id??result.source?.budget_key,risk):null;
+  const limit=budget?.left!=null&&(!chain||(!chain.pending&&chain.cost!=null&&budget.spent===chain.cost))?budget.left:null;
+  const stop=check&&(limit==null||budget?.decision!=="within");
   const title = stop ? tr("Пока не тратьте валюту","Hold off on spending") : blocked ? tr("Крафт недоступен","Crafting blocked") :
     saved && (replace || projected || craft) ? tr("По сохранённым ценам крафт выгоден", "Profitable at saved prices") :
     vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
@@ -165,7 +172,10 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
 
   return (
     <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
-      {check&&<div className={"rounded border border-[#604225] p-2 text-xs "+(stop?"text-amber-200":"text-emerald-200")}>
+      <CraftAlternatives result={result} ru={ru} left={limit} free={budget?.free??null}/>
+      {!busy&&<TrackItem control={tracking} ru={ru}/>}
+      {compared&&budget&&<p className="text-xs">{tr("Свободно","Free")} {num(budget.free)} ex · {tr("Остаток лимита 20%","Remaining 20% limit")} {limit==null?"—":num(limit)+" ex"}</p>}
+      {!compared&&check&&<div className={"rounded border border-[#604225] p-2 text-xs "+(stop?"text-amber-200":"text-emerald-200")}>
         <strong>{budget?.decision==="within"?tr("В пределах лимита","Within limit"):budget?.decision==="limit"?tr("Риск выше лимита","Risk exceeds limit"):budget?.decision==="funds"?tr("Не хватает на материалы","Insufficient funds"):tr("Риск или баланс не подтверждён","Risk or funds unconfirmed")}</strong>
         {budget&&<p>{tr("Свободно","Free")} {num(budget.free)} ex · {tr("Остаток лимита 20%","Remaining 20% limit")} {budget.left==null?"—":num(budget.left)+" ex"}</p>}
         {risk&&<p>{tr("Под риском","At risk")} {num(risk.exposure)} ex · {tr("Материалы до","Materials up to")} {num(Math.max(risk.cost,risk.exposure-risk.base))} ex</p>}
@@ -179,9 +189,9 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           <div>{tr("Расход","Cost")} {o.cost} ex · {o.profit==null?tr("Цена до крафта неизвестна","Starting value unknown"):tr("Разница с оценкой до крафта","Net vs starting estimate")+" "+o.profit+" ex"}</div></div>)}
         <p>{tr("Только сопоставленные продажи. Неудачные попытки без продажи сюда не входят.","Matched sales only. Unsold attempts excluded.")}</p>
       </details>:null}
-      {treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
-      {treeWins&&saved&&<p className="text-xs text-amber-200">{tr("Проверьте сохранённые цены перед крафтом","Verify saved prices before crafting")} · {age}</p>}
-      {!treeWins&&<section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
+      {!compared&&treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
+      {!compared&&treeWins&&saved&&<p className="text-xs text-amber-200">{tr("Проверьте сохранённые цены перед крафтом","Verify saved prices before crafting")} · {age}</p>}
+      {!compared&&!treeWins&&<section className="overflow-hidden rounded-lg border border-[#76552f] bg-gradient-to-br from-[#2b1d0f] to-[#140e0b]">
         <div className="p-3" aria-live="polite">
           {saved && <div className="mb-2 border-b border-[#67472c] pb-2 text-[11px] leading-snug text-[#edc580]" data-saved-quotes>
             <p>{tr("Лимит торговли · сохранённые цены", "Trade limit · saved prices")} · {age}</p>
@@ -255,7 +265,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
           {!row.outcomes && <p>{sim.goals[row.goal].label}{row.other!=null && " + "+sim.goals[row.other].label} · {num(row.probability*100)}% · ≈ {num(row.price)} ex</p>}
         </details>)}
       </section>}
-      {sim?.tree&&!treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
+      {!compared&&sim?.tree&&!treeWins&&<RouteTree key={JSON.stringify(result.source)} sim={sim} ru={ru}/>}
       {result.abyss && <AbyssPanel key={JSON.stringify(result.abyss.mods)+result.source?.base} data={result.abyss} ru={ru} />}
       {result.equipment && <EquipmentPreview data={result.equipment} ru={ru} craft />}
       {result.simulator && <CraftCalculator simulation={result.simulator} ru={ru} />}

@@ -111,7 +111,7 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    const recover = reloadAttempt.version==="1.13.4" ? ["tab","website","login"].includes(status)
+    const recover = ["1.13.4","1.13.5"].includes(reloadAttempt.version) ? ["tab","website","login"].includes(status)
       : reloadAttempt.version==="1.13.3" ? status==="tab"
       : ["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && status==="login";
     if (recover && autoPage && link?.path?.startsWith(poe2+"/")) {
@@ -193,7 +193,7 @@ async function pair(key) {
 }
 
 const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed","tabIssue",
-  "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
+  "historyCount","lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
   "historyPartial","listingsPartial","windowWait","pageSignedOut"];
 
 // A successful read of one feed must never advance the other feed's clock.
@@ -211,7 +211,7 @@ async function deliver(link, signal, res, source, extra = {}) {
     ...(batch.listings_checked && interval>5*minute ? {next:now+interval,listingAt:now+interval} : {}),
     ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:historyError || null,
         historyPartial:!!(batch.history_partial ?? batch.partial),
-        detailCount:(batch.sales || []).filter(s=>s.details).length}
+        historyCount:(batch.sales || []).length, detailCount:(batch.sales || []).filter(s=>s.details).length}
       : historyError ? {historyError} : {}),
     ...(batch.listings_checked ? {lastListings:now, listingCount:batch.listings.length,
         listingTotal:res.listingTotal ?? null, listingError:null, listingsPartial:!!batch.listings_partial}

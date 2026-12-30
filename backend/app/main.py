@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state, wallet
+from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state, wallet, craft_chain
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -3012,6 +3012,43 @@ def _panel_context(request):
     return scope,league,data
 
 
+def _with_chains(league,data,book):
+    return dict(data,craft_expenses=market_journal.wallet_costs(league)+book["craft_expenses"],
+                purchases=book["purchases"],chain_ids=[c["id"] for c in book["chains"]])
+
+
+def _chain_view(request, change=None, expected=None):
+    scope,league,data = _panel_context(request)
+    if expected is not None and expected!=scope:
+        raise HTTPException(409,"profile")
+    try:
+        if change and change.action=="observe":
+            previous = craft_chain.report(league,data)
+            confirmed = panel_state.apply(scope,league,data)
+            gaps = wallet.report(league,_with_chains(league,data,previous),confirmed,{})["gaps"]
+            data = dict(data,wallet_gaps=gaps)
+        book = craft_chain.report(league,data,change)
+    except ValueError:
+        raise HTTPException(409,"chain")
+    panel = panel_state.apply(scope,league,data)
+    from app.market_sources import cached
+    rates = cached(league) if price_check_enabled() else {}
+    ledger = wallet.report(league,_with_chains(league,data,book),panel,rates or {})
+    if ledger.get("allocation_rows"):
+        book = craft_chain.report(league,data,allocations=ledger["allocation_rows"])
+    return dict(scope=scope,league=league,chains=book["chains"],receipts=book["receipts"])
+
+
+@app.get("/api/chains",dependencies=[Depends(_same_site_request)])
+def chain_list(request: Request):
+    return _chain_view(request)
+
+
+@app.post("/api/chains",dependencies=[Depends(_same_site_request)])
+def chain_write(request: Request, change: craft_chain.Change, scope: str):
+    return _chain_view(request,change,scope)
+
+
 async def _wallet_view(request, change=None, expected=None, brief=False):
     scope,league,data = await asyncio.to_thread(_panel_context,request)
     if expected is not None and expected != scope:
@@ -3022,7 +3059,7 @@ async def _wallet_view(request, change=None, expected=None, brief=False):
         if current!=scope or active!=league:
             raise HTTPException(409,"profile")
         panel = panel_state.apply(scope,league,latest)
-        snapshot = dict(latest,craft_expenses=market_journal.wallet_costs(league))
+        snapshot = _with_chains(league,latest,craft_chain.report(league,latest))
         try:
             result = wallet.report(league,snapshot,panel,rates,change)
         except ValueError:

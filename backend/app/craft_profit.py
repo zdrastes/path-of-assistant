@@ -5,7 +5,7 @@ import math
 import re
 import statistics
 
-from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special, craft_review
+from app import abyss_preview, craft_cache, craft_replace, craft_simulator, craft_special, craft_review, craft_alternatives
 from app.craft_plan import CraftSpec
 from app.craft_base import _minimum, base_goals, base_quote, base_report, decision_card, preview_odds, stat_label
 from app.craft_odds import craft_pool, expected_return, percent
@@ -495,6 +495,11 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
                 pass  # The initial price and single-orb result remain usable.
             await asyncio.to_thread(craft_review.annotate, card, item, parsed, space, odds)
+            # Only expose extended fields after the stricter recipe-cache check above.
+            src.update(name=parsed.get("name") or item.get("name"), sockets=parsed.get("sockets") or 0,
+                       implicit=sorted(groups["implicit"]), runes=sorted(groups["rune"]))
+            if not replace:
+                craft_alternatives.attach(card)
             return quotes
 
         # Stream just one local path before the price checks, without serializing the full pool twice.
@@ -582,6 +587,7 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             craft_review.replacement_risks(card["replacements"], base)
             card["slots"] = {k: space[k] for k in ("prefixes", "suffixes")}
             craft_simulator.advice(card, sale, value)
+            craft_alternatives.attach(card)
         yield {**token(route_report(card, report(base, routes, ru, odds, plan) + local, ru)), "craft_result": card}
         try:
             comment = await asyncio.wait_for(advice, timeout=12)

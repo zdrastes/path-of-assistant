@@ -342,6 +342,7 @@ export interface AbyssInfo {
 }
 export type CraftOutcome = {base:string;material:string;cost:number;sold:number;revenue:number;baseline:number|null;hours:number;profit:number|null};
 export interface CraftResult {
+  alternatives?: import("./craftAlternatives").Alternatives;
   market_limit?:boolean;
   review?: {
     level?:number; prefixes?:number; suffixes?:number; known:number; missing:number|null; estimates:number;
@@ -352,7 +353,7 @@ export interface CraftResult {
   outcomes?: CraftOutcome[];
   abyss?: AbyssInfo;
   league?: string;
-  source?: { base: string; level: number; rarity: string; mods: string[]; budget_key?:string; signature?: string|null };
+  source?: { base: string; level: number; rarity: string; mods: string[]; name?:string; implicit?:string[]; sockets?:number; runes?:string[]; budget_key?:string; signature?: string|null };
   trend?: MarketTrend | null;
   archive_age?: number;
   estimated?: boolean;

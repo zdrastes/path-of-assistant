@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from app import poe2brain
+from app import craft_gaps, poe2brain
 
 Currency = Annotated[str, Field(min_length=1, max_length=96, pattern=r"^[\w '’.-]+$")]
 Money = Annotated[float, Field(ge=0, le=1e12, allow_inf_nan=False)]
@@ -17,7 +17,10 @@ Money = Annotated[float, Field(ge=0, le=1e12, allow_inf_nan=False)]
 
 class Change(BaseModel):
     id: str = Field(min_length=1, max_length=128)
-    kind: Literal["balance","correction","purchase","craft","exchange","settings","income"]
+    kind: Literal["balance","correction","purchase","craft","exchange","settings","income","allocate"]
+    gap: str | None = Field(default=None,max_length=64)
+    shares: dict[Annotated[str,Field(min_length=1,max_length=128)],Money] = Field(default_factory=dict,max_length=100)
+    revision: int | None = Field(default=None,ge=0)
     currency: Currency = "exalted"
     amount: float = Field(default=0, ge=-1e12, le=1e12, allow_inf_nan=False)
     item: str = Field(default="", max_length=256)
@@ -30,7 +33,10 @@ class Change(BaseModel):
     def check(self):
         if not self.currency.strip() or not self.id.strip():
             raise ValueError("empty")
-        if self.kind=="settings":
+        if self.kind=="allocate":
+            if not self.gap or self.revision is None:
+                raise ValueError("gap")
+        elif self.kind=="settings":
             if self.reserve is None and self.goal is None:
                 raise ValueError("settings")
         elif self.kind!="correction" and (self.amount<0 or (not self.amount and self.kind!="balance")):
@@ -70,14 +76,44 @@ def _add(db, league, key, src, kind, currency, amount, stamp, now, rate, item=""
                (league,key,src,kind,currency,amount,stamp,now,rate,item))
 
 
-def _sync(db, league, data, panel, now):
+def _sync(db, league, data, panel, now, book, stamps):
+    # Persist intermediate confirmed observations even if the wallet was closed.
+    snapshots = [(h["name"],h["value"],h["observed"]) for h in panel.get("history",[])
+                 if h.get("action")!="dismiss" and h.get("proposal") is None
+                 and {"name","value","observed"}<=h.keys()]
+    snapshots.extend((name,value,panel.get("at",{}).get(name)) for name,value in panel.get("balances",{}).items())
+    for name,value,stamp in snapshots:
+        if not stamp or stamp>now:
+            continue
+        currency = unit(name)
+        key = f"panel:{currency}:{stamp}"
+        quoted = stamps.get(currency)
+        rate = 1 if currency=="exalted" else book.get(currency) if quoted and quoted<=stamp else None
+        _add(db,league,key,"panel","balance",currency,value,stamp,now,rate)
+    def stamp_for(row,currency):
+        if not row.get("covered"):
+            return row["at"]
+        return db.execute("SELECT max(at) FROM wallet WHERE league=? AND kind='balance' AND currency=? AND at<=?",
+                          (league,currency,row["at"])).fetchone()[0]
+    for row in data.get("purchases",[]):
+        if row.get("id") and 0<row.get("at",0)<=now and 0<row.get("ex",0)<math.inf:
+            when = stamp_for(row,"exalted")
+            if when is None:
+                continue
+            _add(db,league,"buy:"+str(row["id"]),"craft_log","purchase","exalted",
+                 -row["ex"],when,now,1,row.get("item") or "")
     for row in data.get("craft_expenses",[]):
         if row.get("id") and 0<row.get("at",0)<=now and 0<row.get("ex",0)<math.inf:
             material = row.get("material")
             single = material and material!="manual" and "+" not in material
             currency = unit(material) if single else "craft-ex"
+            if "covered" in row and (not single or material=="exalted"):
+                currency,single = "exalted",False
+            when = stamp_for(row,currency)
+            if when is None:
+                continue
             _add(db,league,"craft:"+str(row["id"]),"craft_log","craft",currency,
-                 -1 if single else -row["ex"],row["at"],now,row["ex"] if single else 1,row.get("item") or "")
+                 -1 if single else -row["ex"],when,now,row["ex"] if single else 1,row.get("item") or "")
     seen = {r[0] for r in db.execute("SELECT id FROM wallet WHERE league=? AND source='merchant'",(league,))}
     sales = []
     for key, row in data.get("sales",{}).items():
@@ -97,23 +133,21 @@ def _sync(db, league, data, panel, now):
         for row in enrich(sales):
             rate = row["sale_ex"]/row["amount"] if row["sale_ex"] else None
             _add(db,league,row["id"],"merchant","sale",row["currency"],row["amount"],row["at"],now,rate)
-    for name,value in panel.get("balances",{}).items():
-        stamp = panel.get("at",{}).get(name)
-        if not stamp or stamp>now:
-            continue
-        currency = unit(name)
-        key = f"panel:{currency}:{stamp}"
-        _add(db,league,key,"panel","balance",currency,value,stamp,now,1 if currency=="exalted" else None)
+
 
 
 def _manual(db, league, change, rates, now):
-    digest = hashlib.sha256(change.model_dump_json().encode()).hexdigest()
+    # Keep idempotency keys for existing, pre-allocation requests.
+    digest = hashlib.sha256(change.model_dump_json(exclude={"gap","shares","revision"}
+        if change.kind!="allocate" else set()).encode()).hexdigest()
     old = db.execute("SELECT digest FROM requests WHERE league=? AND id=?",(league,change.id)).fetchone()
     if old:
         if old[0]!=digest:
             raise ValueError("duplicate")
         return
     db.execute("INSERT INTO requests VALUES (?,?,?)",(league,change.id,digest))
+    if change.kind=="allocate":
+        return change
     if change.kind=="settings":
         db.execute("""UPDATE preferences SET reserve=coalesce(?,reserve), goal=coalesce(?,goal)
                       WHERE league=?""",(change.reserve,change.goal,league))
@@ -143,13 +177,13 @@ def report(league, data, panel, rates, change=None, *, now=None):
         _journal(db)
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT OR IGNORE INTO preferences VALUES (?,0,0)",(league,))
-        _sync(db,league,data,panel,now)
-        if change is not None:
-            _manual(db,league,change,book,now)
+        _sync(db,league,data,panel,now,book,stamps)
+        edit = _manual(db,league,change,book,now) if change is not None else None
         reserve,goal = db.execute("SELECT reserve,goal FROM preferences WHERE league=?",(league,)).fetchone()
         events = [dict(r) for r in db.execute("""SELECT id,source,kind,currency,amount,at,received,rate,item
             FROM wallet WHERE league=? AND at<=? ORDER BY at DESC, (source='manual') DESC,
             (kind='balance' AND source='panel') DESC, rowid DESC""",(league,now))]
+        gaps,allocation_rows = craft_gaps.reconcile(db,league,events,data.get("chain_ids",[]),edit)
     anchors = {}
     amounts, spent, latest = defaultdict(float), {}, {}
     for e in events:
@@ -165,6 +199,10 @@ def report(league, data, panel, rates, change=None, *, now=None):
             previous = spent.get(item,0)
             spent[item] = None if previous is None or e["ex"] is None else previous-e["ex"]
 
+    for row in allocation_rows:
+        item = row["item"]
+        previous = spent.get(item,0)
+        spent[item] = None if previous is None or row["ex"] is None else previous+row["ex"]
     disputes = {unit(k):v for k,v in {**panel.get("disputed",{}),**panel.get("pending",{})}.items()}
     balances,unknown = [],[]
     total = lower = 0
@@ -191,4 +229,4 @@ def report(league, data, panel, rates, change=None, *, now=None):
         lower = 0
     return dict(league=league,at=now,total_ex=total,lower_ex=max(0,lower),reserve=reserve,goal=goal,
                 spent=spent,partial=partial or bool(unknown) or not balances,balances=balances,
-                events=events,unknown=unknown)
+                events=events,unknown=unknown,gaps=gaps,allocation_rows=allocation_rows)

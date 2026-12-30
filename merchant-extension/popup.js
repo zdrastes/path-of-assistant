@@ -17,7 +17,7 @@ const statuses = {
 const $ = id => document.getElementById(id);
 async function render(status) {
   const data = await chrome.storage.local.get(["link","status","lastHistory","added","blocked","background","checked",
-    "reloaded","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal",
+    "reloaded","historyCount","detailCount","autoPage","lastTab","retryFeed","lastListings","listingCount","listingTotal",
     "listingError","historyError","historyPartial","listingsPartial","retryAt","tabIssue","pageAt"]);
   $("pair").hidden = !!data.link;
   $("stop").hidden = !data.link;
@@ -50,6 +50,8 @@ async function render(status) {
       (data.historyPartial ? " · частично" : "") : "ещё не загружены")),
     data.link && data.lastHistory && Number.isInteger(data.detailCount) &&
       (data.detailCount ? "С данными предмета за последнюю проверку · " + data.detailCount : "Получены только строки истории без характеристик."),
+    data.link && data.lastHistory && data.historyCount>data.detailCount &&
+      ("Без свойств · "+(data.historyCount-data.detailCount)+". Для таких продаж проверьте привязку в истории крафта."),
     data.historyError && ("Продажи · " + statuses[data.historyError]),
     data.link && ("Объявления · " + (data.lastListings ? stamp(data.lastListings) + " · получено " + data.listingCount +
       (data.listingTotal > data.listingCount ? " из " + data.listingTotal : "") +
