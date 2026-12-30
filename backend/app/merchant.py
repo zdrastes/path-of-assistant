@@ -411,7 +411,8 @@ class MerchantStore:
                     **({"anchor":previous["anchor"]} if previous and previous.get("anchor") else {}),
                     **({"auto_forecast":previous["auto_forecast"]} if previous and previous.get("auto_forecast") else {}),
                     **({"checks":previous["checks"]} if previous and previous.get("checks") else {}),
-                    **({"gap": True} if previous and (previous.get("gap") or previous.get("missing")) else {}),
+                    **({"gap": True, "continuous_since": now if previous.get("missing") else previous.get("continuous_since", now)}
+                       if previous and (previous.get("gap") or previous.get("missing")) else {}),
                     "first_seen": (prior or {}).get("first_seen", (prior or {}).get("seen", now)),
                     "prices": price_history(prior, row, now),
                     "name": row.name, "base": row.base,

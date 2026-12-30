@@ -2,10 +2,11 @@
 
 import {useEffect,useState} from "react";
 import {API_BASE} from "@/lib/api";
+import MerchantAging, {type Aging} from "./MerchantAging";
 
 type Counts=Record<string,number>;
 type Scan={layout:string;rejected:number;seen:number;elapsed:number};
-type Report={scope:string;version:number;league:string;balances:Counts;pending:Counts;disputed:Counts;
+type Report={aging?:Aging|null;scope:string;version:number;league:string;balances:Counts;pending:Counts;disputed:Counts;
   stash?:Scan;merchant?:Scan&{grid:string[];fits:boolean;items:{match:string}[]}};
 
 export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}){
@@ -14,6 +15,7 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
   const t=(r:string,e:string)=>ru?r:e;
   const url=API_BASE+"/api/panels";
   useEffect(()=>{
+    setData(undefined);
     const ctl=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     async function read(){
@@ -47,6 +49,7 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
   }
   const time=(v:Scan)=>new Date(v.seen*1000).toLocaleString(ru?"ru":"en");
   return <section className="space-y-2 rounded border border-[#674321] bg-[#170e0b] p-2 text-xs">
+    <MerchantAging aging={data.aging} grid={g?.grid} ru={ru}/>
     {changes.length>0&&<div className="space-y-1 text-amber-200" role="status">
       <b>{t("Сверьте изменения","Review changes")} · {data.league}</b>
       {changes.map(([key,n])=><div key={key} className="flex flex-wrap items-center gap-1">
