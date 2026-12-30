@@ -12,13 +12,15 @@ function listingRetryAt(saved) {
   return Math.max(saved.listingAt, saved.blocked || 0);
 }
 function dueAt(saved, now) {
+  if (saved.autoPage && saved.windowWait)
+    return Math.max(saved.blocked||0,saved.pageAt||0,saved.retryAt||0,saved.next||0,saved.listingAt||0,saved.historyAt||0);
   const {next,autoPage,retryFeed,pageAt,blocked,retryAt,historyAt} = saved;
   const due = autoPage && retryFeed > now ? Math.min(pageAt || now, retryFeed, listingRetryAt(saved))
     : Math.min(next || 0, historyAt || Infinity);
   return Math.max(blocked || 0, retryAt || 0, due || 0);
 }
 async function schedule() {
-  const saved = await storage.get(["next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt","retryAt"]);
+  const saved = await storage.get(["next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt","listingError","retriedPageAt","retryAt","windowWait"]);
   const now = Date.now();
   const when = dueAt(saved,now);
   await chrome.alarms.create("merchant", {periodInMinutes:5, ...(when > now ? {when} : {})});
@@ -69,7 +71,7 @@ async function considerReload(link,target) {
 async function report() {
   const s = await storage.get(["link","next","historyAt","autoPage","retryFeed","pageAt","blocked","listingAt",
     "listingError","retriedPageAt","retryAt","status","attempted","checked","historyError",
-    "loadedPackage","reloadAttempt","reloaded","historyPartial","listingsPartial"]);
+    "loadedPackage","reloadAttempt","reloaded","historyPartial","listingsPartial","windowWait"]);
   if (!s.link || !code.test(s.link.key)) return;
   const now=Date.now(), due=dueAt(s,now);
   const version=chrome.runtime.getManifest().version;
@@ -109,7 +111,8 @@ async function installed() {
     await storage.remove(["reloadAttempt"]);
     // Older versions reported every HTML 403 as a logout. Recheck once in the
     // already authorised page mode, preserving all reserved site deadlines.
-    const recover = reloadAttempt.version==="1.13.3" ? status==="tab"
+    const recover = reloadAttempt.version==="1.13.4" ? ["tab","website","login"].includes(status)
+      : reloadAttempt.version==="1.13.3" ? status==="tab"
       : ["1.13.0","1.13.1","1.13.2"].includes(reloadAttempt.version) && status==="login";
     if (recover && autoPage && link?.path?.startsWith(poe2+"/")) {
       const due=Math.max(Date.now()+3000,blocked||0,pageAt||0,next||0,listingAt||0,historyAt||0,retryAt||0);
@@ -125,6 +128,12 @@ async function installed() {
 }
 chrome.runtime.onStartup.addListener(startSchedule);
 chrome.runtime.onInstalled.addListener(installed);
+async function windowReady(win) {
+  if (win.type!=="normal" || win.incognito) return;
+  const saved = await storage.get(["windowWait","link","autoPage"]);
+  if (saved.windowWait && saved.autoPage && saved.link) await tick();
+}
+chrome.windows?.onCreated?.addListener(windowReady);
 
 async function send({key, account}, signal, batch) {
   if (!code.test(key)) throw new Error("key");
@@ -185,7 +194,7 @@ async function pair(key) {
 
 const syncFields = ["attempted","failures","retryAt","checked","lastHistory","added","background","autoPage","lastTab","retryFeed","tabIssue",
   "lastListings","listingCount","listingTotal","listingError","historyError","historyAt","retriedPageAt","detailCount",
-  "historyPartial","listingsPartial"];
+  "historyPartial","listingsPartial","windowWait","pageSignedOut"];
 
 // A successful read of one feed must never advance the other feed's clock.
 async function deliver(link, signal, res, source, extra = {}) {
@@ -198,6 +207,7 @@ async function deliver(link, signal, res, source, extra = {}) {
   // 84 listings take nine fetch pages plus searches. Scale down full scans, keep receipts at 20 min.
   const interval = Math.min(20,Math.max(5,Math.ceil((batch.listings?.length||0)/25)*5))*minute;
   await storage.set({status, checked:now, background:source !== "page", ...extra, failures:0,retryAt:0,
+    ...(!historyError && !listingError ? {pageSignedOut:false,windowWait:false,tabIssue:null} : {}),
     ...(batch.listings_checked && interval>5*minute ? {next:now+interval,listingAt:now+interval} : {}),
     ...(batch.history ? {historyAt:now + 20*minute, lastHistory:now, added:result.added, historyError:historyError || null,
         historyPartial:!!(batch.history_partial ?? batch.partial),
@@ -261,16 +271,30 @@ async function visibleHistory(link, signal, temporary = null, includeListings = 
 }
 
 const historyUrl = poe2 + "/trade/history";
-async function temporaryHistory(link, signal, includeListings = true) {
-  const now = Date.now();
-  await storage.set({pageAt:now + 20*minute});
+async function waitForWindow(signal, includeListings, reason) {
   signal.throwIfAborted();
-  const tab = await chrome.tabs.create({url:historyUrl,active:false});
+  await storage.set({status:"tab",tabIssue:reason,windowWait:true,historyError:"tab",
+    ...(includeListings ? {listingError:"tab"} : {})});
+  return {status:"tab"};
+}
+async function temporaryHistory(link, signal, includeListings = true) {
+  const host = chrome.windows && (await chrome.windows.getAll({windowTypes:["normal"]}))
+    .filter(w=>!w.incognito && w.type==="normal").sort((a,b)=>Number(b.focused)-Number(a.focused))[0];
+  if (chrome.windows && !host) return waitForWindow(signal,includeListings,"window");
+  signal.throwIfAborted();
+  let tab;
+  try {
+    tab = await chrome.tabs.create({url:historyUrl,active:false,...(host ? {windowId:host.id} : {})});
+  } catch {
+    return waitForWindow(signal,includeListings,"create");
+  }
   let touched = tab.active;
   let observedUrl;
   const onActivate = event => { if (event.tabId === tab.id) touched = true; };
   chrome.tabs.onActivated.addListener(onActivate);
   try {
+    signal.throwIfAborted();
+    await storage.set({pageAt:Date.now()+20*minute,windowWait:false});
     let result = {status:"tab"}, tabIssue = "loading", empty = 0;
     // At document_end the trade UI can be ready long before images finish.
     // Allow locale/trailing slash redirects. Stop on subsequent navigation.
@@ -278,6 +302,8 @@ async function temporaryHistory(link, signal, includeListings = true) {
       signal.throwIfAborted();
       const current = await chrome.tabs.get(tab.id).catch(() => null);
       if (!current || touched || current.active) { tabIssue = "interrupted"; break; }
+      if (!current.pendingUrl && /^https:\/\/pathofexile2\.com\/(ru\/)?login\/?([?#]|$)/.test(current.url))
+        throw new Error("login");
       if (observedUrl && observedUrl !== current.url) { tabIssue = "redirect"; break; }
       if (current.discarded) tabIssue = "discarded";
       else if (current.url && !historyPage(current.url) && !current.pendingUrl) tabIssue = "redirect";
@@ -296,6 +322,9 @@ async function temporaryHistory(link, signal, includeListings = true) {
       await storage.set({...result,tabIssue:result.status==="tab"?tabIssue:null,
         historyError:result.status,...(includeListings ? {listingError:result.status} : {})});
     return result;
+  } catch (e) {
+    if (!signal.aborted && e.message==="login") await storage.set({pageSignedOut:true});
+    throw e;
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
     if (!touched && current && !current.active && !current.pinned && !current.pendingUrl &&
@@ -312,10 +341,10 @@ async function run(key, action = "") {
   const {signal} = active;
   let checkingHistory = false, checkingListings = false;
   try {
-    const saved = await storage.get(["retryAt","link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt"]);
+    const saved = await storage.get(["retryAt","link","next","historyAt","blocked","modernAt","autoPage","pageAt","retryFeed","listingAt","listingError","retriedPageAt","windowWait","pageSignedOut"]);
     if (!saved.link && !key) return;
     const scheduled = !key && !action;
-    const fallback = scheduled && saved.autoPage && saved.retryFeed > Date.now();
+    const fallback = scheduled && saved.autoPage && (saved.windowWait || saved.retryFeed > Date.now());
     const retryListings = fallback && saved.pageAt > Date.now() && listingRetryAt(saved) <= Date.now();
     if (scheduled && dueAt(saved,Date.now()) > Date.now()) return;
     checkingHistory = !retryListings && (!!key || !!action || fallback || !!saved.retryFeed || !(saved.historyAt > Date.now()));
@@ -339,7 +368,7 @@ async function run(key, action = "") {
       return await visibleHistory(link,signal,null,true,false,true);
     }
     if (action === "recheck" && saved.autoPage && new URL(link.path).origin===poe2) {
-      const due=Math.max(saved.blocked||0,saved.pageAt||0,saved.next||0,saved.historyAt||0,saved.listingAt||0);
+      const due=Math.max(saved.blocked||0,saved.pageAt||0,saved.next||0,saved.historyAt||0,saved.listingAt||0,saved.retryAt||0);
       if (due>now) {
         // Queue one user-requested retry after all reserved site windows.
         await storage.set({retryFeed:due+60*minute,retryAt:due});
@@ -377,6 +406,14 @@ async function run(key, action = "") {
     if (signal.aborted || (await storage.get("link")).link?.key !== link.key) return;
     if (res.listingError || res.batch?.listings_checked) await storage.set({listingAt:now + 5*minute});
     const issue = res.error || res.historyError || res.listingError;
+    if (scheduled && saved.autoPage && !saved.pageSignedOut && !res.wait && !res.batch &&
+        res.checkPage && res.error==="login" && new URL(link.path).origin===poe2) {
+      // Initial offscreen request had no usable session. Verify once in the
+      // paired first-party page, after every already reserved request window.
+      const due=Math.max(slot,saved.pageAt||0,saved.historyAt||0,saved.listingAt||0,saved.next||0);
+      await storage.set({retryFeed:due+60*minute,retryAt:due,status:"waiting",tabIssue:"session"});
+      return {status:"waiting"};
+    }
     const retryPage = scheduled && !res.wait && ![res.error,res.historyError,res.listingError].includes("login")
       && ["website","profile","format","rows"].includes(issue);
     let result;
@@ -428,7 +465,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === "enable") run(null,"enable").then(reply).then(report);
   else if (msg.type === "disable") {
     active?.abort();
-    storage.remove(["autoPage","retryFeed","lastTab"]).then(schedule).then(() => reply({}));
+    storage.remove(["autoPage","retryFeed","lastTab","windowWait"]).then(schedule).then(() => reply({}));
   }
   else if (msg.type === "page") run(null,"page").then(reply).then(report);
   else if (msg.type === "stop") stop().then(() => reply({}));

@@ -33,7 +33,7 @@ export default function StashPricing({items,finishing,league,ru,version,live}:{l
   return <section className="space-y-2 rounded border border-[#664329] bg-[#170e0b] p-2">
     <strong className="text-[#ffdb95]">{t("Оценка сундука","Stash valuation")} · {league}</strong>
     <p>{t("По вашим ценам","Listed")} · {listed.length}/{items.length} ≈ {fmt(listed.reduce((n,r)=>n+r.ask!,0))} ex</p>
-    <ListingReview items={items} live={live} ru={ru}/>
+    <ListingReview items={items} live={live} ru={ru} league={league}/>
     {!items.some(item=>item.review)&&<details className="border-t border-[#513721] pt-1">
       <summary className="cursor-pointer text-[#edc580]">{t("Переоценка","Reprice")} · {live?suggestions.length:"—"}</summary>
       <p className="my-1 text-[11px] text-[#c8ac89]">{!live?t("Нужен свежий полный снимок торговца.","Requires a fresh complete merchant snapshot."):

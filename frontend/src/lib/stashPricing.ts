@@ -3,6 +3,46 @@ import type {Finishing,FinishItem} from "./finishing";
 export type Reward = {unit:string;name:string;local?:string;ex:number;category:string};
 export type Catalog = {items:Reward[];rates?:Record<string,number>;missing?:string[];league?:string;error?:string};
 const clean=(s:string)=>s.toLowerCase().replace(/ё/g,"е").replace(/\s+/g," ").trim();
+
+export type MerchantMap={grid:string[];seen:number;items:{x:number;y:number;w:number;h:number;offer_id?:string;match:string}[]};
+type SpacePlan={action:"free"|"move"|"replace"|"hold"|"estimate";x?:number;y?:number;slot?:string;cost?:number;benefit?:number};
+export function place(map:MerchantMap|undefined,w:number,h:number,daily:number,asks:Map<string,number>,now:number):SpacePlan {
+  if(!map||!map.grid.length||now-map.seen>120||now<map.seen)return {action:"estimate"};
+  const {grid,items}=map;
+  const positions=(width:number,height:number)=>{
+    const points=[];
+    for(let y=0;y<=grid.length-height;y++)for(let x=0;x<=grid[0].length-width;x++)points.push({x,y});
+    return points;
+  };
+  const cells=(x:number,y:number,width:number,height:number)=>{
+    const a:number[]=[];
+    for(let j=y;j<y+height;j++)for(let i=x;i<x+width;i++)a.push(j*grid[0].length+i);
+    return a;
+  };
+  const board=grid.join("");
+  const options=positions(w,h).map(pos=>({...pos,area:cells(pos.x,pos.y,w,h)}));
+  const free=options.find(o=>o.area.every(k=>board[k]==="."));
+  if(free)return {action:"free",x:free.x,y:free.y};
+  let best:SpacePlan={action:"hold"};
+  for(const item of items){
+    const {x,y,w:width,h:height,offer_id:id}=item;
+    if(x<0||y<0||x+width>grid[0].length||y+height>grid.length)continue;
+    const box=new Set(cells(x,y,width,height));
+    if([...box].some(k=>board[k]!=="#"))continue;
+    for(const o of options){
+      if(!o.area.every(k=>board[k]==="."||box.has(k)))continue;
+      // Move one complete piece only, never rely on rearranging unknown cells.
+      if(positions(width,height).some(p=>cells(p.x,p.y,width,height).every(k=>
+        !o.area.includes(k)&&(board[k]==="."||box.has(k)))))
+        return {action:"move",x:o.x,y:o.y};
+      const cost=id&&item.match==="matched"?asks.get(id):undefined;
+      if(cost!=null&&daily>cost&&cost<(best.cost??Infinity)){
+        best={action:"replace",x:o.x,y:o.y,slot:id,cost,benefit:daily-cost};
+      }
+    }
+  }
+  return best;
+}
 export function estimateStash(items:FinishItem[],data:Finishing|undefined,league:string,rates:Record<string,number>){
   const groups=new Map<string,Finishing["samples"]>();
   for(const sample of data?.samples??[]){

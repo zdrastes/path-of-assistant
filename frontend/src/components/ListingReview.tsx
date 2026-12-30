@@ -1,6 +1,9 @@
-import type {PriceCheck} from "@/lib/api";
+import {API_BASE,type PriceCheck} from "@/lib/api";
+import {useEffect,useState} from "react";
+import {place,type MerchantMap} from "@/lib/stashPricing";
 
 export type Review={
+  period?:string;priority?:number;daily?:number;hours?:number;previous?:{at:number;amount:number;currency:string};
   cooldown?:boolean;
   at:number; action:"keep"|"lower"|"raise"|"remove"|"craft"|"review"|"stale";
   amount?:number;currency?:string;checkpoints:number[];changes:number;
@@ -10,7 +13,26 @@ export type Review={
 };
 type Item={base:string;name:string;amount:number;currency:string;review?:Review;checks?:PriceCheck[]};
 
-export default function ListingReview({items,ru,live}:{items:Item[];ru:boolean;live:boolean}) {
+type Wallet={league:string;goal:number;lower_ex:number;panel?:{merchant?:MerchantMap}};
+export default function ListingReview({items,ru,live,league}:{items:Item[];ru:boolean;live:boolean;league:string}) {
+  const [wallet,setWallet]=useState<Wallet>(),[size,setSize]=useState("1x1"),[price,setPrice]=useState(""),[chance,setChance]=useState("");
+  const [open,setOpen]=useState(false);
+  useEffect(()=>{
+    if(!live||!open)return;
+    const ctl=new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    async function read(){
+      try{
+        const res=await fetch(API_BASE+"/api/wallet",{cache:"no-store",signal:ctl.signal});
+        if(!res.ok)throw Error();
+        const data=await res.json();
+        if(!ctl.signal.aborted)setWallet(data.league===league?data:undefined);
+      }catch{if(!ctl.signal.aborted)setWallet(undefined);}
+      if(!ctl.signal.aborted)timer=setTimeout(read,15000);
+    }
+    void read();
+    return ()=>{ctl.abort();clearTimeout(timer);};
+  },[league,live,open]);
   const t=(r:string,en:string)=>ru?r:en;
   const labels={
     keep:t("Оставить цену","Keep price"),lower:t("Снизить","Lower"),raise:t("Поднять","Raise"),
@@ -21,21 +43,60 @@ export default function ListingReview({items,ru,live}:{items:Item[];ru:boolean;l
   const fmt=(n:number)=>n.toLocaleString(ru?"ru":"en",{maximumFractionDigits:3});
   const stamp=(n:number)=>new Date(n*1000).toLocaleString(ru?"ru":"en",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
   const rows=items.flatMap(item=>item.review?[{item,r:item.review}]:[]).sort((a,b)=>
-    order[a.r.action]-order[b.r.action]||Number(!!b.r.market)-Number(!!a.r.market)||b.r.checkpoints.length-a.r.checkpoints.length);
-  if(!rows.length)return null;
-  return <details className="border-t border-[#513721] pt-1">
-    <summary className="cursor-pointer text-[#edc580]">{t("Переоценка","Reprice")} · {rows.length} · {stamp(rows[0].r.at)}</summary>
+    (b.r.priority??0)-(a.r.priority??0)||order[a.r.action]-order[b.r.action]||Number(!!b.r.market)-Number(!!a.r.market)||b.r.checkpoints.length-a.r.checkpoints.length);
+  if(!rows.length&&!live)return null;
+  const now=Date.now()/1000;
+  const map=live&&wallet?.league===league?wallet.panel?.merchant:undefined;
+  const [w,h]=size.split("x").map(Number);
+  const daily=Number(price)*Number(chance)/100;
+  const known=new Map(rows.flatMap(({r})=>r.period&&r.daily!=null&&now-r.at<=1800&&now>=r.at?[[r.period,r.daily] as const]:[]));
+  const plan=daily>0&&Number.isFinite(daily)&&Number(chance)<=100&&Number(price)>0?place(map,w,h,daily,known,now):null;
+  const victim=rows.find(x=>x.r.period===plan?.slot)?.item;
+  const target=wallet&&wallet.goal>0?Math.max(0,wallet.goal-wallet.lower_ex):null;
+  const field="rounded border border-[#684829] bg-[#140b09] px-1 py-1";
+  return <details className="border-t border-[#513721] pt-1" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-[#edc580]">{t("Торговые места и переоценка","Space and repricing")} · {rows.length}{rows.length?" · "+stamp(rows[0].r.at):""}</summary>
     <p>{t("Близкие аналоги или Scout","Close peers or Scout")} · {rows.filter(x=>x.r.market).length} · {t("Только диапазон","Range only")} · {rows.filter(x=>x.r.range).length}</p>
     <p className="text-[#c8ac89]">{live?t("Цены меняются вручную. Диапазон группы не определяет цену вещи.","Change prices manually. Group ranges do not price an item."):t("Нужен свежий полный снимок. Рекомендации приостановлены.","Waiting for a fresh complete snapshot. Advice paused.")}</p>
+    {live&&<div className="my-2 space-y-1 rounded border border-[#55371f] p-2">
+      <b>{t("Стоит ли занять место?","Is it worth the space?")}</b>
+      <p>{t("Введите размер, цену и шанс продажи за сутки из оценки.","Enter item size, price and 24h sale chance from appraisal.")}</p>
+      <div className="flex flex-wrap gap-2">
+        <select className={field} aria-label={t("Размер","Size")} value={size} onChange={e=>setSize(e.target.value)}>
+          {["1x1","1x2","1x3","1x4","2x2","2x3","2x4"].map(v=><option key={v}>{v}</option>)}
+        </select>
+        <label><input className={field+" w-16"} type="number" min={0} step="any" value={price} onChange={e=>setPrice(e.target.value)}/> ex</label>
+        <label><input className={field+" w-16"} type="number" min={0} max={100} value={chance} onChange={e=>setChance(e.target.value)}/> %</label>
+      </div>
+      {plan&&<>
+        <p>{fmt(daily)} ex {t("за сутки","per day")} · {fmt(daily/(w*h))} ex {t("на ячейку","per cell")}</p>
+        <p className="text-[#ffdb95]">{plan.action==="estimate"?t("Предварительно. Нужна карта торговца за последние 2 минуты.","Preview only. Scan merchant within 2 minutes."):
+          plan.action==="free"?t("Есть свободное место","Free space"):
+          plan.action==="move"?t("Можно переставить одну вещь без снятия","Move one item without delisting"):
+          plan.action==="replace"&&victim?t("Вместо ","Replace ")+(victim.name||victim.base)+" · "+fmt(plan.cost!)+" ex → +"+fmt(plan.benefit!)+" ex":
+          t("Выгодная замена не подтверждена.","No verified improvement.")}
+          {plan.x!=null&&" · "+t("столбец ","column ")+(plan.x+1)+t(", ряд ",", row ")+(plan.y!+1)}</p>
+        {target!=null&&<p>{t("До цели","Goal gap")} · {fmt(target)} ex · {t("после ожидаемой прибавки","after expected gain")} ≈ {fmt(Math.max(0,target-(plan.action==="hold"||plan.action==="estimate"?0:plan.benefit??daily)))} ex</p>}
+      </>}
+    </div>}
     {rows.map(({r,item},i)=>{
-      const action=live?r.action:"stale";
-      return <details className="border-t border-[#493022] py-1.5" key={item.base+i}>
+      const action=live&&now-r.at<=1800?r.action:"stale";
+      const box=map&&now>=map.seen&&now-map.seen<=120&&r.period?map.items.find(v=>v.match==="matched"&&v.offer_id===r.period):undefined;
+      return <details className="border-t border-[#493022] py-1.5" key={r.period||item.base+i}>
         <summary className="cursor-pointer"><b>{item.name||item.base}</b> · {item.amount} {item.currency}
           <div className={action==="raise"||action==="craft"?"text-emerald-300":"text-[#edc580]"}>
-            {labels[action]}{live&&r.amount?" → "+r.amount+" "+r.currency:""}
+            {labels[action]}{action!=="stale"&&r.amount?" → "+r.amount+" "+r.currency:""}
             {r.market!=null?" · ≈ "+fmt(r.market)+" ex":""}
           </div>
         </summary>
+        {r.hours!=null&&<p>{t("По текущей цене","At current price")} · {fmt(r.hours)} {t("ч","h")}</p>}
+        {r.previous&&<p>{t("Ранее","Previous")} · {r.previous.amount} {r.previous.currency} · {stamp(r.previous.at)}</p>}
+        {r.daily!=null&&<p>{t("Ожидаемая выручка за 24 ч","Expected 24h revenue")} · {fmt(r.daily)} ex{box&&" · "+fmt(r.daily/(box.w*box.h))+" ex "+t("на ячейку","per cell")}</p>}
+        {r.observed!=null&&<p>{t("Возраст данных","Data age")} · {Math.max(0,Math.floor((now-r.observed)/60))} {t("мин","min")}</p>}
+        {action==="raise"&&<p>{t("Цена заметно ниже близких аналогов.","Asking well below comparable listings.")}</p>}
+        {action==="lower"&&<p>{t("За сутки не продано, аналоги дешевле.","Unsold for a day with cheaper peers.")}</p>}
+        {action==="remove"&&<p>{t("Неделя без продажи у нижней границы цен. Проверьте спрос перед снятием.","A week at the price floor. Check demand before removing.")}</p>}
+        {action==="keep"&&!r.cooldown&&<p>{t("Нет устойчивого разрыва с рынком или прошло меньше суток.","Near peers or under one day.")}</p>}
         {live&&r.cooldown&&<p>{t("Цена уже менялась. Ждём сутки и новые аналоги.","Price changed. Wait one day and collect new peers.")}</p>}
         {r.original!=null&&<p>{t("До выставления","Before listing")} · {fmt(r.original)} ex</p>}
         {r.observed&&<p>{r.source==="scout"?"Scout":t("Архив","Archive")} · {stamp(r.observed)} {r.count!=null&&t(" · аналогов "," · peers ")+r.count} {r.cheaper!=null&&t(" · дешевле "," · cheaper ")+r.cheaper}</p>}

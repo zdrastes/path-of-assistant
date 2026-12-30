@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state
+from app import weapon_trial, linked_items, session_actions, upgrade_routes, panel_state, wallet
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -2984,6 +2984,7 @@ class CraftOutput(BaseModel):
 
 
 class CraftExpense(BaseModel):
+    item: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     output: CraftOutput | None = None
     id: str = Field(pattern=r"^[a-zA-Z0-9-]{10,64}$")
     league: str = Field(min_length=1, max_length=128)
@@ -3009,6 +3010,40 @@ def _panel_context(request):
         raise HTTPException(409,"profile")
     scope = hashlib.sha256((hero["id"]+"\\n"+league).encode()).hexdigest()[:32]
     return scope,league,data
+
+
+async def _wallet_view(request, change=None, expected=None, brief=False):
+    scope,league,data = await asyncio.to_thread(_panel_context,request)
+    if expected is not None and expected != scope:
+        raise HTTPException(409,"profile")
+    rates = await rates_for(league) if price_check_enabled() else {}
+    def calculate():
+        current,active,latest = _panel_context(request)
+        if current!=scope or active!=league:
+            raise HTTPException(409,"profile")
+        panel = panel_state.apply(scope,league,latest)
+        snapshot = dict(latest,craft_expenses=market_journal.wallet_costs(league))
+        try:
+            result = wallet.report(league,snapshot,panel,rates,change)
+        except ValueError:
+            raise HTTPException(409,"operation")
+        result["scope"] = scope
+        if brief:
+            result.pop("events",None)
+        else:
+            result["panel"] = {"merchant":panel.get("merchant")}
+        return result
+    return await asyncio.to_thread(calculate)
+
+
+@app.get("/api/wallet", dependencies=[Depends(_same_site_request)])
+async def wallet_status(request: Request, brief: bool=False):
+    return await _wallet_view(request,brief=brief)
+
+
+@app.post("/api/wallet", dependencies=[Depends(_same_site_request)])
+async def update_wallet(request: Request, change: wallet.Change, scope: str):
+    return await _wallet_view(request,change,scope)
 
 
 @app.get("/api/panels", dependencies=[Depends(_same_site_request)])

@@ -352,7 +352,7 @@ export interface CraftResult {
   outcomes?: CraftOutcome[];
   abyss?: AbyssInfo;
   league?: string;
-  source?: { base: string; level: number; rarity: string; mods: string[]; signature?: string|null };
+  source?: { base: string; level: number; rarity: string; mods: string[]; budget_key?:string; signature?: string|null };
   trend?: MarketTrend | null;
   archive_age?: number;
   estimated?: boolean;

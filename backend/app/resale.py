@@ -8,6 +8,7 @@ from app import market_journal, market_sources, receipt_model as rm, sale_ensemb
 from app.item_profile import market_text
 from app.tools.trade_price import _offer_rolls
 from app.market_sources import DAY
+from app import listing_priority
 
 
 def normalized(mods):
@@ -137,8 +138,7 @@ def build(data, league, archive, now=None):
     from app.merchant_learning import examples
     now = now or int(time.time())
     snapshot = data.get("stash") or {}
-    rows = {k:data["offers"][k] for k in snapshot.get("periods",[]) if k in data.get("offers",{})
-            and data["offers"][k]["league"]==league}
+    rows = {k:data["offers"][k] for k in listing_priority.current(data,snapshot.get("periods",[]),league)}
     samples = defaultdict(list)
     for sample in se.corpus(archive):
         samples[se.segment(sample[1])].append(sample)
@@ -163,4 +163,5 @@ def build(data, league, archive, now=None):
         reviews[key] = review(o,samples[label],recipes,rates,now,specials.get(key,{}).get("anchor"),trials[label])
         if snapshot.get("partial"):
             reviews[key]["action"]="stale"
-    return reviews,crafted(attempts,sold)
+        listing_priority.priority(reviews[key],o,key)
+    return dict(sorted(reviews.items(),key=lambda entry:-entry[1]["priority"])),crafted(attempts,sold)

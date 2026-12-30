@@ -43,7 +43,8 @@ def listings(data, now):
     present = {key.partition(":")[0] for key in keys}
     absent = {key.partition(":")[0] for key,o in offers.items()
               if o.get("league")==league and o.get("missing") and key.partition(":")[0] not in present}
-    for key in dict.fromkeys(keys):
+    from app.listing_priority import current
+    for key in current(data,keys,league):
         o = offers.get(key)
         if not o or not league or o.get("league") != league or o["seen"] != stamp:
             continue

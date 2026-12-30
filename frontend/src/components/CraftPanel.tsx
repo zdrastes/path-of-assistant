@@ -32,12 +32,13 @@ function StepReview({ attempt, card, ru, done }: { attempt: Attempt; card: Craft
     setStatus("busy");
     try {
       const r = await fetch(API_BASE + "/api/economy/cost", { method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ id: attempt.id, league: before.league, base: before.source?.base, material: chosen || "manual", ex,
+        body: JSON.stringify({ id: attempt.id, item:before.source?.budget_key, league: before.league, base: before.source?.base, material: chosen || "manual", ex,
           output: card.source?.level && /^(normal|magic|rare)$/i.test(card.source.rarity) ? {
             signature:card.source.signature, level:card.source.level, rarity:card.source.rarity.toLowerCase(), mods:card.source.mods.slice(0,20),
             baseline:before.simulator?.base && before.simulator.base>0 ? before.simulator.base : undefined
           } : undefined }) });
       if (!r.ok) throw Error();
+      window.dispatchEvent(new Event("wallet-update"));
       done();
     } catch { setStatus("error"); }
   }

@@ -40,6 +40,7 @@ export default function PanelReadings({ru,revision}:{ru:boolean;revision:number}
       const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({scope:data.scope,version:data.version,action,balances})});
       if(!res.ok)throw Error();
+      window.dispatchEvent(new Event("wallet-update"));
       enter("");
     }catch{setError(true);}
     finally{setBusy(false);refresh(v=>v+1);}

@@ -147,6 +147,7 @@ def reconcile_sales(sales):
             match = next((k for k in details if _same_item(sales[key]["name"], sales[k])), None)
             if match is not None:
                 details.remove(match)
+                sales[match].setdefault("page_receipt", key)
                 del sales[key]
 
 

@@ -453,6 +453,12 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
             groups = overlay_groups(item, parsed)
             from app.economy_details import signature
             card["source"]["signature"] = signature(groups, parsed.get("sockets"))
+            # Mods change after each attempt. Pool indistinguishable bases conservatively.
+            import hashlib
+            src = card["source"]
+            if src.get("base") and src.get("level"):
+                src["budget_key"] = hashlib.sha256(
+                    (src["base"].casefold()+"|"+str(src["level"])).encode()).hexdigest()
             if not (groups["skill"] or groups["rune"] or parsed.get("special_affixes") or parsed.get("quality")):
                 card["source"].update(implicit=sorted(groups["implicit"]), sockets=parsed.get("sockets") or 0)
             # Computed once per merchant refresh. Never scan the ledger on the hotkey.

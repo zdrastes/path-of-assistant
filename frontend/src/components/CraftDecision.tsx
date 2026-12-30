@@ -1,5 +1,7 @@
 "use client";
 
+import {useWallet} from "./WalletPanel";
+import {allowance} from "@/lib/wallet";
 import RouteTree from "./RouteTree";
 import {CraftReview, Risk} from "./CraftReview";
 import AbyssPanel from "./AbyssPanel";
@@ -112,7 +114,12 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
   );
   const Icon = replace || craft || projected ? Hammer : list ? Coins : PauseCircle;
   const blocked = result.review?.methods.every(m=>m.state==="blocked");
-  const title = blocked ? tr("Крафт недоступен","Crafting blocked") :
+  const wallet=useWallet(true,result.league);
+  const check=!!(treeWins||replace||projected||craft);
+  const risk=treeWins&&sim?.tree&&"ev" in sim.tree?sim.tree.risk:replace?(replace.directed?replace.row.risk:replace.row.plain_risk):suggested?.risk??(craft?best.risk:undefined);
+  const budget=wallet&&wallet.league===result.league?allowance(wallet,result.source?.budget_key,risk):null;
+  const stop=check&&budget?.decision!=="within";
+  const title = stop ? tr("Пока не тратьте валюту","Hold off on spending") : blocked ? tr("Крафт недоступен","Crafting blocked") :
     saved && (replace || projected || craft) ? tr("По сохранённым ценам крафт выгоден", "Profitable at saved prices") :
     vendor ? tr("Можно сдать обычному торговцу", "Consider selling to an NPC") :
     replace ? tr("Рассмотрите замену", "Consider replacement") :
@@ -158,6 +165,13 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
 
   return (
     <div className="space-y-2" ref={panel} data-decision={treeWins ? "craft" : replace ? "replace" : projected ? "craft" : !list && result.action === "list" ? "hold" : result.action}>
+      {check&&<div className={"rounded border border-[#604225] p-2 text-xs "+(stop?"text-amber-200":"text-emerald-200")}>
+        <strong>{budget?.decision==="within"?tr("В пределах лимита","Within limit"):budget?.decision==="limit"?tr("Риск выше лимита","Risk exceeds limit"):budget?.decision==="funds"?tr("Не хватает на материалы","Insufficient funds"):tr("Риск или баланс не подтверждён","Risk or funds unconfirmed")}</strong>
+        {budget&&<p>{tr("Свободно","Free")} {num(budget.free)} ex · {tr("Остаток лимита 20%","Remaining 20% limit")} {budget.left==null?"—":num(budget.left)+" ex"}</p>}
+        {risk&&<p>{tr("Под риском","At risk")} {num(risk.exposure)} ex · {tr("Материалы до","Materials up to")} {num(Math.max(risk.cost,risk.exposure-risk.base))} ex</p>}
+        {!!budget?.spent&&<p>{tr("Расходы по этой базе и уровню","Spent for this base and level")} {num(budget.spent)} ex</p>}
+        {stop&&<p>{tr("Ниже только расчёт. Проверьте остаток в сундуке.","Preview only. Verify stash balance.")}</p>}
+      </div>}
       {result.market_limit && !saved && <p className="text-xs text-amber-200">{tr("Лимит торговли. Свежие цены недоступны.","Trade limit. Live prices unavailable.")}</p>}
       {result.outcomes?.length ? <details className="rounded border border-[#594026] p-2 text-xs">
         <summary className="cursor-pointer text-[#edc580]">{tr("Мои продажи после крафта на этой базе","My crafted sales on this base")} · {result.outcomes.length}</summary>
@@ -206,7 +220,7 @@ export default function CraftDecision({ result, ru, busy, onRetry, children }: P
             {tr("Если цены подтвердятся", "If prices are confirmed")}
           </p>}
           <ol className="mt-2 space-y-1.5 border-t border-[#67472c]/70 pt-2">
-            {(blocked?steps.slice(0,1):steps).map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
+            {(stop?[tr("Сначала сверьте капитал и резерв в разделе «Сундук». Не применяйте сферы до проверки.","Verify funds and reserve in Stash before spending.")]:blocked?steps.slice(0,1):steps).map((step, i) => <li key={i} className="flex items-start gap-2 leading-snug">
               <span className="shrink-0 rounded-sm border border-[#846133] px-1 font-mono text-[10px] text-[#ffce79]">{i + 1}</span>
               <span className="text-[#f6ead9]">{step}</span>
             </li>)}

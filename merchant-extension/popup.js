@@ -31,8 +31,12 @@ async function render(status) {
   const paused = data.blocked > Date.now();
   const current = status || data.status;
   $("info").textContent = [data.link?.league, data.link && (usingTab ? "pathofexile2.com · временная вкладка" : new URL(data.link.path).hostname),
-    current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
+    current==="tab" && ["window","create"].includes(data.tabIssue) ? "" :
+      current === "limit" && !paused ? "Пауза закончилась. Ожидаю следующей проверки." : statuses[current],
+    current==="waiting" && data.tabIssue==="session" && "Фоновый запрос не подтвердил вход. Проверю через временную вкладку после паузы.",
     current==="tab" && data.autoPage && ({
+      window:"Откройте обычное окно Chrome. Можно свернуть его. Вкладка торговли откроется автоматически.",
+      create:"Chrome не создал временную вкладку. Откройте обычное окно Chrome для повторной проверки.",
       loading:"Страница не загрузилась за 30 секунд.",
       receiver:"Страница открылась, но расширение не получило ответ. Проверьте доступ расширения к сайту.",
       interrupted:"Вкладка была закрыта или выбрана вручную.",

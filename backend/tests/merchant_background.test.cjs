@@ -32,6 +32,76 @@ function worker() {
   return {ctx,chrome,data,calls};
 }
 
+test("1.13.4 waits for a regular window and resumes only after existing deadlines",async()=>{
+  const {ctx,data,chrome}=worker();
+  data.link.path="https://pathofexile2.com/trade/history";
+  Object.assign(data,{autoPage:true,retryFeed:Date.now()+10000});
+  let created=0, windows=[{id:2,type:"normal",incognito:true}];
+  chrome.windows={getAll:async()=>windows};
+  chrome.tabs={
+    create:async options=>{created++; assert.equal(options.windowId,4); assert.equal(options.active,false);return {id:5};},
+    get:async()=>({id:5,url:data.link.path}),
+    onActivated:{addListener(){},removeListener(){}},
+    remove:async()=>{},sendMessage:async()=>({account:data.link.account,league:data.link.league,
+      fullHistory:true,sales:[],listings:[],listings_checked:true})
+  };
+  assert.equal((await ctx.run()).status,"tab");
+  assert.equal(data.tabIssue,"window");
+  assert.equal(data.pageAt,undefined);
+  assert.equal(created,0);
+  windows.push({id:4,type:"normal",focused:true});
+  data.retryFeed=0;
+  data.blocked=Date.now()+60000;
+  await ctx.windowReady(windows[1]);
+  assert.equal(created,0);
+  data.blocked=0;
+  await ctx.windowReady(windows[1]);
+  assert.equal(created,1);
+  assert.equal(data.windowWait,false);
+  assert(data.lastHistory && data.lastListings);
+});
+
+test("Only initial offscreen account failures queue one opt-in session verification",async()=>{
+  for (const [autoPage,checkPage,pageSignedOut,expected] of [
+    [true,true,false,"waiting"],[true,false,false,"login"],[false,true,false,"login"],[true,true,true,"login"]]) {
+    const {ctx,data,chrome}=worker();
+    data.link.path="https://pathofexile2.com/trade/history";
+    Object.assign(data,{autoPage,pageSignedOut,pageAt:Date.now()+700000});
+    chrome.runtime.sendMessage=async()=>({error:"login",checkPage});
+    assert.equal((await ctx.run()).status,expected);
+    if(expected==="waiting") {
+      assert.equal(data.retryAt,data.pageAt);
+      assert(data.retryFeed>data.retryAt);
+    }else assert(!data.retryFeed);
+  }
+});
+
+test("Real sign-in page stops tab fallback, creation failure never reserves a phantom page",async()=>{
+  const {ctx,data,chrome}=worker();
+  data.link.path="https://pathofexile2.com/trade/history";
+  chrome.tabs={create:async()=>{throw Error("no window");}};
+  assert.equal((await ctx.run(null,"enable")).status,"tab");
+  assert.equal(data.tabIssue,"create");
+  assert(!data.pageAt);
+  chrome.tabs={create:async()=>({id:4}),get:async()=>({id:4,url:"https://pathofexile2.com/login"}),
+    onActivated:{addListener(){},removeListener(){}},remove:async()=>{}};
+  assert.equal((await ctx.run()).status,"login");
+  assert.equal(data.pageSignedOut,true);
+  assert.equal(data.retryFeed,0);
+});
+
+test("1.13.4 migration queues failed feeds but does not touch successful schedules",async()=>{
+  for (const status of ["login","website","tab","page"]) {
+    const {ctx,chrome,data}=worker();
+    chrome.runtime.getManifest=()=>({version:"1.13.4"});
+    ctx.fetch=async()=>Response.json({ok:true});
+    data.link.path="https://pathofexile2.com/trade/history";
+    Object.assign(data,{autoPage:true,status,reloadAttempt:{version:"1.13.4"},listingAt:Date.now()+300000});
+    await ctx.installed();
+    assert.equal(data.retryAt,status==="page"?undefined:data.listingAt);
+  }
+});
+
 test("New trade site uses a verified profile before and after the receipts, without a local key",async()=>{
   for (const mismatch of [0,1,2]) {
     let checks=0, reads=0;

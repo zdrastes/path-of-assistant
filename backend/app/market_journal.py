@@ -164,6 +164,9 @@ def expenses(league, entry=None):
             inserted = db.execute("INSERT OR IGNORE INTO costs VALUES(?,?,?,?,?,?)",
                                   (entry.id, league, entry.base, time.time(), entry.ex, entry.material))
             output = getattr(entry,"output",None)
+            if inserted.rowcount and getattr(entry,"item",None):
+                db.execute("CREATE TABLE IF NOT EXISTS craft_keys(id TEXT PRIMARY KEY, item TEXT)")
+                db.execute("INSERT INTO craft_keys VALUES(?,?)",(entry.id,entry.item))
             if inserted.rowcount and output:
                 from app.resale import normalized
                 db.execute("CREATE TABLE IF NOT EXISTS craft_outputs(id TEXT PRIMARY KEY, result TEXT)")
@@ -172,6 +175,19 @@ def expenses(league, entry=None):
                 db.execute("INSERT INTO craft_outputs VALUES(?,?)",(entry.id,json.dumps(value,allow_nan=False)))
         return db.execute("SELECT at, base, ex, material FROM costs WHERE league=? AND at>=? ORDER BY at DESC",
                           (league, time.time()-30*DAY)).fetchall()
+
+
+def wallet_costs(league):
+    path = craft_cache._path()
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path,timeout=1)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "costs" not in tables:
+            return []
+        query = ("SELECT c.id,c.at,c.ex,k.item,c.material FROM costs c LEFT JOIN craft_keys k ON c.id=k.id WHERE c.league=?"
+                 if "craft_keys" in tables else "SELECT id,at,ex,NULL,material FROM costs WHERE league=?")
+        return [dict(id=i,at=at,ex=ex,item=item or "",material=m) for i,at,ex,item,m in db.execute(query,(league,))]
 
 
 def craft_steps(league,now):

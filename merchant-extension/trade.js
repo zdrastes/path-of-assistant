@@ -58,7 +58,12 @@ async function sync({ origin, league, account, history, listings = true }) {
     if (await accountTag(name) !== account) throw new Error("account");
     return name;
   }
-  const seller = await checkSession();
+  // Only an initial offscreen account check can be inconclusive. A failure
+  // after any account data has been read must still abort the entire batch.
+  const seller = await checkSession().catch(e => {
+    if (origin === "https://pathofexile2.com" && e.message === "login") e.checkPage = true;
+    throw e;
+  });
 
   const batch = {league, account, history:false, sales: [], listings: [], partial: false};
   let historyError;
@@ -154,6 +159,6 @@ function remaining(error) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id || sender.tab || msg.type !== "merchant-sync"
       || (sender.url && sender.url !== chrome.runtime.getURL("worker.js"))) return;
-  sync(msg).then(reply, e => reply({error: e.message, wait: remaining(e)}));
+  sync(msg).then(reply, e => reply({error: e.message, wait: remaining(e), checkPage: !!e.checkPage}));
   return true;
 });
