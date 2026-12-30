@@ -27,17 +27,16 @@ def test_as_of_exact_boundary_and_item_geometry():
     d["offers"]["ref:1"]["indexed"] += 60
     assert report(d,scan(),T+60)["items"] == [] # 47h59 at the last snapshot
 
-@pytest.mark.parametrize("reason",["unpaired","wrong-league","old","future","partial","no-snapshot","no-periods","incomplete"])
+@pytest.mark.parametrize("reason",["unpaired","wrong-league","old","future","unknown-quality","no-snapshot","no-periods"])
 def test_unconfirmed_is_not_zero(reason):
     d=ledger()
     if reason=="unpaired": d["paired"]=False
     if reason=="wrong-league": d["stash"]["league"]="Standard"
     if reason=="old": d["stash"]["at"]-=age.LISTING_TTL+1
     if reason=="future": d["stash"]["at"]+=1
-    if reason=="partial": d["stash"]["partial"]=True
+    if reason=="unknown-quality": d["stash"].pop("partial")
     if reason=="no-snapshot": d.pop("stash")
     if reason=="no-periods": d["stash"].pop("periods")
-    if reason=="incomplete": d["stash"]["total"]=2
     assert report(d,scan()) is None
 
 
@@ -68,6 +67,39 @@ def test_unlocated_item_remains_in_list(reason):
     if reason=="ambiguous": box["match"]="ambiguous"
     if reason=="no-grid": p=None
     assert report(ledger(),p,now)["items"][0]["box"] is None
+
+
+
+def test_partial_126_total_100_received_8_old_and_no_guessed_positions():
+    d=ledger()
+    d["stash"].update(partial=True,total=126,periods=[f"ref{i}:1" for i in range(100)])
+    d["offers"]={f"ref{i}:1":dict(league=LEAGUE,name=f"Test {i}",base="Iron Ring",seen=T,
+                                indexed=T-age.AGE-(i*60) if i<8 else T-age.AGE+60)
+                 for i in range(100)}
+    p=scan();p["items"][0]["offer_id"]="ref0:1"
+    result=report(d,p)
+    assert result["partial"] and result["observed"]==100 and result["total"]==126
+    assert len(result["items"])==8 and all(row["box"] is None for row in result["items"])
+    assert result["map_expires"]==0  # an unseen offer could share this base
+    d["sales"]["ref0:receipt"]=dict(league=LEAGUE,sold=T)
+    d["offers"]["ref1:1"]["missing"]=True
+    d["offers"]["ref2:2"]=dict(d["offers"]["ref2:1"],indexed=T-3600)
+    d["offers"]["ref3:1"]["seen"]=T-1
+    d["offers"]["ref4:1"].update(gap=True,continuous_since=T-60)
+    # A missing row on a partial page isn't a removal: no history/status changes here.
+    assert len(report(d,p)["items"])==3
+    assert d["offers"]["ref3:1"]["seen"]==T-1
+    assert age.report(d,"Other league",p,T) is None
+
+
+def test_partial_empty_is_not_global_empty_and_inconsistent_total_blocks_grid():
+    d=ledger()
+    d["stash"]["total"]=2
+    result=report(d,scan())
+    assert result["partial"] and result["items"][0]["box"] is None
+    d["stash"].update(partial=True,periods=[])
+    result=report(d,scan())
+    assert result["partial"] and result["observed"]==0 and not result["items"]
 
 
 def test_new_continuous_period_after_disappearance(tmp_path,monkeypatch):
