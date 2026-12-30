@@ -27,6 +27,9 @@ async function request(origin, path, body) {
     cooldown = Math.max(cooldown, Date.now() + 1000 * Math.max(3600, Math.ceil(wait || 0)));
     throw Object.assign(new Error("limit"), { wait: remaining() });
   }
+  // An offscreen HTML access challenge doesn't establish that the account signed out.
+  if (response.status === 403 && (response.headers.get("cf-mitigated")==="challenge"
+      || response.headers.get("content-type")?.includes("text/html"))) throw new Error("website");
   if ([401,403].includes(response.status)) throw new Error("login");
   if (!response.ok) throw new Error("website");
   return response;

@@ -90,6 +90,12 @@ def remember_margin(card):
         recipe = dict(base=base, rarity=source["rarity"].lower(), mods=sorted(source.get("mods") or []),
                       level=source.get("level"), units=units, target=label, margin=margin,
                       window=sim.get("window"), estimated=bool(card.get("estimated")))
+        if preferred.get("outcome_filter") and not preferred.get("estimated") and "implicit" in source:
+            method = sim["methods"][preferred["method"]]
+            if method.get("cost") and preferred.get("probability") and preferred.get("price"):
+                recipe.update(implicit=source["implicit"], sockets=source["sockets"], outcome=preferred["outcome_filter"],
+                              cost=method["cost"], chance=preferred["probability"], hit=preferred["price"],
+                              miss=preferred.get("miss",0), at=now)
         db.execute("CREATE TABLE IF NOT EXISTS recipes(league TEXT, base TEXT, rarity TEXT, at REAL,"
                    " data TEXT, PRIMARY KEY(league,base,rarity))")
         db.execute("DELETE FROM recipes WHERE at<?", (now-21600,))

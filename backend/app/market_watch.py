@@ -34,7 +34,7 @@ def capture(link, items, total, partial, stamp):
     key = link.get("url")
     if not key or partial or (not items and total):
         return
-    ids, trials = {}, []
+    ids, trials, offers = {}, [], []
     for row in items:
         if not isinstance(row, dict):
             continue
@@ -46,6 +46,24 @@ def capture(link, items, total, partial, stamp):
         uid = item.get("id") or row.get("id")
         if uid:
             ids[hashlib.blake2s(str(uid).encode(), key=_salt, digest_size=16).digest()] = (unit,amount)
+        seller = ((row.get("listing") or {}).get("account") or {}).get("name")
+        if (item.get("id") and isinstance(seller, str) and seller.strip() and item.get("frameType") in (0,1,2)
+                and item.get("baseType") and item.get("identified") is not False and not any(
+                    item.get(k) for k in ("corrupted","mirrored","unidentified","fracturedMods","desecratedMods","runeMods","enchantMods","craftedMods","sanctified","mutated"))):
+            from app.functional_peers import listing
+            from app.item_equipment import offer_measures
+            def lines(field):
+                return sorted(x if isinstance(x,str) else x.get("description","") for x in item.get(field) or []
+                              if isinstance(x,(str,dict)))
+            if any(len(lines(k))!=len(item.get(k) or []) or "" in lines(k) for k in ("explicitMods","implicitMods")):
+                continue
+            offers.append(dict(ref=hashlib.sha256((str(link.get("league"))+"\n"+item["id"]).encode()).hexdigest(),
+                seller=hashlib.blake2s(seller.strip().casefold().encode(),key=_salt,digest_size=16).digest(),
+                name=item.get("name"),base=item["baseType"],rarity=("normal","magic","rare")[item["frameType"]],
+                level=item.get("ilvl"),mods=lines("explicitMods"),
+                implicit=lines("implicitMods"),quality=[p.get("values") for p in item.get("properties") or [] if isinstance(p,dict) and p.get("type")==6],traits=listing(item) or [],
+                sockets=len(item.get("sockets") or []),equipment=offer_measures(item) or {},
+                rolls=trade_price._offer_rolls(item),currency=unit,amount=amount))
         if (item.get("frameType") == 2 and item.get("identified") is not False and
                 not any(item.get(k) for k in ("corrupted","mirrored","unidentified","desecratedMods"))):
             fields = ("baseType","name","implicitMods","explicitMods","fracturedMods","runeMods","properties")
@@ -59,11 +77,17 @@ def capture(link, items, total, partial, stamp):
         if valid and old.get("valid") and 0 < stamp-old["at"] <= 86400:
             changes = dict(**delta(old["ids"], ids), seconds=int(stamp-old["at"]),
                            sampled=total>len(ids) or old["sampled"])
-        _windows[key] = dict(ids=ids, valid=valid, sampled=total>len(ids), at=stamp, trials=trials,
+        _windows[key] = dict(ids=ids, valid=valid, sampled=total>len(ids), at=stamp, trials=trials, offers=offers,
                              total=total, changes=changes, league=link.get("league"))
         _windows.move_to_end(key)
         while len(_windows)>160:
             _windows.popitem(last=False)
+
+
+def recent(league, now):
+    with _lock:
+        return [(url, w["at"], w.get("offers", [])) for url,w in reversed(_windows.items())
+                if w["league"] == league and 0 <= now-w["at"] <= 900][:24]
 
 
 def trials(raw):

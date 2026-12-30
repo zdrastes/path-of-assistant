@@ -16,6 +16,7 @@ interface Row extends Price {
   rarity?:string; corrupted?:boolean; level?:number; first_seen?:number; prices?:(Price & {at:number})[];
 }
 interface View {
+  absent?:number;
   total?:number; league: string; paired: boolean; at: number | null; items: Row[]; stale: boolean; partial: boolean;
   installed: boolean; filter_name: string; brain: number; hero?: string; level: number;
   strictness: string; levels: string[]; available: string[]; automatic: boolean;
@@ -241,6 +242,7 @@ export default function LootPanel({revision}: {revision:number}) {
       </div>
       {mode==="live"?<div>
         <p>{view.league} · {view.at?stamp(view.at):t("Пока нет снимка","Waiting for snapshot")}</p>
+        {!!view.absent&&<p>{t("Больше не видны в полном снимке. Снятие или продажа пока не подтверждены","Absent from a full snapshot. Removal or sale unconfirmed")} · {view.absent}</p>}
         <p className="text-[#c7a781]">{!view.paired?t("Подключите расширение через историю продаж.","Pair the extension under History."):view.stale?t("Нет свежего подтверждения. Вещи могли уже снять с продажи.","Snapshot is stale. Listings may have expired."):view.partial?t("Список неполный.","Partial results."):t("Снимок объявлений получен.","Listings received.")} {view.total!=null && view.items.length+" / "+view.total}</p>
       </div>:<p>{t("Локальный снимок до 2 000 вещей. Не влияет на продажи. Хранится до закрытия вкладки.","Local snapshot up to 2,000 items. Separate from sales and cleared when leaving this tab.")}</p>}
       <details className="text-[11px] text-[#c8af97]"><summary className="cursor-pointer">{t("Как импортировать POE2Stash","How to import POE2Stash")}</summary>

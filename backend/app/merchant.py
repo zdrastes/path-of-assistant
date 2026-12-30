@@ -219,6 +219,7 @@ class MerchantStore:
         self.path = path
         self.lock = threading.Lock()
         self.monitor = None
+        self.recheck_until = 0
         self.analysis = {}
         self.analysis_lock = threading.Lock()
 
@@ -456,6 +457,15 @@ def merchant_router(same_site):
                     "league": data.get("league"), "partial": data.get("partial", False),
                     "sales": receipt_history(data)}
 
+    @router.post("/recheck", dependencies=local)
+    def recheck(request: Request):
+        guard_local(request)
+        with store.lock:
+            if not store.load().get("paired"):
+                raise HTTPException(409)
+            store.recheck_until = time.time() + 150
+        return {"queued": True}
+
     @router.post("/connect", dependencies=local)
     def connect(request: Request):
         guard_local(request)
@@ -466,6 +476,7 @@ def merchant_router(same_site):
         with store.lock:
             data = store.load()
             store.monitor = None
+            store.recheck_until = 0
             store.analysis = {}
             data["link"] = digest(key)
             data["paired"] = False
@@ -482,6 +493,7 @@ def merchant_router(same_site):
         with store.lock:
             data = {} if erase else store.load()
             store.monitor = None
+            store.recheck_until = 0
             store.analysis = {}
             data.pop("link", None)
             data.pop("paired", None)
@@ -516,7 +528,10 @@ def merchant_router(same_site):
             league = (data.get("stash") or {}).get("league") or data.get("league")
             if league and time.time()-store.analysis.get("at",0)>900:
                 background.add_task(store.capture,league)
-        return {"ok": True, "extension": package}
+            retry = store.recheck_until > time.time() and store.monitor["current"] and not state.blocked
+            if retry:
+                store.recheck_until = 0
+        return {"ok": True, "extension": package, **({"recheck":True} if retry else {})}
 
     @router.post("/sync")
     def sync(request: Request, background: BackgroundTasks, batch: Batch | None = None):

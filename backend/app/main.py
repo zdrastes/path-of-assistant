@@ -75,7 +75,7 @@ from app.merchant import merchant_router
 from app.training_api import router as training_router
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
-from app import weapon_trial
+from app import weapon_trial, linked_items, session_actions
 from app.pob_engine import installed_pob2_stamp, pob_engine
 from app import local_appraisal
 from app import market_sources, price_training, training_data
@@ -171,6 +171,7 @@ async def lifespan(_app: FastAPI):
             pass
         pob_engine.shutdown()
         weapon_trial.engine.shutdown()
+        linked_items.worker.shutdown()
         cancel_sign_in()
         await cache.close()
 
@@ -2966,6 +2967,57 @@ async def add_expense(req: CraftExpense, request: Request):
     merchant.guard_local(request)
     await asyncio.to_thread(market_journal.expenses, req.league, req)
     return {"ok": True}
+
+
+@app.get("/api/session-actions", dependencies=[Depends(_same_site_request)])
+def session_actions_endpoint(request: Request):
+    merchant.guard_local(request)
+    with merchant.store.lock:
+        data, analysis = merchant.store.load(), merchant.store.analysis
+    league = cached_league() or (data.get("stash") or {}).get("league") or data.get("league") or ""
+    hero = _resolve_active_overlay_session() or {}
+    build = hero.get("loaded_build") or {}
+    xml = read_build_xml(build)
+    return dict(session_actions.dashboard(data,analysis,league,history=overlay_hub.sale_history.read()),hero=build.get("title"),
+                revision=_hero_revision(hero,xml) if xml else None)
+
+
+def _hero_revision(hero,xml):
+    return hashlib.sha256((hero["id"]+"\n"+xml).encode()).hexdigest()[:16]
+
+
+class PairRequest(BaseModel):
+    revision: str = Field(min_length=16,max_length=16)
+    first: str = Field(min_length=10,max_length=20000)
+    second: str = Field(min_length=10,max_length=20000)
+    right: bool = False
+
+
+@app.post("/api/linked-items", dependencies=[Depends(_same_site_request)])
+def linked_endpoint(request: Request, req: PairRequest):
+    merchant.guard_local(request)
+    def snapshot():
+        hero = _resolve_active_overlay_session() or {}
+        build = hero.get("loaded_build") or {}
+        xml = read_build_xml(build)
+        if not xml:
+            raise HTTPException(409,"profile")
+        return hero["id"], build, xml
+
+    identity,build,xml = snapshot()
+    if _hero_revision({"id":identity},xml)!=req.revision:
+        raise HTTPException(409,"profile")
+    texts = [_english_item_text(text.strip()) for text in (req.first,req.second)]
+    if not all(texts):
+        raise HTTPException(422,"translation")
+    try:
+        result = linked_items.compare(xml,tuple(texts),req.right)
+    except ValueError:
+        raise HTTPException(422,"slots")
+    if snapshot()!=(identity,build,xml):
+        raise HTTPException(409,"profile")
+    return dict(result,hero=build.get("title"),saved=build.get("local_saved_at"),
+                revision=req.revision)
 
 
 @app.get("/api/economy", dependencies=[Depends(_same_site_request)])

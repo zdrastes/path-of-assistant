@@ -415,7 +415,8 @@ def finish(sim, card, item, sale, quotes, odds=None):
                 net = expected_return(probability, price, base, method["cost"], salvage)
                 result = dict(price=price, peers=len(hit), ev=net, miss=salvage, wins=len(hit), misses=len(miss))
             if result:
-                result.update(goal=i, method=index, probability=probability, estimated=not method["complete"])
+                result.update(goal=i, method=index, probability=probability, estimated=not method["complete"],
+                              outcome_filter=[rarity,key,low,high])
                 if "wins" in result and result["ev"] > 0 and (not best or result["ev"] > best["ev"]):
                     best = result
                 if index not in ranked or ("wins" in result and result["ev"] > ranked[index]["ev"]) or (

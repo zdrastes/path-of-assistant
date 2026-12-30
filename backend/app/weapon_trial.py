@@ -93,18 +93,19 @@ def _transfer(root, slot, old):
     return None
 
 
-def _trial(xml, text, slot, before):
+def _trial(xml, text, slot, before, worker=None):
+    worker = worker or engine
     original = ET.fromstring(xml)
     worn = _offhand(original, slot)
     selected = next((s for s in before["attacks"] if s["main"]), None)
     native = next((s for s in before["attacks"] if s.get("source") == "Default Attack"
                    and s.get("slot") == slot and s["main"]), None)
-    result = engine.equip_item(xml, text, slot)
+    result = worker.equip_item(xml, text, slot)
     if not result:
         return None
     root = ET.fromstring(result["xml"])
     moved = _transfer(root, slot, native)
-    after = engine.attacks(ET.tostring(root, encoding="unicode") if moved else result["xml"])
+    after = worker.attacks(ET.tostring(root, encoding="unicode") if moved else result["xml"])
     if not after:
         return None
     kept, rejected = [], []
@@ -120,7 +121,7 @@ def _trial(xml, text, slot, before):
                 source.append(gem)
                 rejected.append(gem.get("nameSpec"))
         if rejected:
-            after = engine.attacks(ET.tostring(root, encoding="unicode"))
+            after = worker.attacks(ET.tostring(root, encoding="unicode"))
             if not after:
                 return None
 

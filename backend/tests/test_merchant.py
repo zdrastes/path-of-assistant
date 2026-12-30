@@ -292,3 +292,16 @@ def test_only_paired_monitor_receives_complete_local_extension(pair, tmp_path, m
     monkeypatch.setattr(updater,"update_in_progress",lambda:False)
     (folder/"worker.js").unlink()
     assert check() is None
+def test_recheck_only_local_current_and_once(pair):
+    c,h=pair
+    assert c.post(BASE+"/recheck").status_code==409
+    assert c.post(BASE+"/sync",headers=h,json=BATCH).is_success
+    assert c.post(BASE+"/recheck",headers={"Origin":"https://example.org"}).status_code==403
+    assert c.post(BASE+"/recheck").json()=={"queued":True}
+    h={**h,"X-Poa-Account":ACCOUNT}
+    def report(**extra):
+        return c.post(BASE+"/monitor",headers=h,json=dict(status="waiting",next=NOW+600,**extra)).json()
+    current=report()["extension"]
+    assert not report(**current,blocked=NOW+600).get("recheck")
+    assert report(**current)["recheck"]
+    assert not report(**current).get("recheck")

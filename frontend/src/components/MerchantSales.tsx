@@ -21,6 +21,7 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [limit, setLimit] = useState(20);
+  const [queued,queue]=useState(0);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -91,6 +92,14 @@ export default function MerchantSales({revision, initiallyOpen = false}: {revisi
           <strong className={blocked||disconnected?"text-amber-300":"text-[#efce94]"}>{!monitor||disconnected?
             tr("Нет свежего сигнала от расширения","Waiting for extension heartbeat"):blocked?
             tr("Пауза сайта до ","Site cooldown until ")+stamp(monitor.blocked!):reason(monitor.status)}</strong>
+          {monitor?.current&&!disconnected&&<div className="my-1">
+            <button disabled={busy||!!blocked||queued>now} className={button} onClick={async()=>{
+              setBusy(true);
+              try{await merchantRequest("recheck");queue(Date.now()+90000);setFailed(false);}
+              catch{setFailed(true);}finally{setBusy(false);}
+            }}>{queued>now?tr("Запрос отправлен · с учётом пауз сайта","Queued · site limits apply"):tr("Проверить сейчас","Check now")}</button>
+            {monitor.status==="login"&&<a href="https://pathofexile2.com/trade/history" target="_blank" rel="noreferrer" className="ml-2 underline">{tr("Проверить вход","Check login")} ↗</a>}
+          </div>}
           {monitor?.version && <p className={monitor.current?"text-emerald-300":"text-[#efce94]"}>
             {tr("Расширение","Extension")} v{monitor.version}
             {monitor.current ? tr(" · актуально"," · up to date") : !monitor.target ? tr(" · проверка отложена"," · check deferred")

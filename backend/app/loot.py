@@ -40,6 +40,9 @@ def listings(data, now):
         stamp = max((o["seen"] for o in offers.values() if league and o.get("league") == league), default=None)
     keys = snapshot.get("periods", list(offers))
     result = []
+    present = {key.partition(":")[0] for key in keys}
+    absent = {key.partition(":")[0] for key,o in offers.items()
+              if o.get("league")==league and o.get("missing") and key.partition(":")[0] not in present}
     for key in dict.fromkeys(keys):
         o = offers.get(key)
         if not o or not league or o.get("league") != league or o["seen"] != stamp:
@@ -55,7 +58,7 @@ def listings(data, now):
                            review=data.get("reviews",{}).get(key), checks=o.get("checks",[]),
                            indexed=o["indexed"], amount=o["amount"], currency=o["currency"]))
     return dict(league=league, paired=bool(data.get("paired")), at=stamp, items=result, total=snapshot.get("total"),
-                stale=not stamp or now-stamp > 1800, partial=snapshot.get("partial", True))
+                absent=len(absent), stale=not stamp or not 0 <= now-stamp <= 1800, partial=snapshot.get("partial", True))
 
 
 def _market_signal(sale):

@@ -88,6 +88,8 @@ async function report() {
   if (!response?.ok) return;
   const data=await response.json().catch(()=>null);
   if (data?.ok) await considerReload(s.link,data.extension);
+  if (data?.ok && data.recheck===true && !active && !reloading && (await storage.get("link")).link?.key===s.link.key)
+    await run(null,"recheck");
 }
 async function tick() {
   try { await run(); } finally { await report(); }
@@ -98,10 +100,17 @@ async function startSchedule() {
   await tick();
 }
 async function installed() {
-  const {reloadAttempt}=await storage.get("reloadAttempt");
+  const {reloadAttempt,autoPage,status,link,blocked,pageAt,next,listingAt,historyAt,retryAt}=await storage.get(
+    ["reloadAttempt","autoPage","status","link","blocked","pageAt","next","listingAt","historyAt","retryAt"]);
   if (reloadAttempt?.version===chrome.runtime.getManifest().version) {
     await storage.set({loadedPackage:reloadAttempt,reloaded:Math.floor(Date.now()/1000)});
     await storage.remove(["reloadAttempt"]);
+    // Older versions reported every HTML 403 as a logout. Recheck once in the
+    // already authorised page mode, preserving all reserved site deadlines.
+    if (reloadAttempt.version==="1.13.0" && autoPage && status==="login" && link?.path?.startsWith(poe2+"/")) {
+      const due=Math.max(Date.now()+3000,blocked||0,pageAt||0,next||0,listingAt||0,historyAt||0,retryAt||0);
+      await storage.set({retryFeed:due+20*minute,retryAt:due});
+    }
     // The trade schedule was already reserved before reloading. Only acknowledge locally.
     await chrome.alarms.create("merchant-local",{periodInMinutes:1});
     await schedule();
@@ -307,6 +316,12 @@ async function run(key, action = "") {
       await storage.set({retriedPageAt:saved.pageAt});
       return await visibleHistory(link,signal,null,true,false,true);
     }
+    if (action === "recheck" && saved.autoPage && new URL(link.path).origin===poe2) {
+      if (saved.blocked>now || saved.pageAt>now || saved.next>now || saved.historyAt>now || saved.listingAt>now)
+        return {status:"waiting"};
+      await storage.set({retryFeed:now+60*minute});
+      return await temporaryHistory(link,signal,true);
+    }
     if (action === "page") return await visibleHistory(link,signal,null,listingsDue);
     if (action === "enable" || fallback) {
       if (action === "enable") {
@@ -316,7 +331,7 @@ async function run(key, action = "") {
       if (saved.blocked > now || saved.pageAt > now) return {status:"waiting"};
       return await temporaryHistory(link,signal,listingsDue);
     }
-    const switching = !!action && new URL(link.path).origin !== poe2;
+    const switching = !!action && action!=="recheck" && new URL(link.path).origin !== poe2;
     if (saved.blocked > now || (saved.next > now && !(saved.historyAt && saved.historyAt <= now)
         && (!switching || saved.modernAt > now))) return {status:"waiting"};
     if (switching) link.path = poe2 + "/trade/history";

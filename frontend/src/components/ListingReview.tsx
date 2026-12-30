@@ -1,6 +1,7 @@
 import type {PriceCheck} from "@/lib/api";
 
 export type Review={
+  cooldown?:boolean;
   at:number; action:"keep"|"lower"|"raise"|"remove"|"craft"|"review"|"stale";
   amount?:number;currency?:string;checkpoints:number[];changes:number;
   original?:number;market?:number;observed?:number;count?:number;cheaper?:number;source?:string;
@@ -35,6 +36,7 @@ export default function ListingReview({items,ru,live}:{items:Item[];ru:boolean;l
             {r.market!=null?" · ≈ "+fmt(r.market)+" ex":""}
           </div>
         </summary>
+        {live&&r.cooldown&&<p>{t("Цена уже менялась. Ждём сутки и новые аналоги.","Price changed. Wait one day and collect new peers.")}</p>}
         {r.original!=null&&<p>{t("До выставления","Before listing")} · {fmt(r.original)} ex</p>}
         {r.observed&&<p>{r.source==="scout"?"Scout":t("Архив","Archive")} · {stamp(r.observed)} {r.count!=null&&t(" · аналогов "," · peers ")+r.count} {r.cheaper!=null&&t(" · дешевле "," · cheaper ")+r.cheaper}</p>}
         {r.range&&<p>{r.range.base?t("Та же база","Same base"):t("Та же категория","Same class")} · {fmt(r.range.low)}–{fmt(r.range.high)} ex · {r.range.n} {t("объявл. за сутки, средние 50%","asks in 24h, middle 50%")}</p>}

@@ -5,6 +5,7 @@ import LootPanel from "./LootPanel";
 import TrainingPanel from "./TrainingPanel";
 import { BrainCircuit } from "lucide-react";
 import { Economy, SyncStamp } from "./Economy";
+import SessionActions from "./SessionActions";
 
 import {
   useCallback,
@@ -1834,6 +1835,7 @@ export default function ChatInterface() {
             </div>
             {workspaceTools}
             <SyncStamp build={loadedBuild} />
+            <SessionActions ru={lang==="ru"} revision={historyRevision} />
             {zoneChip}
 
             {loadedBuild && (loadedBuild.variants.length > 1 || loadedBuild.url.startsWith("http")) && (

@@ -754,3 +754,32 @@ test("No reload on a downgrade, bad reply, rejected key, ongoing sync or unpair"
     assert.equal(loads,0,reason);
   }
 });
+test("A challenged offscreen page is distinct from expired credentials",async()=>{
+  const ctx=vm.createContext({chrome:{runtime:{onMessage:{addListener(){}}}},AbortSignal});
+  vm.runInContext(require("node:fs").readFileSync(require("node:path").join(__dirname,"../../merchant-extension/trade.js"),"utf8"),ctx);
+  for(const [status,type,reason] of [[403,"text/html","website"],[403,"application/json","login"],[401,"text/html","login"]]){
+    ctx.fetch=async()=>new Response("",{status,headers:{"Content-Type":type}});
+    await assert.rejects(ctx.request("https://pathofexile2.com","/internal-api/my-account"),new RegExp(reason));
+  }
+});
+
+test("Explicit recheck respects page cooldown and requires opt-in",async()=>{
+  const {ctx,chrome,data,calls}=worker();
+  data.link.path="https://pathofexile2.com/trade/history";
+  data.autoPage=true;data.pageAt=Date.now()+60000;
+  assert.equal((await ctx.run(null,"recheck")).status,"waiting");
+  assert.equal(calls.length,1);
+  data.autoPage=false;
+  chrome.runtime.sendMessage=async()=>({error:"login"});
+  assert.equal((await ctx.run(null,"recheck")).status,"login");
+});
+test("Upgrade preserves longer retry and history deadlines",async()=>{
+  const {ctx,chrome,data}=worker();
+  chrome.runtime.getManifest=()=>({version:"1.13.0"});
+  ctx.fetch=async()=>Response.json({ok:true});
+  data.link.path="https://pathofexile2.com/trade/history";
+  Object.assign(data,{autoPage:true,status:"login",reloadAttempt:{version:"1.13.0"},
+    retryAt:Date.now()+120000,historyAt:Date.now()+300000});
+  await ctx.installed();
+  assert.equal(data.retryAt,data.historyAt);
+});

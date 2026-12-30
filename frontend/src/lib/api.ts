@@ -843,10 +843,10 @@ export type MerchantState = {
     version?:string;target?:string;current?:boolean;reload_failed?:boolean;reloaded?:number};
   linked: boolean; paired: boolean; synced: number | null; league: string | null; partial: boolean; sales: MerchantReceipt[];
 };
-export async function merchantRequest(action: "read" | "connect" | "unlink" | "erase") {
-  const suffix = action === "connect" ? "/connect" : action === "erase" ? "?erase=true" : "";
+export async function merchantRequest(action: "recheck" | "read" | "connect" | "unlink" | "erase") {
+  const suffix = action === "recheck" ? "/recheck" : action === "connect" ? "/connect" : action === "erase" ? "?erase=true" : "";
   const res = await fetch(`${API_BASE}/api/overlay/merchant${suffix}`, {
-    method: action === "read" ? "GET" : action === "connect" ? "POST" : "DELETE", cache: "no-store",
+    method: action === "read" ? "GET" : action === "connect" || action === "recheck" ? "POST" : "DELETE", cache: "no-store",
   });
   if (!res.ok) throw new Error("merchant");
   return res.json();

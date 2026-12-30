@@ -113,6 +113,9 @@ def review(o, peers, recipes, rates, now, special=None, outcomes=()):
                 result["demand"][h] = dict(wins=sum(y),n=len(y))
     if stale:
         return result
+    if len(periods)>1 and (age<DAY or not special or special["at"]<=periods[-1]["at"]):
+        result.update(action="keep",cooldown=True)
+        return result
     recipe = next((r for r in recipes if r["margin"]>0 and not r.get("estimated") and matches(o,r)),None)
     if recipe:
         result.update(action="craft",margin=recipe["margin"],units=recipe["units"])

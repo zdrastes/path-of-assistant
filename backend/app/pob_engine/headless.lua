@@ -159,6 +159,7 @@ POA_BOOTED = true
 local json = l_require("dkjson")
 
 local STAT_KEYS = {
+	"BlockChance",
 	"FullDPS", "CombinedDPS", "TotalDPS", "AverageDamage",
 	"Life", "EnergyShield", "Ward", "Mana", "Spirit", "Armour", "Evasion",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
@@ -376,6 +377,7 @@ function poa_equip(argText)
 		ok = true,
 		item = item.name,
 		slot = slotName,
+		requiredLevel = math.max(item.requirements.level or 0, item.requirements.runeLevel or 0),
 		replaced = replacedName,
 		dps_stat = dpsStat,
 		stats = stats,
@@ -879,7 +881,7 @@ function poa_attacks()
 	build.mainSocketGroup = selected
 	wipeGlobalCache()
 	if not ok then return json.encode({ ok = false, error = tostring(err):sub(1, 200) }) end
-	return json.encode({ ok = true, attacks = rows, raw = pickStats(build.calcsTab.mainOutput), bonuses = bonuses })
+	return json.encode({ ok = true, attacks = rows, weaponSet = (build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet) or build.itemsTab.activeItemSet.weaponSet, raw = pickStats(build.calcsTab.mainOutput), bonuses = bonuses })
 end
 
 -- Every skill of the loaded build with its gems and what PoB2 calculates when it is the main skill.

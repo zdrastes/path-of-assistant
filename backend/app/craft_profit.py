@@ -449,6 +449,10 @@ async def profit_plan(spec: CraftSpec, market_lookup, translate=None):
                               (sale.get("_basis") or ({},))[0].get("league") or sale.get("_local_league"))
             card["source"] = dict(base=item.get("base_name"), level=parsed.get("item_level"),
                                   rarity=item.get("rarity"), mods=item.get("explicits") or [])
+            from app.item_profile import overlay_groups
+            groups = overlay_groups(item, parsed)
+            if not (groups["skill"] or groups["rune"] or parsed.get("special_affixes") or parsed.get("quality")):
+                card["source"].update(implicit=sorted(groups["implicit"]), sockets=parsed.get("sockets") or 0)
             # Computed once per merchant refresh. Never scan the ledger on the hotkey.
             from app.merchant import store
             cache = store.analysis
