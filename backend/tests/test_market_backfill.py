@@ -21,6 +21,9 @@ def test_persistent_global_spacing_and_rotation(tmp_path):
 def test_skip_without_fresh_merchant_or_during_block():
     ok = dict(current=True, status="waiting", received=NOW)
     assert b.allowed(ok,NOW)
+    assert b.allowed(dict(ok, status="page"), NOW)
+    assert not b.allowed(dict(ok, status="page", listing_error="limit"), NOW)
+    assert not b.allowed(dict(ok, status="page", blocked=NOW+300), NOW)
     for change in (dict(status="limit"),dict(blocked=NOW+1),dict(received=NOW-151),
                    dict(listing_error="limit"),dict(current=False)):
         assert not b.allowed(dict(ok,**change), NOW)

@@ -1007,7 +1007,15 @@ class OverlayController:
         else:
             self.window.hide()
 
-    def _switch_mode(self, mode: str, *, activate: bool) -> dict[str, Any]:
+    def hide_overlay(self) -> dict[str, Any]:
+        # X always hides, including when the user normally keeps the mini HUD visible.
+        with self._geom_lock:
+            self._dismissals += 1
+            self._end_timing("cancelled")
+            self._switch_mode("mini", activate=False, hide=True)
+            return {"visible": self._visible}
+
+    def _switch_mode(self, mode: str, *, activate: bool, hide: bool = False) -> dict[str, Any]:
         if mode not in MODE_GEOMETRY:
             mode = "mini"
         # Save where the user left the current mode before it is resized/moved for the next one
@@ -1016,7 +1024,7 @@ class OverlayController:
         with self._lock:
             self._mode = mode
             was_hidden = not self._visible or self._hidden_by_focus
-            self._visible = mode != "mini" or self._show_mini_hud
+            self._visible = not hide and (mode != "mini" or self._show_mini_hud)
             self._hidden_by_focus = False
             # Automatically unlock click-through whenever expanding into compare or drawer
             if mode != "mini" and self._click_through:
@@ -1297,6 +1305,7 @@ class OverlayController:
             if game_pid and not sale_pid:
                 if _user32.RegisterHotKey(None, HOTKEY_APPRAISE, MOD_ALT | MOD_NOREPEAT, VK_E):
                     sale_pid, sale_warned = game_pid, False
+                    logger.info("Registered Alt+E for item appraisal")
                 elif not sale_warned:
                     logger.warning("Alt+E is already in use. Ctrl+Alt+C still appraises items.")
                     sale_warned = True
@@ -1645,7 +1654,7 @@ class OverlayBridge:
         return self._c.pause_hotkey(paused)
 
     def hide_overlay(self) -> dict[str, Any]:
-        return self._c.toggle_visible()
+        return self._c.hide_overlay()
 
     def close_overlay(self) -> dict[str, Any]:
         return self._c.close_overlay()

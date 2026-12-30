@@ -194,6 +194,13 @@ export default function OverlayHUD() {
     }
   }, []);
 
+  const hideOverlay = useCallback(() => {
+    const bridge = getBridge();
+    if (!bridge?.hide_overlay) return setMode("mini");
+    setModeState("mini");
+    bridge.hide_overlay().catch(() => setMode("mini"));
+  }, [setMode]);
+
   const flashNotice = useCallback((msg: string) => {
     setStatusNotice(msg);
     window.setTimeout(() => {
@@ -1092,8 +1099,8 @@ export default function OverlayHUD() {
               {isNative && (
                 <button
                   type="button"
-                  onClick={() => getBridge()?.close_overlay?.()}
-                  title={t("overlay.quit")}
+                  onClick={hideOverlay}
+                  title={t("overlay.hide")}
                   className="rounded p-0.5 text-[#998680] hover:text-rose-300"
                 >
                   <X className="h-3 w-3" />
@@ -1196,8 +1203,8 @@ export default function OverlayHUD() {
             {isNative && (
               <button
                 type="button"
-                onClick={() => getBridge()?.close_overlay?.()}
-                title={t("overlay.quit")}
+                onClick={hideOverlay}
+                title={t("overlay.hide")}
                 className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
               >
                 <X className="h-3.5 w-3.5" />
@@ -1261,8 +1268,8 @@ export default function OverlayHUD() {
           {isNative && (
             <button
               type="button"
-              onClick={() => getBridge()?.close_overlay?.()}
-              title={t("overlay.quit")}
+              onClick={hideOverlay}
+              title={t("overlay.hide")}
               className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
             >
               <X className="h-3.5 w-3.5" />
@@ -1805,7 +1812,7 @@ export default function OverlayHUD() {
                 <strong className="text-[#dfba78]">Esc</strong> {escLabel}
               </div>
               <div className="rounded border border-[#291719] bg-[#0b0607] px-2 py-1">
-                <strong className="text-[#dfba78]">×</strong> {t("overlay.quit")}
+                <strong className="text-[#dfba78]">×</strong> {t("overlay.hide")}
               </div>
             </div>
 

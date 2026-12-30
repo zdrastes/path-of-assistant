@@ -37,6 +37,26 @@ def test_idle_overlay_is_hidden_until_invoked(monkeypatch):
     assert not controller._visible
 
 
+@pytest.mark.parametrize("mini", [True, False])
+def test_header_close_keeps_hotkeys_and_can_reopen(monkeypatch, mini):
+    from unittest.mock import Mock
+    monkeypatch.setattr(oa, "IS_WINDOWS", False)
+    controller = oa.OverlayController(8765)
+    window = Mock()
+    controller.attach_window(window)
+    controller.set_show_mini_hud(mini)
+    bridge = oa.OverlayBridge(controller)
+    for mode in ("drawer", "compare", "mini"):
+        controller.set_mode(mode)
+        assert bridge.hide_overlay() == {"visible": False}
+        assert bridge.hide_overlay() == {"visible": False}
+        assert not controller._stop_event.is_set() and not controller._hotkey_paused
+        assert controller._mode == "mini" and controller._show_mini_hud == mini
+        controller.set_mode("compare")
+        assert controller._visible
+    window.destroy.assert_not_called()
+
+
 def test_hidden_start_resumes_the_managed_browser_without_activating_it(monkeypatch):
     """A visible HWND and a populated DOM can still leave the WebView2 surface invisible."""
     from types import SimpleNamespace

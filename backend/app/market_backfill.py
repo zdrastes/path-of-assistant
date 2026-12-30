@@ -12,7 +12,7 @@ INTERVAL = 900
 
 
 def allowed(monitor, now):
-    return bool(monitor and monitor.get("current") and monitor.get("status") in ("ok", "waiting")
+    return bool(monitor and monitor.get("current") and monitor.get("status") in ("ok", "waiting", "page")
                 and not monitor.get("listing_error") and not monitor.get("history_error")
                 and (monitor.get("blocked") or 0) <= now and 0 <= now-monitor.get("received", 0) <= 150)
 
