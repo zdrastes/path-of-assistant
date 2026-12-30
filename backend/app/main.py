@@ -3236,14 +3236,16 @@ async def economy_endpoint(request: Request, days: Literal["1", "7", "30"] = "7"
             data = merchant.store.load()
         return data, merchant.examples(data, int(time.time()))
 
-    (data, examples), history = await asyncio.gather(
-        asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.evidence))
+    (data, examples), history, recent = await asyncio.gather(
+        asyncio.to_thread(receipts), asyncio.to_thread(overlay_hub.sale_history.evidence),
+        asyncio.to_thread(overlay_hub.sale_history.read))
     league = data.get("league") or await asyncio.to_thread(cached_league) or ""
     sales = list(data.get("sales", {}).values())
     offers = list(data.get("offers", {}).values())
     rates, costs = await asyncio.gather(rates_for(league) if league and price_check_enabled() else asyncio.sleep(0, result={}),
                                         asyncio.to_thread(market_journal.expenses, league))
-    report = await asyncio.to_thread(market_journal.summary, league, sales, history, rates, costs, int(days), offers=offers)
+    report = await asyncio.to_thread(market_journal.summary, league, sales, history, rates, costs, int(days), offers=offers,
+                                     recent=recent, snapshot_at=(data.get("stash") or {}).get("at"))
     window = time.time() - int(days) * 86400
     usable = [e for e in examples if e["league"] == league and e["at"] >= window]
     stash = data.get("stash") or {}

@@ -155,7 +155,10 @@ def test_record_before_sale_exact_quote_and_ambiguous_relisting(tmp_path):
     assert groups[registry.key("A","price","Ring")][0]["values"]["v1"]==1
     assert groups[registry.key("A","demand","Ring")][0]["values"]["v2"]==.4
     sold["amount"]=3
-    assert not registry.samples(data,book.evidence(),now)[0][registry.key("A","demand","Ring")][0]["values"]
+    groups, counts = registry.samples(data, book.evidence(), now)
+    assert not groups[registry.key("A","demand","Ring")][0]["values"]
+    assert counts["A", "demand"]["linked"] == 0
+    assert counts["A", "price"]["linked"] == 1
     data["offers"]={"id:2":dict(league="A",profile=profile,indexed=now-10,seen=now,**q)}
     assert not registry.samples(data,book.evidence(),now)[0]
     assert book.evidence()==[event]

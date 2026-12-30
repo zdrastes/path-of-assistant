@@ -263,8 +263,8 @@ def accuracy(history, league, since, rates, sales, *, matched=None, now=None, au
                 demand_n=len(predictions), correct=sum(predictions))
 
 
-def summary(league, receipts, history, rates, costs, days, now=None, *, offers=()):
-    from app.forecast_journal import links, quality
+def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(), recent=(), snapshot_at=None):
+    from app.forecast_journal import links, quality, legacy_candidates
     now = now or time.time()
     since = now-days*DAY
     rates = {**rates, "exalted": 1}
@@ -274,6 +274,13 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
     events = [*receipts, *offers]
     all_matches = list(links(history, events))
     matches = all_matches[:len(receipts)]
+    coverage = quality(league, since, receipts, history, matches, now)
+    coverage["legacy_possible"] = legacy_candidates(recent, receipts, league, since, now)
+    coverage["listed_matches"] = sum(
+        1 for offer, (entry, _) in zip(events[len(receipts):], all_matches[len(receipts):])
+        if entry and offer.get("league") == league and not offer.get("sold")
+        and snapshot_at and offer.get("seen") == snapshot_at and snapshot_at <= now
+    )
     validation = {}
     for s in sales:
         currency = s["currency"]
@@ -314,6 +321,6 @@ def summary(league, receipts, history, rates, costs, days, now=None, *, offers=(
                 median=statistics.median(elapsed) if elapsed else None, within_day=sum(t<=DAY for t in elapsed),
                 income=income, spent=spent, net=income-spent, timed=len(elapsed),
                 average=statistics.mean(elapsed) if elapsed else None, top=categories.most_common(6),
-                quality=quality(league, since, receipts, history, matches, now),
+                quality=coverage,
                 accuracy=accuracy(history, league, since, rates, events, matched=all_matches, now=now, audit=validation),
                 validation=validation)

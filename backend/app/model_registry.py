@@ -109,8 +109,10 @@ def samples(data, history, now):
             tally["total"] += 1
             if not entry or not trial:
                 continue
-            tally["linked"] += 1
             values = _values(task, trial, event, entry)
+            # Item identity alone does not provide a demand prediction at the asking price.
+            if any(valid({"values": values}, task, version) for version in VERSIONS):
+                tally["linked"] += 1
             groups[key(league, task, trial["group"])].append(dict(
                 predicted=entry["observed_at"], at=event.get("sold") or event["seen"],
                 values=values, outcome=outcome, ms=trial["ms"]))

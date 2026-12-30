@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 import json
 import logging
+import re
 import sqlite3
 import time
 
@@ -87,11 +88,63 @@ def read(path, recent):
     return rows + fallback
 
 
+def _equipment_lines(profile):
+    groups = profile.get("groups") or {}
+    result = {}
+    for key in ("explicit", "implicit", "rune", "skill"):
+        lines = groups.get(key)
+        if not isinstance(lines, list):
+            return None
+        if key == "rune" and profile.get("runes", len(lines)) != len(lines):
+            return None
+        flat, mods = Counter(), []
+        for raw in lines:
+            line = " ".join(raw.casefold().split())
+            if key == "rune" and line.startswith(("связаны:", "bonded:")):
+                continue
+            match = re.fullmatch(r"\+(\d+) to (armour|evasion rating|maximum energy shield)", line)
+            if key == "explicit" and match:
+                flat[match[2]] += int(match[1])
+            else:
+                mods.append(line)
+        result[key] = sorted(mods + [f"+{n} to {stat}" for stat, n in flat.items()])
+    return result if len(result["explicit"]) >= 3 else None
+
+
+def _same_equipment(q, p):
+    """Trade can project quality and combine local defences. Never relax actual affixes."""
+    if not q.get("level") or not q.get("base") or any(
+        q.get(k) != p.get(k) for k in ("base", "level", "rarity", "unique", "corrupted")
+    ):
+        return False
+    lines = _equipment_lines(q)
+    if not lines or lines != _equipment_lines(p):
+        return False
+    a, b = dict(q["rolls"]), dict(p.get("rolls") or {})
+    projected = False
+    for stat in ("armour", "evasion_rating", "energy_shield", "pDPS"):
+        if a.get(stat) == b.get(stat):
+            continue
+        x, y = a.pop(stat, None), b.pop(stat, None)
+        if not (x and y and x > 0 and abs(y - 1.2*x) <= (0.02 if stat == "pDPS" else 1)):
+            return False
+        projected = True
+        if stat == "pDPS":
+            if "DPS" in a or "DPS" in b:
+                if not a.get("DPS") or not b.get("DPS") or abs((b.pop("DPS")-y) - (a.pop("DPS")-x)) > .02:
+                    return False
+            if "attacks_per_second" not in b:
+                a.pop("attacks_per_second", None)
+    return projected and a == b
+
+
 def _matches(entry, p):
     rolls = entry.get("roll_key")
-    if not rolls or rolls != p.get("rolls"):
-        return False
     q = entry.get("profile")
+    if not rolls:
+        return False
+    if rolls != p.get("rolls"):
+        return bool(q and rolls == q.get("rolls") and _same_equipment(q, p))
     if q:
         if any(q.get(k) != p.get(k) for k in ("rarity","corrupted","unique")):
             return False
@@ -150,6 +203,35 @@ def links(history, offers):
         else:
             latest = max(matches.values(),key=lambda m:m[0])[1]
             yield latest,"linked"
+
+
+def legacy_candidates(recent, sales, league, since, now):
+    """Diagnostic only. Old cards prove neither publication nor listing order."""
+    def signature(base, rolls):
+        mods = tuple(sorted((k, v) for k, v in (rolls or {}).items() if k not in ("elemental_res", "sockets")))
+        if base and len(mods) >= 2:
+            return base.casefold(), mods
+
+    times = defaultdict(list)
+    for row in recent:
+        market = (row.get("sale") or {}).get("market") or {}
+        if (row.get("journal_id") or row.get("observed_at") or row.get("outcome")
+                or market.get("league") != league or not market.get("price")):
+            continue
+        key = signature(row.get("roll_base") or row.get("base"), row.get("roll_key"))
+        if key and row.get("at"):
+            times[key].append(row["at"])
+    hits = Counter()
+    for sale in sales:
+        sold = sale.get("sold") or 0
+        if (sale.get("league") != league or not since <= sold <= now
+                or sale.get("indexed") or sale.get("elapsed") is not None):
+            continue
+        p = sale.get("profile") or {}
+        key = signature(p.get("base"), p.get("rolls"))
+        if any(0 < sold - stamp <= DAY for stamp in times.get(key, ())):
+            hits[key] += 1
+    return sum(count == 1 for count in hits.values())
 
 
 def quality(league, since, sales, history, linked, now):
